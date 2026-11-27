@@ -1,139 +1,130 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.aggpayment
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.LauncherApps
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.UserHandle
+import android.provider.Settings
 import android.util.Log
 import android.widget.ImageView
+import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
 import io.github.kotoriinsky.tsuzuri.core.Catalog
+import io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen
+import io.github.kotoriinsky.tsuzuri.core.GlobalRecognition
 import io.github.kotoriinsky.tsuzuri.core.Keys
-import io.github.kotoriinsky.tsuzuri.core.PrefSpec
+import io.github.kotoriinsky.tsuzuri.core.LinkTargets
+import io.github.kotoriinsky.tsuzuri.core.OrderedItems
+import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
+import io.github.kotoriinsky.tsuzuri.core.ShortcutEntries
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
+import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
 import io.github.kotoriinsky.tsuzuri.hook.InstallReport
 import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.SystemUiEnv
+import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.ActivityRootLauncher
+import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanIconPreview
+import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanLinks
+import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanShortcuts
+import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanTarget
+import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.IconOverrides
+import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.IconPackResolver
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
- * 聚合支付：把微信 / 支付宝各自发布的**支付类 shortcut** 聚到一个面板里，一键直达。
+ * 锁屏长按指纹快捷环（`agg_payment`）：
  *
- * ## 形态：走 HyperOS 自己的「指纹快捷」（FOD quick open）
- *
- * Flyme 的聚合支付是**锁屏指纹区**的快捷启动项。HyperOS 有一模一样的东西，
- * 而且**是我们这台设备上真实存在、可挂载的**：
- *
- * ```
- * com.miui.keyguard.biometrics.fod.MiuiGxzwQuickOpenUtil.generateQuickOpenItem(RectF, Region, Context, int)
- *     id 1001 -> WechatPayItem       (微信付款码)
- *     id 1002 -> WechatScanItem      (微信扫一扫)
- *     id 1003 -> XiaoaiItem
- *     id 1004 -> AlipayPayItem       (支付宝付款码)
- *     id 1005 -> AlipayScanItem      (支付宝扫一扫)
- *     id 1006..1008 -> QrCode/Search/AddEvent（国际版默认那组）
- *   DEFAULT_ITEM_ID_LIST（CN）= {1001,1002,1003,1004,1005}
- *
- * com.miui.keyguard.biometrics.fod.MiuiGxzwQuickOpenView$7.onClick(View)
- *     -> handleQucikOpenItemTouchUp(IQuickOpenItem)   // 松手提交
- * ```
- *
- * 证据来源：本机 `/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk`（与 research/apks
- * 里那份字节数完全一致）反编译；另外 SystemUI 的 `shared_prefs/quick_open.xml`
- * 在本机是活的（`sp_fod_show_quick_open_press_count=4`），说明这套环状快捷菜单确实在跑。
- *
- * ### 我们做了什么
- *
- * **劫持 id 1001 那一格**（= CN 默认项里的第 0 项「微信付款码」，正好是 Flyme 把
- * 「聚合支付」插到候选列表第 0 位的同一种取法）：
- *
- *  1. `generateQuickOpenItem` 返回后，把该实例登记进 [ours]，并换掉它的图标；
- *  2. 该实例的 `getTitle/getSubTitle/getTag` 返回我们的文案；
- *  3. `handleQucikOpenItemTouchUp` 收到 [ours] 里的实例时**短接** MIUI 自己的启动逻辑，
- *     改成弹 [PaymentPanel]。
- *
- * `IQuickOpenItem` 是**抽象类**（不是接口），所以没法用 `Proxy` 造实例、也没法在
- * `:hook` 里继承它（编译期拿不到 SystemUI 的内部类）。所以走这条「借壳」路线：
- * 用 MIUI 自己的实例，改它的表现，换它的提交动作。
- *
- * ## 入口：三个选项里只有 `lock_screen` 能落地
- *
- * 参数 `entry` 有三个值，但三条路的可行性差得很远（都写在下面对应的注释里）：
- *  - `lock_screen`  → **本文件实现的这条**
- *  - `quick_tile`   → 做不到（不是「感觉难」，理由见 [ENTRY_QUICK_TILE_REASON]）
- *  - `long_press_icon` → 做不到（理由见 [ENTRY_LONG_PRESS_ICON_REASON]）
- *
- * 配到做不到的那两个时，[install] 返回 `hooked=0` + 一条 note 说明，
- * **一个 hook 都不装** —— 装了没反应比不装更糟（`miui_widget_flag` 的教训）。
- *
- * ## 关态
- *
- * [uninstall] 摘掉全部 hook、收掉面板、丢掉缓存，与「未安装模块」完全一致。
- * 注意：被我们改过图标/文案的那个 FOD 项实例**是 MIUI 自己创建的**，
- * 我们在卸载时把 [ours] 清空 —— 之后 MIUI 再建出来的项就是它自己的样子（正常态）；
- * 已经在屏幕上的那一环会在松手/取消后自行销毁，不需要我们去改它的 View。
+ * - 支持 1–5 格全自定义（应用 / 快捷方式 / 活动 / 链接 / 内置动作），清单为空时保持小米原生 5 格；
+ * - 复用本模块静态快捷方式 `io.github.kotoriinsky.tsuzuri/agg_payment` 启动既有 Flyme 形态聚合支付小窗
+ *   （[PaymentWindow]），同时保留桌面快捷方式直达入口；
+ * - 图标遵循与扇形一致的四级优先级（单项图片 > 单项图标包 > 整体图标包 > 自带图标），
+ *   裁成圆形贴合 `MiuiGxzwQuickOpenView` 原生槽位；
+ * - 保留小米原生展开/收回动画、模糊背景、震动与 `fod_auth_fingerprint` 应用锁直通；
+ * - 总开关与所有配置项均热生效（`RestartPolicy.HOT`），关态完全卸载。
  */
 object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
 
     private const val TAG = "FP-AggPay"
 
-    // ── entry 的三个取值 ───────────────────────────────────────────────
-    private const val ENTRY_LONG_PRESS_ICON = "long_press_icon"
-    private const val ENTRY_QUICK_TILE = "quick_tile"
-    private const val ENTRY_LOCK_SCREEN = "lock_screen"
-
-    /** `quick_tile` 做不到的理由：两条路都要动本特性目录以外的文件。 */
-    private const val ENTRY_QUICK_TILE_REASON =
-        "quick_tile 需要 manifest 组件（无法在 aggpayment/ 内提供）或编译期继承 QSTileImpl（:hook 拿不到 SystemUI 内部类）"
-
-    /** `long_press_icon` 做不到的理由：桌面本体是 native。 */
-    private const val ENTRY_LONG_PRESS_ICON_REASON =
-        "桌面长按菜单由 native 渲染实现，SystemUI 作用域里没有桌面图标的长按入口"
-
-    // ── HyperOS FOD 指纹快捷的落点 ─────────────────────────────────────
     private const val CLS_UTIL = "com.miui.keyguard.biometrics.fod.MiuiGxzwQuickOpenUtil"
     private const val CLS_VIEW = "com.miui.keyguard.biometrics.fod.MiuiGxzwQuickOpenView"
     private const val CLS_ITEM = "com.miui.keyguard.biometrics.fod.item.IQuickOpenItem"
     private const val CLS_WECHAT_ITEM = "com.miui.keyguard.biometrics.fod.item.WechatPayItem"
 
     private const val M_GENERATE = "generateQuickOpenItem"
-    private const val M_COMMIT = "handleQucikOpenItemTouchUp" // ← MIUI 自己的拼写（少了 i）
+    private const val M_COMMIT = "handleQucikOpenItemTouchUp" // MIUI 原拼写（少了 i）
     private const val M_GET_VIEW = "getView"
     private const val M_GET_TITLE = "getTitle"
     private const val M_GET_SUBTITLE = "getSubTitle"
     private const val M_GET_TAG = "getTag"
+    private const val M_GET_INTENT = "getIntent"
+    private const val M_DISABLE_TEACH = "disableShowQuickOpenTeach"
 
-    /** 被劫持的 FOD 项 id：1001 = 微信付款码，CN 默认环的第 0 格。 */
-    private const val HIJACK_ITEM_ID = 1001
+    private const val SHELL_ITEM_ID = 1001
+    private const val SKIP_PKG = "com.android.tsuzuri.skip"
+    private const val SKIP_CLS = "com.android.tsuzuri.skip.Skip"
+
+    private val KEY_ITEMS = Keys.pref(Catalog.AGG_PAYMENT, FingerprintQuickOpen.PREF_ITEMS)
+    private val KEY_LAUNCH_MODE = Keys.pref(Catalog.AGG_PAYMENT, FingerprintQuickOpen.PREF_LAUNCH_MODE)
+    private val KEY_ICON_PACK = Keys.pref(Catalog.AGG_PAYMENT, "icon_pack")
+    private val KEY_PREFIX = Keys.pref(Catalog.AGG_PAYMENT, "")
+
+    private data class SlotMeta(
+        val key: String,
+        val title: String,
+        val subtitle: String,
+        val icon: Bitmap?,
+    )
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /**
-     * 已经被我们接管的 FOD 项实例。
-     *
-     * **必须是 identity 比较**（`IdentityHashMap`）：`IQuickOpenItem` 没重写 equals，
-     * 但这条链路上任何一个环节将来重写了它，`Set<Any>` 就会变成「值相等即命中」，
-     * 那会让别人的项也被我们接管 —— 用身份集合把这个可能性直接掐掉。
-     */
-    private val ours: MutableSet<Any> = Collections.synchronizedSet(
-        Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
-    )
+    /** 活跃自定义槽位：原生 `WechatPayItem` 壳实例（identity 比较）→ 对应的自定义项。 */
+    private val slotBindings: MutableMap<Any, SlotMeta> =
+        Collections.synchronizedMap(IdentityHashMap())
+
+    /** 多余槽位（用户配了少于 5 格时，让 `startShowQuickOpenItemAnimation` 跳过的壳实例）。 */
+    private val skipShells: MutableSet<Any> =
+        Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
+
+    /** 后台预解析的槽位元信息与圆形位图缓存：itemKey → SlotMeta。 */
+    private val preparedSlots = ConcurrentHashMap<String, SlotMeta>()
+
+    @Volatile
+    private var preparedItems: List<String> = emptyList()
+
+    @Volatile
+    private var preparedLaunchMode: String = FingerprintQuickOpen.LAUNCH_FULLSCREEN
+
+    @Volatile
+    private var shortcutCatalog: FanShortcuts.Catalog? = null
 
     @Volatile
     private var panel: PaymentPanel? = null
@@ -141,43 +132,37 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
     @Volatile
     private var repository: ShortcutRepository? = null
 
-    /** 预加载好的条目。面板只读它，不在主线程做 IPC。 */
     @Volatile
-    private var cached: List<PaymentShortcut> = emptyList()
+    private var cachedPaymentItems: List<PaymentShortcut> = emptyList()
 
     @Volatile
     private var lastLoadFailure: String? = null
 
-    /** 上次预加载的时间。用来给「每次打开都后台刷一次」限流。 */
     @Volatile
     private var lastLoadAt = 0L
 
-    /** 有没有跑着的预加载任务。避免用户连点几下就起一串线程。 */
     private val loading = AtomicBoolean(false)
-
-    /**
-     * 用户点了、但缓存还是空的：等这一轮装载回来再决定开小窗还是弹空态面板。**只在主线程读写。**
-     *
-     * 为什么需要：开机后 SystemUI 在**首次解锁前**就装好了 hook，此时查 shortcut 会被
-     * system_server 拒掉（真机 2026-11-23：`IllegalStateException: User (with userId=0) is
-     * locked or not running`），缓存是空的。以前点击只读缓存，于是开机后第一次打开必定是
-     * 「没有条目」的空面板，后台重查的结果要等**下一次**打开才用得上。
-     */
     private var pendingOpen = false
 
-    /** 首次解锁后补查一次 shortcut（只在上次装载失败时）。 */
     @Volatile
     private var unlockReceiver: BroadcastReceiver? = null
 
     @Volatile
     private var receiverContext: Context? = null
 
-    /**
-     * 装载代数。后台线程装载完成后要确认「我还是当代」，
-     * 否则会把上一代的条目发布到新一代的面板上（同 [io.github.kotoriinsky.tsuzuri.hook.feature.sideindex.SideIndex]）。
-     */
+    @Volatile
+    private var prefListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
+    @Volatile
+    private var listenedStore: SharedPreferences? = null
+
     @Volatile
     private var generation = 0
+
+    private val torchOn = AtomicBoolean(false)
+
+    @Volatile
+    private var torchCallbackRegistered = false
 
     private val loader = Executors.newSingleThreadExecutor { r ->
         Thread(r, "fp-aggpay-load").apply {
@@ -186,79 +171,18 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         }
     }
 
-    private var codeFirst = true
-
-    /** 诊断用：最近一次 shortcut 装载结果。 */
     @Volatile
     var lastShortcutResult: String = "idle"
         private set
 
-    // ── install / uninstall ───────────────────────────────────────────
+    override fun supportsProcess(processName: String, isSystemServer: Boolean): Boolean =
+        !isSystemServer && processName == ScopeTarget.SYSTEM_UI.packageName
 
     override fun install(ctx: HookContext): InstallReport {
-        // 幂等：框架可能重入（多包回调、热重载、改完配置重装）。先拆上一代再装新的。
         teardown()
-
-        val entry = ctx.prefs.value(prefSpec<PrefSpec.Choice>("entry"))
-        codeFirst = ctx.prefs.value(prefSpec<PrefSpec.Toggle>("code_first"))
-
-        return when (entry) {
-            ENTRY_LOCK_SCREEN -> installLockScreen(ctx)
-            ENTRY_QUICK_TILE -> notImplemented(ctx, entry, ENTRY_QUICK_TILE_REASON)
-            ENTRY_LONG_PRESS_ICON -> notImplemented(ctx, entry, ENTRY_LONG_PRESS_ICON_REASON)
-            else -> {
-                ctx.log(Log.WARN, "未知入口 entry=$entry，不装任何 hook")
-                InstallReport(0, missing = listOf("entry=$entry"))
-            }
-        }
-    }
-
-    override fun uninstall() {
-        teardown()
-        super.uninstall()
-    }
-
-    /** 拆掉这一代的全部运行时状态。可从任何线程调，重复调安全。 */
-    private fun teardown() {
-        generation++
-        unlockReceiver?.let { r -> runCatching { receiverContext?.unregisterReceiver(r) } }
-        unlockReceiver = null
-        receiverContext = null
-        mainHandler.post { pendingOpen = false }
-        ours.clear()
-        PaymentWindow.teardown()
-        panel?.release()
-        panel = null
-        repository = null
-        cached = emptyList()
-        lastLoadFailure = null
-        lastLoadAt = 0L
-        lastShortcutResult = "idle"
-        // 线程池不重建：它是个 daemon，闲着不花钱；重建反而可能和上一代的任务抢
-    }
-
-    // ── 未实现的入口 ──────────────────────────────────────────────────
-
-    /**
-     * 一个 hook 都不装，只把「为什么做不到」交回去。
-     *
-     * 这里刻意不抛异常、也不装一个假 hook：诊断页要能看见 `hooked=0` + 原因，
-     * 用户看到的是「这个特性没生效」，而不是「开了之后一切正常但按下去没反应」。
-     */
-    private fun notImplemented(ctx: HookContext, entry: String, reason: String): InstallReport {
-        ctx.log(Log.WARN, "entry=$entry 在当前实现里做不到：$reason")
-        return InstallReport(0, missing = listOf("entry=$entry"), notes = listOf(reason))
-    }
-
-    // ── lock_screen 入口 ──────────────────────────────────────────────
-
-    private fun installLockScreen(ctx: HookContext): InstallReport {
         val app = SystemUiEnv.context()
             ?: return InstallReport(0, notes = listOf("no context"))
 
-        // 先把所有落点解析齐，全齐了才开始挂 ——
-        // 半套 hook（比如图标改了但提交没接管）会让用户点了之后跳出微信付款码，
-        // 这比完全不做更糟。
         val utilCls = loadClass(ctx, CLS_UTIL) ?: return missing(CLS_UTIL, ctx)
         val viewCls = loadClass(ctx, CLS_VIEW) ?: return missing(CLS_VIEW, ctx)
         val itemCls = loadClass(ctx, CLS_ITEM) ?: return missing(CLS_ITEM, ctx)
@@ -278,26 +202,30 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         val mTitle = method(wechatItemCls, M_GET_TITLE) ?: return missing(M_GET_TITLE, ctx)
         val mSubTitle = method(wechatItemCls, M_GET_SUBTITLE) ?: return missing(M_GET_SUBTITLE, ctx)
         val mTag = method(wechatItemCls, M_GET_TAG) ?: return missing(M_GET_TAG, ctx)
+        val mIntent = method(wechatItemCls, M_GET_INTENT) ?: return missing(M_GET_INTENT, ctx)
+        val mDisableTeach = runCatching {
+            utilCls.getDeclaredMethod(M_DISABLE_TEACH, Context::class.java).apply { isAccessible = true }
+        }.getOrNull()
 
         val p = PaymentPanel(
             context = app,
-            onPick = { item -> launch(item, ctx) },
+            onPick = { item -> launchPayment(item, ctx) },
             onInfo = { item -> ctx.log(Log.INFO, "面板长按：${item.key}") },
         )
         panel = p
-        val repo = ShortcutRepository(app)
-        repository = repo
+        repository = ShortcutRepository(app)
 
         val missingList = ArrayList<String>(4)
         var hooked = 0
 
-        // ① 提交：收到我们的实例就弹面板，**不调 proceed()**，MIUI 自己那套不执行
+        // ① 提交：接管所有自定义槽位（含复用聚合支付、内置动作、应用/快捷方式/活动/链接）
         val hCommit = hookOrNull(ctx, mCommit) { chain ->
             val item = chain.getArg(0)
-            if (item != null && ours.contains(item)) {
-                // hook 回调本身就在主线程（View.OnClickListener），这里再 post 一层是双保险：
-                // show 对线程有硬要求，宁可在队列里多排一次
-                mainHandler.post { openWindow(ctx) }
+            val bound = if (item != null) slotBindings[item] else null
+            if (bound != null) {
+                val fingerId = readFingerId(chain.thisObject)
+                runCatching { mDisableTeach?.invoke(null, app) }
+                mainHandler.post { launchSlot(bound.key, app, fingerId, ctx) }
                 true
             } else {
                 chain.proceed()
@@ -305,169 +233,232 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         }
         if (hCommit != null) hooked++ else missingList.add(M_COMMIT)
 
-        // ② 生成：把 id 1001 那一格改成我们的表现
+        // ② 生成：自定义清单非空时按 1–5 格顺序替换，空清单透传原生 5 格
         val hGenerate = hookOrNull(ctx, mGenerate) { chain ->
+            val rectF = chain.getArg(0) as? RectF
             val id = chain.getArg(3) as? Int
-            val created = chain.proceed()
-            if (id == HIJACK_ITEM_ID && created != null) {
-                ours.add(created)
-                // 原件已经给 ImageView 设好了「微信付款码」的图标，这里换掉
-                runCatching {
-                    val view = mGetView.invoke(created) as? ImageView
-                    view?.setImageDrawable(aggregateIcon(app, FOD_ICON_PX))
-                }.onFailure { ctx.log(Log.WARN, "换 FOD 图标失败", it) }
+            val items = currentItems()
+            if (items.isEmpty() || id == null) {
+                return@hookOrNull chain.proceed()
             }
-            created
+            val activeIds = FingerprintQuickOpen.activeSlotIds(items.size)
+            val slotIndex = activeIds.indexOf(id)
+            // 始终借用 WechatPayItem（id=1001）作为壳实例，只需 hook 一个子类的方法
+            val shell = chain.proceed(arrayOf(chain.getArg(0), chain.getArg(1), chain.getArg(2), SHELL_ITEM_ID))
+                ?: return@hookOrNull null
+
+            if (slotIndex < 0) {
+                skipShells.add(shell)
+                return@hookOrNull shell
+            }
+
+            val key = items[slotIndex]
+            val meta = resolveSlotMetaFast(app, key)
+            slotBindings[shell] = meta
+            // 非空 rectF = 真正渲染阶段（空 rectF 只是 startShowQuickOpenItemAnimation 的探针阶段）
+            if (rectF != null && !rectF.isEmpty) {
+                runCatching {
+                    val view = mGetView.invoke(shell) as? ImageView
+                    val bmp = meta.icon ?: fallbackIcon(app, key)
+                    if (view != null && bmp != null) {
+                        view.setImageDrawable(BitmapDrawable(app.resources, bmp))
+                    }
+                }.onFailure { ctx.log(Log.WARN, "设置指纹快捷图标失败($key)", it) }
+            }
+            shell
         }
         if (hGenerate != null) hooked++ else missingList.add(M_GENERATE)
 
-        // ③ 文案：名称/副标题/埋点 tag 三处都要换，否则界面上会写「微信付款码」而点下去是聚合面板
-        for ((m, value) in listOf(
-            mTitle to TITLE,
-            mSubTitle to SUBTITLE,
-            mTag to TAG_VALUE,
-        )) {
-            val h = hookOrNull(ctx, m) { chain ->
-                val self = chain.thisObject
-                if (self != null && ours.contains(self)) value else chain.proceed()
+        // ③ 探针 Intent：跳过多余槽位，放行活跃槽位
+        val hIntent = hookOrNull(ctx, mIntent) { chain ->
+            val self = chain.thisObject
+            when {
+                self != null && skipShells.contains(self) -> Intent().setComponent(ComponentName(SKIP_PKG, SKIP_CLS))
+                self != null && slotBindings.containsKey(self) ->
+                    Intent(Intent.ACTION_VIEW).setPackage(FingerprintQuickOpen.MODULE_PACKAGE)
+                else -> chain.proceed()
             }
-            if (h != null) hooked++ else missingList.add(m.name)
         }
+        if (hIntent != null) hooked++ else missingList.add(M_GET_INTENT)
 
-        // 关键路径（提交 + 生成）缺一条就不算成功：留着一个「图标改了但提交没接管」的半套 hook，
-        // 用户点下去会跳出微信自己的付款码 —— 那比完全不做更糟。
-        if (hCommit == null || hGenerate == null) {
-            // 此时可能已经挂了标题类 hook；它们只在「实例进了 ours」时才生效，而 ours 永远是空的。
-            // 但是为了「关态 == 未安装」这条纪律，还是一起摘掉更干净。
+        // ④ 文案：标题 / 副标题 / 埋点 tag
+        val hTitle = hookOrNull(ctx, mTitle) { chain ->
+            val bound = chain.thisObject?.let { slotBindings[it] }
+            bound?.title ?: chain.proceed()
+        }
+        if (hTitle != null) hooked++ else missingList.add(M_GET_TITLE)
+
+        val hSubTitle = hookOrNull(ctx, mSubTitle) { chain ->
+            val bound = chain.thisObject?.let { slotBindings[it] }
+            bound?.subtitle ?: chain.proceed()
+        }
+        if (hSubTitle != null) hooked++ else missingList.add(M_GET_SUBTITLE)
+
+        val hTag = hookOrNull(ctx, mTag) { chain ->
+            val bound = chain.thisObject?.let { slotBindings[it] }
+            if (bound != null) "TsuzuriFod:${bound.key}" else chain.proceed()
+        }
+        if (hTag != null) hooked++ else missingList.add(M_GET_TAG)
+
+        if (hCommit == null || hGenerate == null || hIntent == null) {
             uninstall()
             ctx.log(Log.ERROR, "FOD 关键落点没挂上，整个入口撤销：$missingList")
             return InstallReport(0, missingList, notes = listOf("fod hook 不完整，已回滚"))
         }
 
-        // Flyme 形态：呼出即小窗 + 挂在小窗下方的入口条。仓库 hook 缺失时小窗照开，只是没有入口条
+        // 保留既有 Flyme 形态聚合支付小窗与桌面快捷方式直达入口
         hooked += PaymentWindow.install(ctx, app, { track(it) }) { mainHandler.post { openWindow(ctx) } }
 
-        // shortcut 预加载放后台：install 跑在框架回调上，这里要 load 图标（几次 IPC/IO），
-        // 同步做会把 SystemUI 的这次启动拖住。
-        preload(ctx, force = true)
+        refreshConfigSnapshot()
+        watchPrefs(ctx, app)
         registerUnlockRetry(ctx, app)
+        preloadAll(ctx, app, force = true)
 
         ctx.log(
             Log.INFO,
-            "聚合支付（锁屏指纹快捷）已挂上：hooked=$hooked codeFirst=$codeFirst shortcuts=loading"
+            "指纹快捷已挂上：hooked=$hooked slots=${preparedItems.size} launchMode=$preparedLaunchMode",
         )
         return InstallReport(
             hooked = hooked,
             missing = missingList,
-            notes = listOf(
-                "entry=$ENTRY_LOCK_SCREEN",
-                "shortcuts=loading",
-                // 说给诊断页听：条目目前是内置默认四项，用户选不了
-                "无「要包含哪些支付快捷方式」的参数（缺 PrefSpec 多选类型），用内置默认四项",
-            ),
+            notes = listOf("slots=${preparedItems.size}", "mode=$preparedLaunchMode"),
         )
     }
 
-    // ── 面板 ──────────────────────────────────────────────────────────
-
-    /** 主线程。Flyme 形态：直接用小窗打开最近用的那项；还没有条目时退回面板（显示空态）。 */
-    private fun openWindow(ctx: HookContext) {
-        if (cached.isEmpty() && repository != null) {
-            // 缓存空（开机首次解锁前装载失败 / 还没装载完）：先查一次再开。查询本身 3~4ms，
-            // 用户感觉不到；查完仍是空的才弹空态面板。装载正在跑时 preload 会直接返回，
-            // 由那一轮的完成回调接住 pendingOpen。
-            pendingOpen = true
-            ctx.log(Log.INFO, "聚合支付：缓存为空（${lastLoadFailure ?: "未装载"}），先装载再打开")
-            preload(ctx, force = true)
-            return
-        }
-        openNow(ctx)
+    override fun uninstall() {
+        teardown()
+        super.uninstall()
     }
 
-    /** 主线程。按当前缓存开小窗；没有条目才退回面板（空态）。 */
-    private fun openNow(ctx: HookContext) {
-        if (!PaymentWindow.open(cached)) showPanel(ctx) else preload(ctx, force = false)
-    }
-
-    /**
-     * 首次解锁后补查，只在上次装载失败时查。
-     *
-     * `ACTION_USER_UNLOCKED` 每次开机只在凭据存储解锁时发一次，之后的日常锁屏 / 解锁发的是
-     * `USER_PRESENT`，不会触发这里。
-     */
-    private fun registerUnlockRetry(ctx: HookContext, app: Context) {
-        val r = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action != Intent.ACTION_USER_UNLOCKED) return
-                val failure = lastLoadFailure ?: return
-                ctx.log(Log.INFO, "聚合支付：用户已解锁，补查 shortcut（上次失败：$failure）")
-                preload(ctx, force = true)
+    private fun teardown() {
+        generation++
+        prefListener?.let { l -> runCatching { listenedStore?.unregisterOnSharedPreferenceChangeListener(l) } }
+        prefListener = null
+        listenedStore = null
+        unlockReceiver?.let { r -> runCatching { receiverContext?.unregisterReceiver(r) } }
+        unlockReceiver = null
+        receiverContext = null
+        mainHandler.post { pendingOpen = false }
+        slotBindings.clear()
+        skipShells.clear()
+        preparedSlots.clear()
+        preparedItems = emptyList()
+        shortcutCatalog = null
+        PaymentWindow.teardown()
+        val oldPanel = panel
+        panel = null
+        if (oldPanel != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                oldPanel.release()
+            } else {
+                mainHandler.post { oldPanel.release() }
             }
         }
-        runCatching {
-            // ACTION_USER_UNLOCKED 是受保护广播，只有系统能发，EXPORTED 不会被别人冒充
-            app.registerReceiver(r, IntentFilter(Intent.ACTION_USER_UNLOCKED), null, mainHandler, Context.RECEIVER_EXPORTED)
-            unlockReceiver = r
-            receiverContext = app
-        }.onFailure { ctx.log(Log.WARN, "聚合支付：注册解锁补查失败，开机后首次打开会先查一次再开", it) }
+        repository = null
+        cachedPaymentItems = emptyList()
+        lastLoadFailure = null
+        lastLoadAt = 0L
+        lastShortcutResult = "idle"
     }
 
-    /** 弹面板。**主线程**。没有可用条目时也弹（显示空态），见 [PaymentPanel.show]。 */
-    private fun showPanel(ctx: HookContext) {
-        val p = panel ?: return
-        val snapshot = cached
-        p.show(snapshot)
-        if (snapshot.isEmpty() && lastLoadFailure != null) {
-            ctx.log(Log.WARN, "面板没有条目：$lastLoadFailure")
+    // ── 配置热监听 ────────────────────────────────────────────────────
+
+    private fun currentItems(): List<String> {
+        val raw = HookRegistry.prefs().rawString(KEY_ITEMS, null)
+        return FingerprintQuickOpen.effectiveItems(OrderedItems.decode(raw))
+    }
+
+    private fun currentLaunchMode(): String {
+        val raw = HookRegistry.prefs().rawString(KEY_LAUNCH_MODE, FingerprintQuickOpen.LAUNCH_FULLSCREEN)
+        return if (raw == FingerprintQuickOpen.LAUNCH_FREEFORM) {
+            FingerprintQuickOpen.LAUNCH_FREEFORM
+        } else {
+            FingerprintQuickOpen.LAUNCH_FULLSCREEN
         }
-        // 后台刷一次，让**下一次**打开是新的（限流，见 [preload]）
-        preload(ctx, force = false)
     }
 
-    private fun launch(item: PaymentShortcut, ctx: HookContext) {
-        val repo = repository ?: return
-        val ok = repo.start(item)
-        ctx.log(Log.INFO, "启动 ${item.key} -> ${if (ok) "已送出" else "失败"}")
+    private fun refreshConfigSnapshot() {
+        preparedItems = currentItems()
+        preparedLaunchMode = currentLaunchMode()
     }
 
-    // ── shortcut 预加载 ───────────────────────────────────────────────
+    private fun watchPrefs(ctx: HookContext, app: Context) {
+        val store = ctx.store ?: return
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
+            if (changed == null || !changed.startsWith(KEY_PREFIX)) return@OnSharedPreferenceChangeListener
+            refreshConfigSnapshot()
+            ctx.log(Log.INFO, "指纹快捷配置已更新：$changed slots=${preparedItems.size} mode=$preparedLaunchMode")
+            preloadAll(ctx, app, force = true)
+        }
+        runCatching {
+            store.registerOnSharedPreferenceChangeListener(listener)
+            prefListener = listener
+            listenedStore = store
+        }.onFailure { ctx.log(Log.WARN, "指纹快捷注册配置监听失败", it) }
+    }
 
-    /**
-     * 后台装载 shortcut 列表。**可以在任何线程调。**
-     *
-     * @param force true = 忽略限流（安装时用）
-     */
-    private fun preload(ctx: HookContext, force: Boolean) {
-        val repo = repository ?: return
+    // ── 后台预加载（快捷方式目录 + 槽位标题与圆形图标 + 聚合支付条目） ──
+
+    private fun preloadAll(ctx: HookContext, app: Context, force: Boolean) {
         val now = System.currentTimeMillis()
         if (!force && now - lastLoadAt < RELOAD_MIN_INTERVAL_MS) return
         if (!loading.compareAndSet(false, true)) return
         lastLoadAt = now
-        val myGeneration = generation
+        val myGen = generation
 
-        // 线程池是 daemon。后台线程里逃出去的异常同样会杀进程（Android 给所有线程都装了
-        // 默认未捕获处理器），所以这里连 Throwable 一起兜住。
         try {
             loader.execute {
-                val load = try {
-                    repo.load(codeFirst)
+                val items = currentItems()
+                val prefs = HookRegistry.prefs()
+
+                // 1. 聚合支付默认四项（用于聚合支付小窗）
+                val payLoad = try {
+                    repository?.load(codeFirst = true) ?: ShortcutRepository.Load(emptyList(), "no repo")
                 } catch (t: Throwable) {
                     ShortcutRepository.Load(emptyList(), "load: " + t.javaClass.simpleName)
                 }
-                // 顺带把「本机还有哪些支付类快捷方式」记一条 —— 这是将来做
-                // 「要包含哪些支付快捷方式」多选配置时的数据来源（目前没有对应的 PrefSpec 类型）
-                val discovered = try {
-                    repo.discover()
+
+                // 2. 枚举快捷方式目录并同步给设置页（不依赖扇形小窗是否开启）
+                val supplementPkgs = items.mapNotNull { key ->
+                    val pkg = ShortcutEntries.packageOf(key)
+                    pkg.ifEmpty { null }
+                } + listOf(FingerprintQuickOpen.MODULE_PACKAGE)
+                val cat = try {
+                    FanShortcuts.loadCatalog(app, supplementPkgs).also { c ->
+                        if (c.ok) {
+                            c.publish(app)
+                            if (items.isNotEmpty()) FanShortcuts.publishIcons(app, c, items)
+                        }
+                    }
                 } catch (t: Throwable) {
-                    ShortcutRepository.Load(emptyList(), t.javaClass.simpleName)
+                    ctx.log(Log.WARN, "指纹快捷枚举快捷方式失败", t)
+                    null
                 }
+
+                // 3. 预解析 1–5 个槽位的标题、副标题与圆形位图
+                val built = LinkedHashMap<String, SlotMeta>(items.size)
+                if (items.isNotEmpty()) {
+                    IconPackResolver.attach(app)
+                    val overrides = IconOverrides.read(prefs, Catalog.AGG_PAYMENT)
+                    val pack = configuredPack(app, prefs)
+                    val overrideCache = HashMap<String, Drawable?>()
+                    for (key in items) {
+                        built[key] = buildSlotMeta(app, key, cat, overrides, overrideCache, pack)
+                    }
+                }
+
                 mainHandler.post {
                     loading.set(false)
-                    if (myGeneration != generation) return@post // 过期结果，丢
-                    cached = load.items
-                    lastLoadFailure = load.failure
-                    lastShortcutResult = describe(load, discovered)
-                    ctx.log(Log.INFO, "shortcut 装载：$lastShortcutResult")
+                    if (myGen != generation) return@post
+                    cachedPaymentItems = payLoad.items
+                    lastLoadFailure = payLoad.failure
+                    shortcutCatalog = cat
+                    preparedItems = items
+                    preparedLaunchMode = currentLaunchMode()
+                    preparedSlots.clear()
+                    preparedSlots.putAll(built)
+                    lastShortcutResult = "pay=${payLoad.items.size} slots=${built.size} catalog=${cat?.size ?: 0}"
+                    ctx.log(Log.INFO, "指纹快捷预加载完成：$lastShortcutResult")
                     if (pendingOpen) {
                         pendingOpen = false
                         openNow(ctx)
@@ -475,9 +466,7 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
                 }
             }
         } catch (t: Throwable) {
-            // 线程池被 shutdown 过（卸载竞态）：正常情况，放开闸门等下一代
             loading.set(false)
-            // 用户这一下点击不能没有回应：按现有缓存（空态面板）处理
             mainHandler.post {
                 if (pendingOpen) {
                     pendingOpen = false
@@ -487,59 +476,494 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         }
     }
 
-    private fun describe(load: ShortcutRepository.Load, discovered: ShortcutRepository.Load): String {
-        val head = if (load.ok) "default=${load.items.size}" else "default=0(${load.failure})"
-        val others = if (discovered.ok) {
-            val pkgs = discovered.items.map { it.packageName }.distinct()
-            "candidates=${discovered.items.size}/${pkgs.size}pkg"
-        } else {
-            "candidates=0(${discovered.failure})"
-        }
-        return "$head $others"
+    private fun resolveSlotMetaFast(app: Context, key: String): SlotMeta {
+        preparedSlots[key]?.let { return it }
+        // 首次尚未预加载完成时的轻兜底（不走磁盘/图标包，仅本地信息）
+        val (title, subtitle) = resolveTitles(app, key, shortcutCatalog)
+        return SlotMeta(key = key, title = title, subtitle = subtitle, icon = fallbackIcon(app, key))
     }
 
-    // ── FOD 项图标 ────────────────────────────────────────────────────
+    private fun buildSlotMeta(
+        app: Context,
+        key: String,
+        catalog: FanShortcuts.Catalog?,
+        overrides: IconOverrides.Set,
+        overrideCache: MutableMap<String, Drawable?>,
+        pack: IconPackResolver.Pack?,
+    ): SlotMeta {
+        val (title, subtitle) = resolveTitles(app, key, catalog)
+        val bmp = resolveCircularIcon(app, key, catalog, overrides, overrideCache, pack)
+        return SlotMeta(key = key, title = title, subtitle = subtitle, icon = bmp)
+    }
 
-    /**
-     * 环里那一格的图标：绿蓝渐变圆角块 + 白色「付」。
-     *
-     * 为什么不复用微信/支付宝的图标：这一格代表的是**聚合**，用任何一家的图标
-     * 都会让用户以为点下去只有那一家。所以自己画一个中性标记。
-     *
-     * 为什么用 Bitmap 现画而不是放 PNG：这一段跑在 SystemUI 进程里，模块自己的资源
-     * 在那边要么读不到、要么要额外绕资源路径；而这里只需要一个方块加一个字。
-     * 画一次（几百微秒）就够，之后由 ImageView 复用同一张图。
-     *
-     * @param sizePx 只决定清晰度。环里的 `ImageView` 是 `FIT_XY`，会被拉成格子大小。
-     */
-    private fun aggregateIcon(context: Context, sizePx: Int): Drawable {
+    private fun resolveTitles(
+        app: Context,
+        key: String,
+        catalog: FanShortcuts.Catalog?,
+    ): Pair<String, String> {
+        if (FingerprintQuickOpen.isAggPaymentShortcut(key)) {
+            return "聚合支付" to "微信 / 支付宝 · 付款码与扫一扫"
+        }
+        if (FingerprintQuickOpen.isGlobalRecognitionShortcut(key)) {
+            return "全局识别" to "识别当前屏幕文字与图片"
+        }
+        when (FingerprintQuickOpen.actionId(key)) {
+            "xiaoai" -> return "超级小爱" to "语音与识屏助手"
+            "torch" -> return "手电筒" to "点击开关闪光灯"
+        }
+        if (LinkTargets.isLink(key)) {
+            val uri = LinkTargets.uriOf(key)
+            return LinkTargets.fallbackLabel(uri) to "直达链接"
+        }
+        if (ActivityTargets.isActivity(key)) {
+            val res = ActivityTargets.parse(key)
+            if (res is ActivityTargets.Result.Ok) {
+                val appLabel = appLabelOf(app, res.packageName)
+                return ActivityTargets.fallbackLabel(res.activityName) to appLabel
+            }
+            return key to "页面"
+        }
+        val parsed = ShortcutEntries.parse(key)
+        val appLabel = appLabelOf(app, parsed.pkg)
+        if (parsed.kind == ShortcutEntries.Kind.SHORTCUT && parsed.id != null) {
+            val si = catalog?.get(parsed.pkg, parsed.id!!)
+            val sLabel = si?.shortLabel?.toString()?.takeIf { it.isNotBlank() }
+                ?: si?.longLabel?.toString()?.takeIf { it.isNotBlank() }
+                ?: if (ActivityTargets.looksLikeActivity(parsed.id!!)) ActivityTargets.fallbackLabel(parsed.id!!) else parsed.id!!
+            return sLabel to appLabel
+        }
+        return appLabel to "快捷打开"
+    }
+
+    private fun appLabelOf(app: Context, pkg: String): String {
+        if (pkg.isEmpty()) return ""
+        return runCatching {
+            val ai = app.packageManager.getApplicationInfo(pkg, 0)
+            app.packageManager.getApplicationLabel(ai).toString().ifBlank { pkg }
+        }.getOrDefault(pkg)
+    }
+
+    private fun resolveCircularIcon(
+        app: Context,
+        key: String,
+        catalog: FanShortcuts.Catalog?,
+        overrides: IconOverrides.Set,
+        overrideCache: MutableMap<String, Drawable?>,
+        pack: IconPackResolver.Pack?,
+    ): Bitmap? {
+        // ① ② 单项覆盖（相册图 / 单项图标包）
+        if (overrides.has(key)) {
+            overrides.drawable(null, app, key, overrideCache)?.let { return renderCircle(it, FOD_ICON_PX) }
+        }
+        // 内置特例图标
+        if (FingerprintQuickOpen.isAggPaymentShortcut(key)) {
+            return drawCircleBadge(FOD_ICON_PX, 0xFFFF8A00.toInt(), 0xFFFF6A00.toInt(), "¥")
+        }
+        if (FingerprintQuickOpen.isGlobalRecognitionShortcut(key)) {
+            return drawCircleBadge(FOD_ICON_PX, 0xFF3E8BFF.toInt(), 0xFF2563EB.toInt(), "识")
+        }
+        when (FingerprintQuickOpen.actionId(key)) {
+            "xiaoai" -> {
+                val resIcon = loadSystemUiDrawable(app, "gxzw_quick_open_xiaoai_super")
+                    ?: loadSystemUiDrawable(app, "gxzw_quick_open_xiaoai")
+                    ?: runCatching { app.packageManager.getApplicationIcon("com.miui.voiceassist") }.getOrNull()
+                if (resIcon != null) return renderCircle(resIcon, FOD_ICON_PX)
+                return drawCircleBadge(FOD_ICON_PX, 0xFF6366F1.toInt(), 0xFF4F46E5.toInt(), "爱")
+            }
+            "torch" -> return drawCircleBadge(FOD_ICON_PX, 0xFFFFB020.toInt(), 0xFFF57C00.toInt(), "灯")
+        }
+        if (LinkTargets.isLink(key)) {
+            return drawCircleBadge(FOD_ICON_PX, 0xFF2BB9C8.toInt(), 0xFF1F8FA8.toInt(), "链")
+        }
+
+        val parsed = if (ActivityTargets.isActivity(key)) {
+            val r = ActivityTargets.parse(key)
+            if (r is ActivityTargets.Result.Ok) ShortcutEntries.Item(key, r.packageName, null, ShortcutEntries.Kind.APP)
+            else null
+        } else {
+            ShortcutEntries.parse(key)
+        } ?: return null
+
+        // 快捷方式自带图标（优先于宿主图标，仅在无单项覆盖且无整体图标包命中时）
+        if (parsed.kind == ShortcutEntries.Kind.SHORTCUT && parsed.id != null) {
+            val si = catalog?.get(parsed.pkg, parsed.id!!)
+            if (si != null) {
+                val la = runCatching { app.getSystemService(LauncherApps::class.java) }.getOrNull()
+                val sd = if (la != null) runCatching { la.getShortcutIconDrawable(si, 0) }.getOrNull() else null
+                if (sd != null) return renderCircle(sd, FOD_ICON_PX)
+            }
+        }
+
+        val pkg = parsed.pkg
+        if (pkg.isEmpty()) return null
+        val base = runCatching { app.packageManager.getApplicationIcon(pkg) }.getOrNull()
+        // ③ 整体图标包
+        val finalDrawable = if (pack != null) {
+            runCatching { pack.drawable(pkg, null, base) }.getOrDefault(base)
+        } else {
+            base
+        }
+        return finalDrawable?.let { renderCircle(it, FOD_ICON_PX) }
+    }
+
+    private fun fallbackIcon(app: Context, key: String): Bitmap? {
+        if (FingerprintQuickOpen.isAggPaymentShortcut(key)) {
+            return drawCircleBadge(FOD_ICON_PX, 0xFFFF8A00.toInt(), 0xFFFF6A00.toInt(), "¥")
+        }
+        if (FingerprintQuickOpen.isGlobalRecognitionShortcut(key)) {
+            return drawCircleBadge(FOD_ICON_PX, 0xFF3E8BFF.toInt(), 0xFF2563EB.toInt(), "识")
+        }
+        return when (FingerprintQuickOpen.actionId(key)) {
+            "xiaoai" -> drawCircleBadge(FOD_ICON_PX, 0xFF6366F1.toInt(), 0xFF4F46E5.toInt(), "爱")
+            "torch" -> drawCircleBadge(FOD_ICON_PX, 0xFFFFB020.toInt(), 0xFFF57C00.toInt(), "灯")
+            else -> {
+                val pkg = when {
+                    ActivityTargets.isActivity(key) -> (ActivityTargets.parse(key) as? ActivityTargets.Result.Ok)?.packageName
+                    LinkTargets.isLink(key) -> null
+                    else -> ShortcutEntries.packageOf(key).ifEmpty { null }
+                }
+                pkg?.let { p -> runCatching { app.packageManager.getApplicationIcon(p) }.getOrNull() }
+                    ?.let { renderCircle(it, FOD_ICON_PX) }
+                    ?: drawCircleBadge(FOD_ICON_PX, 0xFF4A80F7.toInt(), 0xFF3462CC.toInt(), "快")
+            }
+        }
+    }
+
+    private fun loadSystemUiDrawable(app: Context, name: String): Drawable? = runCatching {
+        val id = app.resources.getIdentifier(name, "drawable", app.packageName)
+        if (id != 0) app.getDrawable(id) else null
+    }.getOrNull()
+
+    private fun configuredPack(context: Context, prefs: io.github.kotoriinsky.tsuzuri.core.Prefs): IconPackResolver.Pack? =
+        runCatching {
+            prefs.rawStringSet(KEY_ICON_PACK).sorted().firstOrNull()
+                ?.let { IconPackResolver.packFor(context, it) }
+        }.getOrNull()
+
+    // ── 启动分发 ──────────────────────────────────────────────────────
+
+    private fun launchSlot(key: String, app: Context, fingerId: Int, ctx: HookContext) {
+        val freeform = currentLaunchMode() == FingerprintQuickOpen.LAUNCH_FREEFORM
+        ctx.log(Log.INFO, "指纹快捷启动：$key freeform=$freeform fingerId=$fingerId")
+
+        if (FingerprintQuickOpen.isAggPaymentShortcut(key)) {
+            openWindow(ctx)
+            return
+        }
+        if (FingerprintQuickOpen.isGlobalRecognitionShortcut(key)) {
+            runCatching {
+                app.sendBroadcast(
+                    Intent(GlobalRecognition.ACTION_TILE)
+                        .setPackage(ScopeTarget.SYSTEM_UI.packageName)
+                        .putExtra(GlobalRecognition.EXTRA_INSTANT, true),
+                )
+            }.onFailure { ctx.log(Log.WARN, "指纹快捷触发全局识别失败", it) }
+            return
+        }
+        when (FingerprintQuickOpen.actionId(key)) {
+            "xiaoai" -> {
+                launchXiaoai(app, ctx)
+                return
+            }
+            "torch" -> {
+                toggleTorch(app, ctx)
+                return
+            }
+        }
+        if (LinkTargets.isLink(key)) {
+            val uri = LinkTargets.uriOf(key)
+            if (freeform) {
+                val target = FanTarget(packageName = "", label = uri, icon = null, linkUri = uri)
+                FanLinks.launch(ctx, app, target)
+            } else {
+                launchLinkFullscreen(app, uri, ctx)
+            }
+            return
+        }
+        if (ActivityTargets.isActivity(key)) {
+            val res = ActivityTargets.parse(key)
+            if (res is ActivityTargets.Result.Ok) {
+                launchExplicitActivity(app, res.packageName, res.activityName, freeform, fingerId, ctx)
+            }
+            return
+        }
+        val parsed = ShortcutEntries.parse(key)
+        when (parsed.kind) {
+            ShortcutEntries.Kind.SHORTCUT -> {
+                val id = parsed.id ?: return
+                if (freeform) {
+                    val target = FanTarget(packageName = parsed.pkg, label = id, icon = null, shortcutId = id)
+                    FanShortcuts.launch(ctx, app, target)
+                } else {
+                    launchShortcutFullscreen(app, parsed.pkg, id, fingerId, ctx)
+                }
+            }
+            ShortcutEntries.Kind.APP -> {
+                if (freeform) {
+                    SystemUiEnv.launchInSmallWindow(ctx, app, parsed.pkg)
+                } else {
+                    launchAppFullscreen(app, parsed.pkg, fingerId, ctx)
+                }
+            }
+            else -> ctx.log(Log.WARN, "指纹快捷跳过非法条目：$key")
+        }
+    }
+
+    private fun launchXiaoai(app: Context, ctx: HookContext) {
+        val intent = Intent("android.intent.action.ASSIST").apply {
+            setPackage("com.miui.voiceassist")
+            putExtra("voice_assist_start_from_key", "FOD")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val ok = runCatching {
+            val m = Context::class.java.getMethod(
+                "startForegroundServiceAsUser",
+                Intent::class.java,
+                UserHandle::class.java,
+            )
+            m.invoke(app, intent, Process.myUserHandle())
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            runCatching { app.startForegroundService(intent) }
+                .onFailure { ctx.log(Log.WARN, "指纹快捷拉起小爱失败", it) }
+        }
+    }
+
+    private fun toggleTorch(app: Context, ctx: HookContext) {
+        val cm = app.getSystemService(CameraManager::class.java) ?: return
+        if (!torchCallbackRegistered) {
+            torchCallbackRegistered = true
+            runCatching {
+                cm.registerTorchCallback(
+                    object : CameraManager.TorchCallback() {
+                        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                            torchOn.set(enabled)
+                        }
+                    },
+                    mainHandler,
+                )
+            }
+        }
+        val backCamera = runCatching {
+            cm.cameraIdList.firstOrNull { id ->
+                val c = cm.getCameraCharacteristics(id)
+                c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrNull() ?: return
+        val next = !torchOn.get()
+        runCatching {
+            cm.setTorchMode(backCamera, next)
+            torchOn.set(next)
+        }.onFailure { ctx.log(Log.WARN, "指纹快捷切换手电筒失败", it) }
+    }
+
+    private fun launchAppFullscreen(app: Context, pkg: String, fingerId: Int, ctx: HookContext) {
+        val intent = app.packageManager.getLaunchIntentForPackage(pkg) ?: run {
+            ctx.log(Log.WARN, "指纹快捷找不到应用入口：$pkg")
+            return
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        attachFodAppLockBypass(app, intent, fingerId)
+        startActivityAsCurrentUser(app, intent, ctx)
+    }
+
+    private fun launchShortcutFullscreen(
+        app: Context,
+        pkg: String,
+        shortcutId: String,
+        fingerId: Int,
+        ctx: HookContext,
+    ) {
+        passFodAuthForAppLock(app, fingerId)
+        val la = runCatching { app.getSystemService(LauncherApps::class.java) }.getOrNull()
+        if (la != null) {
+            val ok = runCatching {
+                la.startShortcut(pkg, shortcutId, null, null, Process.myUserHandle())
+                true
+            }.getOrDefault(false)
+            if (ok) return
+        }
+        if (ActivityTargets.looksLikeActivity(shortcutId)) {
+            launchExplicitActivity(app, pkg, shortcutId, freeform = false, fingerId = fingerId, ctx = ctx)
+            return
+        }
+        launchAppFullscreen(app, pkg, fingerId, ctx)
+    }
+
+    private fun launchExplicitActivity(
+        app: Context,
+        pkg: String,
+        act: String,
+        freeform: Boolean,
+        fingerId: Int,
+        ctx: HookContext,
+    ) {
+        if (freeform) {
+            val target = FanTarget(packageName = pkg, label = act, icon = null, shortcutId = act)
+            if (FanShortcuts.launch(ctx, app, target) > 0) return
+        }
+        val intent = Intent().apply {
+            setClassName(pkg, act)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        attachFodAppLockBypass(app, intent, fingerId)
+        if (!startActivityAsCurrentUser(app, intent, ctx)) {
+            ActivityRootLauncher.launch(ctx, app, pkg, act)
+        }
+    }
+
+    private fun launchLinkFullscreen(app: Context, uri: String, ctx: HookContext) {
+        if (LinkTargets.check(uri) != null) return
+        val intent = runCatching { Intent.parseUri(uri, 0) }.getOrNull() ?: return
+        if (intent.component != null || !intent.`package`.isNullOrEmpty()) return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivityAsCurrentUser(app, intent, ctx)
+    }
+
+    /** 复用 MIUI 原生应用锁指纹直通契约（见 `MiuiGxzwQuickOpenView.java:666-673`）。 */
+    private fun attachFodAppLockBypass(app: Context, intent: Intent, fingerId: Int) {
+        if (fingerId == 0) return
+        intent.putExtra("fod_quick_open", true)
+        passFodAuthForAppLock(app, fingerId)
+    }
+
+    private fun passFodAuthForAppLock(app: Context, fingerId: Int) {
+        if (fingerId == 0) return
+        runCatching {
+            val currentUser = ActivityManager::class.java.getMethod("getCurrentUser").invoke(null) as? Int ?: 0
+            val putIntForUser = Settings.Secure::class.java.getMethod(
+                "putIntForUser",
+                android.content.ContentResolver::class.java,
+                String::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+            )
+            putIntForUser.invoke(null, app.contentResolver, "fod_auth_fingerprint", fingerId, currentUser)
+        }
+    }
+
+    private fun readFingerId(quickOpenView: Any?): Int = runCatching {
+        if (quickOpenView == null) return 0
+        val f = quickOpenView.javaClass.getDeclaredField("mFingerID").apply { isAccessible = true }
+        f.getInt(quickOpenView)
+    }.getOrDefault(0)
+
+    private fun startActivityAsCurrentUser(app: Context, intent: Intent, ctx: HookContext): Boolean {
+        val ok = runCatching {
+            val m = Context::class.java.getMethod(
+                "startActivityAsUser",
+                Intent::class.java,
+                UserHandle::class.java,
+            )
+            m.invoke(app, intent, Process.myUserHandle())
+            true
+        }.getOrDefault(false)
+        if (ok) return true
+        return runCatching {
+            app.startActivity(intent)
+            true
+        }.onFailure { ctx.log(Log.WARN, "指纹快捷启动 Activity 失败", it) }.getOrDefault(false)
+    }
+
+    // ── 聚合支付小窗入口（桌面快捷方式 & 指纹快捷共用） ──────────────
+
+    private fun openWindow(ctx: HookContext) {
+        val app = SystemUiEnv.context()
+        if (cachedPaymentItems.isEmpty() && repository != null && app != null) {
+            pendingOpen = true
+            ctx.log(Log.INFO, "聚合支付：缓存为空（${lastLoadFailure ?: "未装载"}），先装载再打开")
+            preloadAll(ctx, app, force = true)
+            return
+        }
+        openNow(ctx)
+    }
+
+    private fun openNow(ctx: HookContext) {
+        if (!PaymentWindow.open(cachedPaymentItems)) {
+            showPanel(ctx)
+        } else {
+            SystemUiEnv.context()?.let { preloadAll(ctx, it, force = false) }
+        }
+    }
+
+    private fun showPanel(ctx: HookContext) {
+        val p = panel ?: return
+        val snapshot = cachedPaymentItems
+        p.show(snapshot)
+        if (snapshot.isEmpty() && lastLoadFailure != null) {
+            ctx.log(Log.WARN, "面板没有条目：$lastLoadFailure")
+        }
+        SystemUiEnv.context()?.let { preloadAll(ctx, it, force = false) }
+    }
+
+    private fun launchPayment(item: PaymentShortcut, ctx: HookContext) {
+        val repo = repository ?: return
+        val ok = repo.start(item)
+        ctx.log(Log.INFO, "启动 ${item.key} -> ${if (ok) "已送出" else "失败"}")
+    }
+
+    private fun registerUnlockRetry(ctx: HookContext, app: Context) {
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_USER_UNLOCKED) return
+                ctx.log(Log.INFO, "指纹快捷：用户已解锁，补查快捷方式与图标")
+                preloadAll(ctx, app, force = true)
+            }
+        }
+        runCatching {
+            app.registerReceiver(r, IntentFilter(Intent.ACTION_USER_UNLOCKED), null, mainHandler, Context.RECEIVER_EXPORTED)
+            unlockReceiver = r
+            receiverContext = app
+        }.onFailure { ctx.log(Log.WARN, "指纹快捷：注册解锁补查失败", it) }
+    }
+
+    // ── 圆形图标绘制 ──────────────────────────────────────────────────
+
+    private fun renderCircle(d: Drawable, sizePx: Int): Bitmap? = try {
         val size = sizePx.coerceIn(48, 512)
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val pad = size * 0.06f
-        val rect = RectF(pad, pad, size - pad, size - pad)
-
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            // 左上微信绿 → 右下支付宝蓝：一眼能看出「两家都在里面」
-            shader = LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom,
-                WECHAT_GREEN, ALIPAY_BLUE, Shader.TileMode.CLAMP,
-            )
+        val path = Path().apply {
+            addCircle(size / 2f, size / 2f, size / 2f, Path.Direction.CW)
         }
-        val radius = size * 0.26f
-        canvas.drawRoundRect(rect, radius, radius, fill)
+        canvas.save()
+        canvas.clipPath(path)
+        val iw = max(1, d.intrinsicWidth)
+        val ih = max(1, d.intrinsicHeight)
+        val cover = FanIconPreview.COVER_SCALE * size
+        val scale = max(cover / iw, cover / ih)
+        val dw = (iw * scale).roundToInt()
+        val dh = (ih * scale).roundToInt()
+        d.setBounds((size - dw) / 2, (size - dh) / 2, (size + dw) / 2, (size + dh) / 2)
+        d.draw(canvas)
+        canvas.restore()
+        bmp
+    } catch (_: Throwable) {
+        null
+    }
 
+    private fun drawCircleBadge(sizePx: Int, startColor: Int, endColor: Int, glyph: String): Bitmap {
+        val size = sizePx.coerceIn(48, 512)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val r = size / 2f
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, size.toFloat(), size.toFloat(), startColor, endColor, Shader.TileMode.CLAMP)
+        }
+        canvas.drawCircle(r, r, r, fill)
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
-            textSize = size * 0.46f
+            textSize = size * 0.44f
             typeface = Typeface.DEFAULT_BOLD
         }
-        // drawText 的 y 是基线，要减掉 (ascent+descent)/2 才是视觉居中
         val fm = text.fontMetrics
-        canvas.drawText("付", rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2f, text)
-
-        return BitmapDrawable(context.resources, bmp)
+        canvas.drawText(glyph, r, r - (fm.ascent + fm.descent) / 2f, text)
+        return bmp
     }
 
     // ── hook 工具 ─────────────────────────────────────────────────────
@@ -547,7 +971,6 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
     private fun loadClass(ctx: HookContext, name: String): Class<*>? = try {
         Class.forName(name, false, ctx.classLoader)
     } catch (t: Throwable) {
-        // 找不到 = 正常情况（系统改版），由调用方降级
         ctx.log(Log.WARN, "class not found: $name")
         null
     }
@@ -556,16 +979,10 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         cls.declaredMethods.firstOrNull { it.name == name && it.parameterTypes.isEmpty() }
 
     private fun missing(what: String, ctx: HookContext): InstallReport {
-        ctx.log(Log.WARN, "FOD 落点缺失：$what，聚合支付不装")
+        ctx.log(Log.WARN, "FOD 落点缺失：$what，指纹快捷不装")
         return InstallReport(0, missing = listOf(what))
     }
 
-    /**
-     * 挂一个 hook。失败返回 null（调用方决定这是不是致命）。
-     *
-     * `intercept` 里连 `Throwable` 都兜住：hook 回调抛出去 = SystemUI 崩。
-     * 这是「异常绝不逃逸」的最后一层，不是第一层 —— 各分支自己也要先 try。
-     */
     private inline fun hookOrNull(
         ctx: HookContext,
         m: Method,
@@ -575,7 +992,7 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
             try {
                 body(chain)
             } catch (t: Throwable) {
-                ctx.log(Log.ERROR, "聚合支付 hook ${m.name} 异常，已忽略本次", t)
+                ctx.log(Log.ERROR, "指纹快捷 hook ${m.name} 异常，已忽略本次", t)
                 chain.proceed()
             }
         }
@@ -587,22 +1004,6 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         null
     }
 
-    /** 按参数名取配置描述。用真实的 `Keys.pref` 拼键 —— 手写字面量写错在编译期发现不了。 */
-    private inline fun <reified T : PrefSpec> prefSpec(name: String): T =
-        spec.prefs.filterIsInstance<T>().first { it.key == Keys.pref(spec.key, name) }
-
-    // ── 常量 ──────────────────────────────────────────────────────────
-
-    private const val TITLE = "聚合支付"
-    private const val SUBTITLE = "微信 / 支付宝 · 付款码与扫一扫"
-    private const val TAG_VALUE = "AggregatePayment"
-
-    /** 两次后台刷新之间至少要隔这么久。打开面板一次就是一次刷新，太频繁没意义。 */
     private const val RELOAD_MIN_INTERVAL_MS = 30_000L
-
-    /** FOD 图标画多少像素。环里的格子是 FIT_XY，尺寸只影响清晰度。 */
     private const val FOD_ICON_PX = 192
-
-    private const val WECHAT_GREEN = 0xFF2FB344.toInt()
-    private const val ALIPAY_BLUE = 0xFF1677FF.toInt()
 }

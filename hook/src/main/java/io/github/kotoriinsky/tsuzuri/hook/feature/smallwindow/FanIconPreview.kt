@@ -85,7 +85,7 @@ object FanIconPreview {
         val size = targetPx.coerceIn(16, 512)
         // 配置读失败一律回退默认值（规范 §9）：这里退成「没有覆盖」，而不是让预览整块空掉
         val overrides = try {
-            IconOverrides.read(prefs)
+            IconOverrides.read(prefs, featureKey)
         } catch (t: Throwable) {
             Log.w(TAG, "预览：读单项图标覆盖失败，按无覆盖处理：" + t.javaClass.simpleName)
             IconOverrides.EMPTY
@@ -94,8 +94,7 @@ object FanIconPreview {
         // 覆盖解析的缓存要与真机侧分开：那边的 key 是包名，这边可能只解析其中几项
         val overrideCache = HashMap<String, Drawable?>()
         return keys.map { key ->
-            val pkg = hostPackageOf(key) ?: return@map null
-            val d = drawableOf(context, key, pkg, overrides, overrideCache, pack) ?: return@map null
+            val d = drawableOf(context, key, hostPackageOf(key), overrides, overrideCache, pack) ?: return@map null
             raster(d, size)
         }
     }
@@ -103,12 +102,14 @@ object FanIconPreview {
     /**
      * 这一项画谁的图标。
      *
-     * 与 `FanItemRef.packageName` 同一条规则（应用 = 自己、快捷方式 = 宿主、链接 = 空），
+     * 与 `FanItemRef.packageName` 同一条规则（应用 = 自己、快捷方式 = 宿主、链接/动作 = 空），
      * 但**不依赖 `:ui`** —— 这个类住在 `:hook`，`:ui` 反过来依赖它。
-     * 链接项返回 `null`：它没有宿主应用，真机上画的是链接自己的占位图标。
+     * 链接 / 内置动作返回 `null`：它们没有宿主应用，但单项覆盖仍然生效。
      */
     private fun hostPackageOf(key: String): String? = when {
-        key.startsWith("link:") -> null
+        key.startsWith("link:", ignoreCase = true) -> null
+        key.startsWith("action:", ignoreCase = true) -> null
+        key.startsWith("activity:", ignoreCase = true) -> key.substring("activity:".length).substringBefore('/').ifEmpty { null }
         else -> key.substringBefore('/').ifEmpty { null }
     }
 
@@ -116,17 +117,16 @@ object FanIconPreview {
     private fun drawableOf(
         context: Context,
         key: String,
-        pkg: String,
+        pkg: String?,
         overrides: IconOverrides.Set,
         overrideCache: MutableMap<String, Drawable?>,
         pack: IconPackResolver.Pack?,
     ): Drawable? {
-        // ① ② 单项覆盖。`module` 传 null 是安全的：读「选图片」那种覆盖走的是
-        // content://（`IconFileProvider`），**不再需要**框架的共享目录
-        // （那条老通道在真机上从来没成功过，见 IconOverrides 的类注释）。
+        // ① ② 单项覆盖（对链接与内置动作同样生效）
         if (overrides.has(key)) {
             overrides.drawable(null, context, key, overrideCache)?.let { return it }
         }
+        if (pkg.isNullOrEmpty()) return null
         // ④ 应用自带图标（回退链的底）
         val base = try {
             context.packageManager?.getApplicationIcon(pkg)

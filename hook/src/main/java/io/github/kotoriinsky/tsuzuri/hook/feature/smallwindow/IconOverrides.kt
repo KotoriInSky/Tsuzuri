@@ -161,9 +161,14 @@ internal object IconOverrides {
      *
      * 任何异常都吃掉：跑在系统进程的后台线程上，异常会带走 SystemUI。
      */
-    fun read(prefs: Prefs): Set {
+    fun read(prefs: Prefs, featureKey: String = io.github.kotoriinsky.tsuzuri.core.Catalog.CORNER_SMALL_WINDOW): Set {
+        val prefKey = if (featureKey == io.github.kotoriinsky.tsuzuri.core.Catalog.CORNER_SMALL_WINDOW) {
+            KEY
+        } else {
+            Keys.pref(featureKey, "icon_overrides")
+        }
         val raw = try {
-            prefs.rawStringSet(KEY)
+            prefs.rawStringSet(prefKey)
         } catch (t: Throwable) {
             Log.w(TAG, "读单项图标覆盖失败，这一轮不套用：" + t.javaClass.simpleName)
             return EMPTY
