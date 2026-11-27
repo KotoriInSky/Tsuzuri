@@ -13,7 +13,7 @@ data class FeaturePresentation(
     val drillGroups: Set<String> = emptySet(),
 )
 
-enum class FeaturePreview { NONE, FAN, SIDE_INDEX, STATUS_BAR }
+enum class FeaturePreview { NONE, FAN, SIDE_INDEX, STATUS_BAR, FINGERPRINT_QUICK }
 
 val FeatureSpec.isListedInSettings: Boolean
     get() = presentation.listed && maturity.isUserToggleable

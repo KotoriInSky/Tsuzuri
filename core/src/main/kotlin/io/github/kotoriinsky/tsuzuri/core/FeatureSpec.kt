@@ -220,6 +220,8 @@ sealed interface PrefSpec {
         val default: List<String> = emptyList(),
         /** 最少几项才认为「用户配过了」。低于它仍走自动挑选。 */
         val minCount: Int = 1,
+        /** 最多允许几项（默认无上限；指纹快捷环固定上限 5）。 */
+        val maxCount: Int = Int.MAX_VALUE,
         /** 清单为空时入口行的右值：空清单的含义每份不同（自动挑选 / 没有收藏 / 系统顺序）。 */
         val emptyLabelKey: String = "app_picker.state.auto",
         /** 只能加应用：宿主那边没有快捷方式 / 链接 / 页面的对应项。 */

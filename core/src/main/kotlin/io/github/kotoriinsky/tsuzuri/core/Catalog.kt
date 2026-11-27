@@ -1531,40 +1531,40 @@ object Catalog {
             maturity = Maturity.EXPERIMENTAL,
         ),
 
-        // ── 应用与快捷方式 ────────────────────────────────────────────────
-        //
-        // ⚠️ 聚合支付**已在界面上整组下架**（2026-09-19 执行）：
-        //    三个入口里只有一个 `lock_screen` 真的做到，另两个是**结构性做不到**
-        // 留在列表里就只剩一个「只有一个选项的下拉」——
-        //    那正是本项目最忌讳的「看得见、设不了」。
-        //    同样只摘入口：键与 hook 实现保留，已开用户的运行行为不变。
+        // ── 指纹快捷（原聚合支付升级为 1–5 格自定义长按指纹快捷环） ──────────
         FeatureSpec(
             key = AGG_PAYMENT,
-            group = FeatureGroup.APPS,
-            scope = listOf(ScopeTarget.SYSTEM_UI),
-            restart = RestartPolicy.PROCESS_RESTART,
-            // 只实现了 lock_screen 一个入口（指纹快捷环那格）。
-            // 另两个入口是**结构性做不到**。
+            group = FeatureGroup.GESTURE,
+            // SystemUI：接管锁屏指纹快捷环与聚合支付小窗；system_server：小窗模式快捷方式跳板防错位
+            scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.SYSTEM_SERVER),
+            restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
-            presentation = FeaturePresentation(listed = false),
+            presentation = FeaturePresentation(listed = true, preview = FeaturePreview.FINGERPRINT_QUICK),
             prefs = listOf(
-                PrefSpec.Choice(
-                    key = p(AGG_PAYMENT, "entry"),
-                    labelKey = "pref.agg_payment.entry",
-                    // 默认值必须是 lock_screen：另两个入口（长按桌面图标 / 控制中心磁贴）
-                    // 已被实测判定为**结构性做不到**（桌面是 Dart/Rust；QS 磁贴需要组件声明权）。
-                    // 默认值指向做不到的那个，效果就是「开箱即用时装 0 个 hook」——
-                    // 和 miui_widget_flag 当初的毛病同源。
-                    default = "lock_screen",
-                    options = listOf(
-                        PrefSpec.Choice.Option("lock_screen", "pref.agg_payment.entry.lock_screen"),
-                    ),
+                PrefSpec.OrderedList(
+                    key = p(AGG_PAYMENT, FingerprintQuickOpen.PREF_ITEMS),
+                    labelKey = "pref.agg_payment.items",
+                    default = emptyList(),
+                    minCount = 1,
+                    maxCount = FingerprintQuickOpen.MAX_SLOTS,
+                    emptyLabelKey = "pref.agg_payment.items.empty",
+                    appsOnly = false,
+                    iconTools = ListIconTools.ICON,
                 ),
-                PrefSpec.Toggle(
-                    key = p(AGG_PAYMENT, "code_first"),
-                    labelKey = "pref.agg_payment.code_first",
-                    hintKey = "pref.agg_payment.code_first.hint",
-                    default = true,
+                PrefSpec.Choice(
+                    key = p(AGG_PAYMENT, FingerprintQuickOpen.PREF_LAUNCH_MODE),
+                    labelKey = "pref.agg_payment.launch_mode",
+                    default = FingerprintQuickOpen.LAUNCH_FULLSCREEN,
+                    options = listOf(
+                        PrefSpec.Choice.Option(
+                            FingerprintQuickOpen.LAUNCH_FULLSCREEN,
+                            "pref.agg_payment.launch_mode.fullscreen",
+                        ),
+                        PrefSpec.Choice.Option(
+                            FingerprintQuickOpen.LAUNCH_FREEFORM,
+                            "pref.agg_payment.launch_mode.freeform",
+                        ),
+                    ),
                 ),
             ),
         ),

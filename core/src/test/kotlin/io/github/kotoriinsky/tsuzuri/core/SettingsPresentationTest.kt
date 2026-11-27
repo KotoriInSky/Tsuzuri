@@ -16,27 +16,16 @@ class SettingsPresentationTest {
     }
 
     /**
-     * 未完成特性整组下架（2026-09-19）。
-     *
-     * 聚合支付暂时下架，保留后端契约和配置。
-     * 它们留在列表里的唯一效果是「开了没反应」——本项目最忌讳的形态。
-     *
-     * 断言分两半，缺一不可：
-     *  1. 界面侧：不出现在 `settingsFeatures`（= 不进模块页、不进搜索）；
-     *  2. 后端侧：`Catalog.find` 仍然找得到、scope 与 pref 原样 —— 摘的是**入口**，
-     *     不是键。存量用户已经打开的仍然照旧运行，`git revert` 也只需回这一行。
+     * 指纹快捷（`agg_payment`）升级为自定义长按指纹快捷环后重新上架，归入「手势与小窗」。
      */
     @Test
-    fun unfinishedFeaturesAreUnlistedButKeepTheirContracts() {
-        val visible = Catalog.settingsFeatures.map { it.key }
-        for (key in listOf(
-            Catalog.AGG_PAYMENT,
-        )) {
-            assertFalse(key in visible, "$key 不该出现在界面上")
-            val spec = Catalog.find(key)
-            assertTrue(spec != null, "$key 的下架不能连声明一起删（键与 hook 行为要保留）")
-            assertTrue(spec!!.scope.isNotEmpty(), "$key 仍然参与作用域自检")
-        }
+    fun fingerprintQuickOpenIsListedInGestureGroupWithSlotCap() {
+        val spec = Catalog.require(Catalog.AGG_PAYMENT)
+        assertTrue(spec.key in Catalog.settingsFeatures.map { it.key })
+        assertEquals(FeatureGroup.GESTURE, spec.group)
+        assertEquals(FeaturePreview.FINGERPRINT_QUICK, spec.presentation.preview)
+        val list = spec.prefs.filterIsInstance<PrefSpec.OrderedList>().single()
+        assertEquals(FingerprintQuickOpen.MAX_SLOTS, list.maxCount)
     }
 
     /**
@@ -77,6 +66,7 @@ class SettingsPresentationTest {
                 Catalog.FREEFORM_ENHANCE,
                 Catalog.BACK_TAP,
                 Catalog.FLIP_SILENT,
+                Catalog.AGG_PAYMENT,
             ),
             grouped.getValue(FeatureGroup.GESTURE).map { it.key }.toSet(),
         )
@@ -102,8 +92,11 @@ class SettingsPresentationTest {
     }
 
     @Test
-    fun paymentOnlyOffersImplementedEntry() {
-        val entry = Catalog.require(Catalog.AGG_PAYMENT).prefs.filterIsInstance<PrefSpec.Choice>().first()
-        assertEquals(listOf("lock_screen"), entry.options.map { it.value })
+    fun fingerprintQuickLaunchModeOffersFullscreenAndFreeform() {
+        val mode = Catalog.require(Catalog.AGG_PAYMENT).prefs.filterIsInstance<PrefSpec.Choice>().single()
+        assertEquals(
+            listOf(FingerprintQuickOpen.LAUNCH_FULLSCREEN, FingerprintQuickOpen.LAUNCH_FREEFORM),
+            mode.options.map { it.value },
+        )
     }
 }
