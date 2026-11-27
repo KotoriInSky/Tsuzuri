@@ -155,6 +155,7 @@ fun ActivityImportScreen(
                     text = if (joined) fpString("activity_import.state.joined") else fpString("activity_import.add"),
                     onClick = {
                         normalized?.let {
+                            if (items.size >= spec.maxCount && it !in items) return@let
                             FanItems.write(spec.key, FanItems.appended(items, it))
                             input = ""
                         }

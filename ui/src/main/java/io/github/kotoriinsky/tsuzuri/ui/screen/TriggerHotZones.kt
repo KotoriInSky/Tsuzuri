@@ -57,6 +57,7 @@ internal fun triggerHotZones(
                 allowRight = side != "left",
             )
         }
+        FeaturePreview.FINGERPRINT_QUICK,
         FeaturePreview.NONE -> emptyList()
     }
 }

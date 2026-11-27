@@ -157,6 +157,7 @@ fun LinkImportScreen(
                     text = if (joined) fpString("link_import.state.joined") else fpString("link_import.add"),
                     onClick = {
                         normalized?.let {
+                            if (items.size >= spec.maxCount && it !in items) return@let
                             FanItems.write(spec.key, FanItems.appended(items, it))
                             input = ""
                         }

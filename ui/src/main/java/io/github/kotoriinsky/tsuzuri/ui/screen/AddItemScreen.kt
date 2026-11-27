@@ -129,7 +129,9 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
     }
 
     val toggle: (String, Boolean) -> Unit = { key, on ->
-        FanItems.write(spec.key, if (on) FanItems.appended(items, key) else FanItems.without(items, key))
+        if (!on || items.size < spec.maxCount || key in items) {
+            FanItems.write(spec.key, if (on) FanItems.appended(items, key) else FanItems.without(items, key))
+        }
     }
 
     Column(Modifier.fillMaxSize().padding(padding)) {

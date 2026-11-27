@@ -61,7 +61,7 @@ internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
     Catalog.CONTEXT_SCREEN_ON -> FpIcon(FpGlyphs.LightMode, PlateColors.Orange)
     Catalog.PASSCODE_ISLAND -> FpIcon(FpGlyphs.ContentCopy, PlateColors.Blue)
     // 状态栏（聚合页内三行三色，互不撞色）与杂项
-    Catalog.AGG_PAYMENT -> FpIcon(FpGlyphs.Payment, PlateColors.Orange)
+    Catalog.AGG_PAYMENT -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.FingerprintQuick, PlateColors.Orange)
     Catalog.CLEAN_STATUSBAR -> FpIcon(FpGlyphs.SignalCellularAlt, PlateColors.Indigo)
     Catalog.STATUSBAR_ICONS -> FpIcon(Icons.Rounded.Notifications, PlateColors.Blue)
     Catalog.BATTERY_STYLE -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.Battery, PlateColors.Green)

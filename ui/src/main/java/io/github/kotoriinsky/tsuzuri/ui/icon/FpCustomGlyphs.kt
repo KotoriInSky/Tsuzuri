@@ -162,6 +162,41 @@ object FpCustomGlyphs {
             }
         }.build()
     }
+
+    /**
+     * 指纹快捷（24×24）：底部指纹圆点与微弧 + 上方半圆弧排开的 3 颗快捷圆点。
+     * 呼应 [FanWindow] 的点弧视觉语言，一眼识别「长按指纹呼出快捷弧」。
+     */
+    val FingerprintQuick: ImageVector by lazy {
+        val cx = 12f
+        val cy = 16.5f
+        ImageVector.Builder(
+            name = "Fp.FingerprintQuick",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            // 上方半圆弧 3 颗快捷圆点（30° / 90° / 150°）
+            path(fill = SolidColor(Color.Black)) {
+                for (deg in listOf(28f, 90f, 152f)) {
+                    dotOnArc(cx, cy, radius = 9.2f, deg = deg, r = 2.35f)
+                }
+            }
+            // 底部指纹中心实心圆点
+            path(fill = SolidColor(Color.Black)) {
+                circle(cx, cy, 2.6f)
+            }
+            // 指纹外围极简半弧（底部托环）
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(7.4f, 16.5f)
+                arcToRelative(4.6f, 4.6f, 0f, isMoreThanHalf = false, isPositiveArc = false, dx1 = 9.2f, dy1 = 0f)
+                lineTo(15.1f, 16.5f)
+                arcToRelative(3.1f, 3.1f, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = -6.2f, dy1 = 0f)
+                close()
+            }
+        }.build()
+    }
 }
 
 private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float) {

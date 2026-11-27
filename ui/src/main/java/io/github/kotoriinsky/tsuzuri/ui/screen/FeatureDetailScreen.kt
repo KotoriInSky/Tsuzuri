@@ -173,6 +173,12 @@ fun FeatureDetailScreen(featureKey: String, padding: PaddingValues, onNavigate: 
             return
         }
 
+        // 指纹快捷：1:1 壁纸分区预览 + 5 槽位编辑 + 添加与启动方式整合在单页
+        if (spec.key == Catalog.AGG_PAYMENT) {
+            FingerprintQuickDetailContent(spec, prefs, onNavigate)
+            return
+        }
+
         // 参数一多就必须分组（超过约 8 个）。分组**从 Catalog 现算**，
         // 这一页不认识任何具体的参数名或分组名。
         val groups = spec.prefGroups()

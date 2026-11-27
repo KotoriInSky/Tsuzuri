@@ -47,6 +47,7 @@ fun AppPickerScreen(
     AppMultiPickBody(
         selected = selected,
         onToggle = { pkg, on ->
+            if (on && items.size >= spec.maxCount && pkg !in items) return@AppMultiPickBody
             FanItems.write(
                 spec.key,
                 if (on) FanItems.appended(items, pkg) else FanItems.without(items, pkg),
@@ -56,9 +57,9 @@ fun AppPickerScreen(
         pickedOrder = items,
         extras = null,
         banners = {
-            // 只说「这份清单现在不算数」的情况；已选数量段头已经写了。
-            // 门槛只对 minCount > 1 的清单有意义：收藏与置顶空着就是没有，不会改用最近使用
-            if (selected.size < spec.minCount) {
+            if (spec.maxCount < Int.MAX_VALUE && items.size >= spec.maxCount) {
+                kit.Banner(fpString("app_picker.max.reached", spec.maxCount), FpEmphasis.MUTED)
+            } else if (selected.size < spec.minCount) {
                 if (spec.minCount > 1) {
                     kit.Banner(fpString("app_picker.below.min", spec.minCount), FpEmphasis.WARNING)
                 }

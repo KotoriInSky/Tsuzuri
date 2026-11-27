@@ -74,8 +74,8 @@
     <string name="feature_desktop_widget_drag_pa_summary">解除第三方与尺寸限制，支持单部件与堆叠拖入负一屏</string>
     <string name="feature_desktop_widget_stack_title">任意小部件堆叠</string>
     <string name="feature_desktop_widget_stack_summary">允许第三方小部件与同尺寸小部件互相堆叠</string>
-    <string name="feature_agg_payment_title">聚合支付</string>
-    <string name="feature_agg_payment_summary">从锁屏指纹入口打开付款</string>
+    <string name="feature_agg_payment_title">指纹快捷</string>
+    <string name="feature_agg_payment_summary">锁屏长按指纹自定义快捷项</string>
     <string name="feature_keep_alive_title">模块保活</string>
     <string name="feature_keep_alive_summary">目标进程被系统回收后自动恢复注入</string>
 
@@ -371,13 +371,24 @@
     <string name="pref_widget_style_hyperos_shell">统一第三方小部件外框</string>
     <string name="pref_widget_style_hyperos_shell_hint">圆角与系统一致，按格子重排，内容不变</string>
 
-    <!-- ── 参数：聚合支付 ────────────────────────────────── -->
-    <string name="pref_agg_payment_entry">入口位置</string>
-    <string name="pref_agg_payment_entry_long_press_icon">长按桌面图标</string>
-    <string name="pref_agg_payment_entry_quick_tile">控制中心磁贴</string>
-    <string name="pref_agg_payment_entry_lock_screen">锁屏指纹快捷</string>
-    <string name="pref_agg_payment_code_first">优先付款码</string>
-    <string name="pref_agg_payment_code_first_hint">关闭后优先打开扫一扫</string>
+    <!-- ── 参数：指纹快捷 ────────────────────────────────── -->
+    <string name="pref_agg_payment_items">快捷清单</string>
+    <string name="pref_agg_payment_items_empty">系统默认</string>
+    <string name="pref_agg_payment_launch_mode">启动方式</string>
+    <string name="pref_agg_payment_launch_mode_fullscreen">全屏</string>
+    <string name="pref_agg_payment_launch_mode_freeform">小窗</string>
+    <string name="fod_quick_preview_default_title">系统默认</string>
+    <string name="fod_quick_preview_default_subtitle">点 + 自定义 1–5 个快捷项</string>
+    <string name="fod_quick_slot_header">槽位 %1$d/%2$d · %3$s</string>
+    <string name="fod_quick_slot_move_left">左移</string>
+    <string name="fod_quick_slot_move_right">右移</string>
+    <string name="fod_quick_add_entry">添加快捷项</string>
+    <string name="fod_quick_add_count">已选 %1$d / %2$d</string>
+    <string name="fod_quick_add_presets">常用直选</string>
+    <string name="fod_quick_add_more">更多来源</string>
+    <string name="fod_quick_added">已添加</string>
+    <string name="fod_quick_icon_pack">整体图标包</string>
+    <string name="app_picker_max_reached">最多选择 %1$d 项</string>
 
     <!-- ── 参数：模块保活 ────────────────────────────────── -->
     <string name="pref_keep_alive_watchdog">后台守护</string>

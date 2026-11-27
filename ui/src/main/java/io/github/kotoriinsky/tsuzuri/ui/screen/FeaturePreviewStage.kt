@@ -36,6 +36,7 @@ internal fun FeaturePreviewBlock(spec: FeatureSpec, prefs: Prefs, groups: List<P
             SideIndexPreviewSection(spec, prefs, showHotZones = groups.any { it.isTriggerGroup() })
         }
         FeaturePreview.STATUS_BAR -> StatusBarPreviewFor(spec, prefs)
+        FeaturePreview.FINGERPRINT_QUICK -> Unit
         FeaturePreview.NONE -> Unit
     }
 }
@@ -61,5 +62,6 @@ internal fun previewKindOf(spec: FeatureSpec, groups: List<PrefGroup>): FeatureP
             null
         }
         FeaturePreview.STATUS_BAR -> FeaturePreview.STATUS_BAR
+        FeaturePreview.FINGERPRINT_QUICK -> FeaturePreview.FINGERPRINT_QUICK
         FeaturePreview.NONE -> null
     }
