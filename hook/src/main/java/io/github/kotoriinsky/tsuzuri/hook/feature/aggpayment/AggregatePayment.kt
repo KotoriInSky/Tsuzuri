@@ -15,6 +15,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Region
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
@@ -27,6 +28,7 @@ import android.os.Process
 import android.os.UserHandle
 import android.provider.Settings
 import android.util.Log
+import android.view.View
 import android.widget.ImageView
 import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
 import io.github.kotoriinsky.tsuzuri.core.Catalog
@@ -110,15 +112,15 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
     private val slotBindings: MutableMap<Any, SlotMeta> =
         Collections.synchronizedMap(IdentityHashMap())
 
-    /** 多余槽位（用户配了少于 5 格时，让 `startShowQuickOpenItemAnimation` 跳过的壳实例）。 */
-    private val skipShells: MutableSet<Any> =
+    /** 留空槽位（自由 5 位放置中未填入的位置）：保持 5 格弧角坐标不变，清空触摸 Region 并全透明隐藏。 */
+    private val blankShells: MutableSet<Any> =
         Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
 
     /** 后台预解析的槽位元信息与圆形位图缓存：itemKey → SlotMeta。 */
     private val preparedSlots = ConcurrentHashMap<String, SlotMeta>()
 
     @Volatile
-    private var preparedItems: List<String> = emptyList()
+    private var preparedSlotsList: List<String?> = List(FingerprintQuickOpen.MAX_SLOTS) { null }
 
     @Volatile
     private var preparedLaunchMode: String = FingerprintQuickOpen.LAUNCH_FULLSCREEN
@@ -218,9 +220,12 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         val missingList = ArrayList<String>(4)
         var hooked = 0
 
-        // ① 提交：接管所有自定义槽位（含复用聚合支付、内置动作、应用/快捷方式/活动/链接）
+        // ① 提交：接管所有自定义槽位；留空槽位直接吞掉不启动任何内容
         val hCommit = hookOrNull(ctx, mCommit) { chain ->
             val item = chain.getArg(0)
+            if (item != null && blankShells.contains(item)) {
+                return@hookOrNull null
+            }
             val bound = if (item != null) slotBindings[item] else null
             if (bound != null) {
                 val fingerId = readFingerId(chain.thisObject)
@@ -233,26 +238,46 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         }
         if (hCommit != null) hooked++ else missingList.add(M_COMMIT)
 
-        // ② 生成：自定义清单非空时按 1–5 格顺序替换，空清单透传原生 5 格
+        // ② 生成：支持 5 个固定弧形位置自由放置；全空时透传原生 5 格
         val hGenerate = hookOrNull(ctx, mGenerate) { chain ->
             val rectF = chain.getArg(0) as? RectF
+            val region = chain.getArg(1) as? Region
             val id = chain.getArg(3) as? Int
-            val items = currentItems()
-            if (items.isEmpty() || id == null) {
+            val slots = currentSlots()
+            if (!FingerprintQuickOpen.hasAnySlot(slots) || id == null) {
                 return@hookOrNull chain.proceed()
             }
-            val activeIds = FingerprintQuickOpen.activeSlotIds(items.size)
-            val slotIndex = activeIds.indexOf(id)
+            val slotIndex = FingerprintQuickOpen.DEFAULT_SLOT_IDS.indexOf(id)
+            if (slotIndex !in 0 until FingerprintQuickOpen.MAX_SLOTS) {
+                return@hookOrNull chain.proceed()
+            }
+
+            val key = slots[slotIndex]
+            // 渲染阶段若该位置留空：清空 Region 令手指滑过绝不选中/高亮，同时借用透明壳保住 5 格标准弧角
+            if (key == null && rectF != null && !rectF.isEmpty) {
+                region?.setEmpty()
+            }
+
             // 始终借用 WechatPayItem（id=1001）作为壳实例，只需 hook 一个子类的方法
             val shell = chain.proceed(arrayOf(chain.getArg(0), chain.getArg(1), chain.getArg(2), SHELL_ITEM_ID))
                 ?: return@hookOrNull null
 
-            if (slotIndex < 0) {
-                skipShells.add(shell)
+            if (key == null) {
+                blankShells.add(shell)
+                if (rectF != null && !rectF.isEmpty) {
+                    runCatching {
+                        val view = mGetView.invoke(shell) as? ImageView
+                        if (view != null) {
+                            view.setImageDrawable(null)
+                            view.background = null
+                            view.alpha = 0f
+                            view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        }
+                    }
+                }
                 return@hookOrNull shell
             }
 
-            val key = items[slotIndex]
             val meta = resolveSlotMetaFast(app, key)
             slotBindings[shell] = meta
             // 非空 rectF = 真正渲染阶段（空 rectF 只是 startShowQuickOpenItemAnimation 的探针阶段）
@@ -261,6 +286,7 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
                     val view = mGetView.invoke(shell) as? ImageView
                     val bmp = meta.icon ?: fallbackIcon(app, key)
                     if (view != null && bmp != null) {
+                        view.alpha = 1f
                         view.setImageDrawable(BitmapDrawable(app.resources, bmp))
                     }
                 }.onFailure { ctx.log(Log.WARN, "设置指纹快捷图标失败($key)", it) }
@@ -269,12 +295,11 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         }
         if (hGenerate != null) hooked++ else missingList.add(M_GENERATE)
 
-        // ③ 探针 Intent：跳过多余槽位，放行活跃槽位
+        // ③ 探针 Intent：自由 5 位模式下 5 格探针全部放行（保留完整 5 格弧角布局），留空格靠空 Region + 全透明隐藏
         val hIntent = hookOrNull(ctx, mIntent) { chain ->
             val self = chain.thisObject
             when {
-                self != null && skipShells.contains(self) -> Intent().setComponent(ComponentName(SKIP_PKG, SKIP_CLS))
-                self != null && slotBindings.containsKey(self) ->
+                self != null && (slotBindings.containsKey(self) || blankShells.contains(self)) ->
                     Intent(Intent.ACTION_VIEW).setPackage(FingerprintQuickOpen.MODULE_PACKAGE)
                 else -> chain.proceed()
             }
@@ -283,20 +308,32 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
 
         // ④ 文案：标题 / 副标题 / 埋点 tag
         val hTitle = hookOrNull(ctx, mTitle) { chain ->
-            val bound = chain.thisObject?.let { slotBindings[it] }
-            bound?.title ?: chain.proceed()
+            val self = chain.thisObject
+            when {
+                self != null && blankShells.contains(self) -> ""
+                self != null -> slotBindings[self]?.title ?: chain.proceed()
+                else -> chain.proceed()
+            }
         }
         if (hTitle != null) hooked++ else missingList.add(M_GET_TITLE)
 
         val hSubTitle = hookOrNull(ctx, mSubTitle) { chain ->
-            val bound = chain.thisObject?.let { slotBindings[it] }
-            bound?.subtitle ?: chain.proceed()
+            val self = chain.thisObject
+            when {
+                self != null && blankShells.contains(self) -> ""
+                self != null -> slotBindings[self]?.subtitle ?: chain.proceed()
+                else -> chain.proceed()
+            }
         }
         if (hSubTitle != null) hooked++ else missingList.add(M_GET_SUBTITLE)
 
         val hTag = hookOrNull(ctx, mTag) { chain ->
-            val bound = chain.thisObject?.let { slotBindings[it] }
-            if (bound != null) "TsuzuriFod:${bound.key}" else chain.proceed()
+            val self = chain.thisObject
+            when {
+                self != null && blankShells.contains(self) -> "TsuzuriFod:empty"
+                self != null -> slotBindings[self]?.let { "TsuzuriFod:${it.key}" } ?: chain.proceed()
+                else -> chain.proceed()
+            }
         }
         if (hTag != null) hooked++ else missingList.add(M_GET_TAG)
 
@@ -314,14 +351,15 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         registerUnlockRetry(ctx, app)
         preloadAll(ctx, app, force = true)
 
+        val filledCount = preparedSlotsList.count { it != null }
         ctx.log(
             Log.INFO,
-            "指纹快捷已挂上：hooked=$hooked slots=${preparedItems.size} launchMode=$preparedLaunchMode",
+            "指纹快捷已挂上：hooked=$hooked slots=$filledCount launchMode=$preparedLaunchMode",
         )
         return InstallReport(
             hooked = hooked,
             missing = missingList,
-            notes = listOf("slots=${preparedItems.size}", "mode=$preparedLaunchMode"),
+            notes = listOf("slots=$filledCount", "mode=$preparedLaunchMode"),
         )
     }
 
@@ -340,9 +378,9 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         receiverContext = null
         mainHandler.post { pendingOpen = false }
         slotBindings.clear()
-        skipShells.clear()
+        blankShells.clear()
         preparedSlots.clear()
-        preparedItems = emptyList()
+        preparedSlotsList = List(FingerprintQuickOpen.MAX_SLOTS) { null }
         shortcutCatalog = null
         PaymentWindow.teardown()
         val oldPanel = panel
@@ -363,10 +401,12 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
 
     // ── 配置热监听 ────────────────────────────────────────────────────
 
-    private fun currentItems(): List<String> {
+    private fun currentSlots(): List<String?> {
         val raw = HookRegistry.prefs().rawString(KEY_ITEMS, null)
-        return FingerprintQuickOpen.effectiveItems(OrderedItems.decode(raw))
+        return FingerprintQuickOpen.decodeSlots(OrderedItems.decode(raw))
     }
+
+    private fun currentItems(): List<String> = currentSlots().filterNotNull()
 
     private fun currentLaunchMode(): String {
         val raw = HookRegistry.prefs().rawString(KEY_LAUNCH_MODE, FingerprintQuickOpen.LAUNCH_FULLSCREEN)
@@ -378,7 +418,7 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
     }
 
     private fun refreshConfigSnapshot() {
-        preparedItems = currentItems()
+        preparedSlotsList = currentSlots()
         preparedLaunchMode = currentLaunchMode()
     }
 
@@ -387,7 +427,8 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
             if (changed == null || !changed.startsWith(KEY_PREFIX)) return@OnSharedPreferenceChangeListener
             refreshConfigSnapshot()
-            ctx.log(Log.INFO, "指纹快捷配置已更新：$changed slots=${preparedItems.size} mode=$preparedLaunchMode")
+            val filledCount = preparedSlotsList.count { it != null }
+            ctx.log(Log.INFO, "指纹快捷配置已更新：$changed slots=$filledCount mode=$preparedLaunchMode")
             preloadAll(ctx, app, force = true)
         }
         runCatching {
@@ -453,7 +494,7 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
                     cachedPaymentItems = payLoad.items
                     lastLoadFailure = payLoad.failure
                     shortcutCatalog = cat
-                    preparedItems = items
+                    preparedSlotsList = currentSlots()
                     preparedLaunchMode = currentLaunchMode()
                     preparedSlots.clear()
                     preparedSlots.putAll(built)
