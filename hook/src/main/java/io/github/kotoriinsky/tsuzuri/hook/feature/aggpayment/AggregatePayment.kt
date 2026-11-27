@@ -555,12 +555,12 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         if (overrides.has(key)) {
             overrides.drawable(null, app, key, overrideCache)?.let { return renderCircle(it, FOD_ICON_PX) }
         }
-        // 内置特例图标
+        // 内置快捷方式优先直接复用本应用真实快捷方式图标资源（与桌面/预览严格一致）
         if (FingerprintQuickOpen.isAggPaymentShortcut(key)) {
-            return drawCircleBadge(FOD_ICON_PX, 0xFFFF8A00.toInt(), 0xFFFF6A00.toInt(), "¥")
+            loadModuleDrawable(app, "ic_shortcut_agg_payment")?.let { return renderCircle(it, FOD_ICON_PX) }
         }
         if (FingerprintQuickOpen.isGlobalRecognitionShortcut(key)) {
-            return drawCircleBadge(FOD_ICON_PX, 0xFF3E8BFF.toInt(), 0xFF2563EB.toInt(), "识")
+            loadModuleDrawable(app, "ic_shortcut_global_recognition")?.let { return renderCircle(it, FOD_ICON_PX) }
         }
         when (FingerprintQuickOpen.actionId(key)) {
             "xiaoai" -> {
@@ -608,13 +608,19 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
 
     private fun fallbackIcon(app: Context, key: String): Bitmap? {
         if (FingerprintQuickOpen.isAggPaymentShortcut(key)) {
-            return drawCircleBadge(FOD_ICON_PX, 0xFFFF8A00.toInt(), 0xFFFF6A00.toInt(), "¥")
+            return loadModuleDrawable(app, "ic_shortcut_agg_payment")?.let { renderCircle(it, FOD_ICON_PX) }
+                ?: drawCircleBadge(FOD_ICON_PX, 0xFFFF8A00.toInt(), 0xFFFF6A00.toInt(), "¥")
         }
         if (FingerprintQuickOpen.isGlobalRecognitionShortcut(key)) {
-            return drawCircleBadge(FOD_ICON_PX, 0xFF3E8BFF.toInt(), 0xFF2563EB.toInt(), "识")
+            return loadModuleDrawable(app, "ic_shortcut_global_recognition")?.let { renderCircle(it, FOD_ICON_PX) }
+                ?: drawCircleBadge(FOD_ICON_PX, 0xFF3482FF.toInt(), 0xFF2563EB.toInt(), "识")
         }
         return when (FingerprintQuickOpen.actionId(key)) {
-            "xiaoai" -> drawCircleBadge(FOD_ICON_PX, 0xFF6366F1.toInt(), 0xFF4F46E5.toInt(), "爱")
+            "xiaoai" -> loadSystemUiDrawable(app, "gxzw_quick_open_xiaoai_super")
+                ?.let { renderCircle(it, FOD_ICON_PX) }
+                ?: runCatching { app.packageManager.getApplicationIcon("com.miui.voiceassist") }.getOrNull()
+                    ?.let { renderCircle(it, FOD_ICON_PX) }
+                ?: drawCircleBadge(FOD_ICON_PX, 0xFF6366F1.toInt(), 0xFF4F46E5.toInt(), "爱")
             "torch" -> drawCircleBadge(FOD_ICON_PX, 0xFFFFB020.toInt(), 0xFFF57C00.toInt(), "灯")
             else -> {
                 val pkg = when {
@@ -628,6 +634,12 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
             }
         }
     }
+
+    private fun loadModuleDrawable(app: Context, name: String): Drawable? = runCatching {
+        val res = app.packageManager.getResourcesForApplication(FingerprintQuickOpen.MODULE_PACKAGE)
+        val id = res.getIdentifier(name, "drawable", FingerprintQuickOpen.MODULE_PACKAGE)
+        if (id != 0) res.getDrawable(id, null) else null
+    }.getOrNull()
 
     private fun loadSystemUiDrawable(app: Context, name: String): Drawable? = runCatching {
         val id = app.resources.getIdentifier(name, "drawable", app.packageName)
