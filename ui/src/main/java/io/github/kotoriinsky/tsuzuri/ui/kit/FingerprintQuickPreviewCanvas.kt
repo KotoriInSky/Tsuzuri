@@ -32,8 +32,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,25 +49,24 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * 预览槽位展示数据（由调用方准备，画布只负责 1:1 绘制与点击命中）。
+ * 预览槽位展示数据（由调用方准备，画布只负责 1:1 绘制与交互命中）。
  */
 data class FingerprintSlotVisual(
     val title: String,
     val subtitle: String,
     val icon: ImageBitmap? = null,
     val badgeColor: Color = Color(0xFF4A80F7),
-    val badgeGlyph: String = "",
     val isAddSlot: Boolean = false,
-    val isPlaceholder: Boolean = false,
 )
 
 /**
- * 锁屏长按指纹快捷环 **1:1 分区预览画布**。
- *
- * 只裁切呈现长按指纹呼出所在的下半屏分区（[FingerprintQuickLayout.viewport]）：
- *  - 底图：按真实屏幕宽高铺满裁切当前壁纸，仅呈现该分区对应的真实壁纸切片，并叠原生同款高斯模糊与暗层；
- *  - 前景：按 `MiuiGxzwQuickOpenView` 1:1 几何绘制标题区、半圆弧 1–5 个槽位、选中光圈与底部指纹传感器；
- *  - 交互：点击已填槽位直接切换选中态；点击 `+` 空槽位直接触发添加。
+ * 锁屏长按指纹快捷环 **1:1 分区预览画布**（固定 5 槽位直接编辑）：
+ *  - 底图：按真实屏幕宽高铺满裁切当前壁纸，仅呈现长按呼出分区对应的真实壁纸切片，并叠原生同款高斯模糊与暗层；
+ *  - 前景：按 `MiuiGxzwQuickOpenView` 1:1 几何绘制标题区、5 格弧形槽位与底部屏下指纹；
+ *  - 交互：
+ *    - 空槽位显示 `+`，轻点直接进入添加界面；
+ *    - 已填槽位右上角带红色 `-` 角标，轻点速删；
+ *    - 轻点已填槽位切换预览标题；长按弹出原生浮层菜单（左移 / 右移 / 换图标 / 移除）。
  */
 @Composable
 fun FingerprintQuickPreviewCanvas(
@@ -75,13 +76,21 @@ fun FingerprintQuickPreviewCanvas(
     wallpaper: ImageBitmap?,
     headerTitle: String,
     headerSubtitle: String,
+    editable: Boolean = true,
+    menuSlotIndex: Int = -1,
+    menuHostSlotIndex: Int = -1,
+    menuActions: List<FpPopupAction> = emptyList(),
+    onDismissMenu: () -> Unit = {},
     modifier: Modifier = Modifier,
     onSelectSlot: (Int) -> Unit = {},
+    onQuickDeleteSlot: (Int) -> Unit = {},
+    onLongPressSlot: (Int) -> Unit = {},
     onTapAdd: () -> Unit = {},
 ) {
     val kit = LocalFpKit.current
     val colors = kit.colors()
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(22.dp)
 
     val viewportW = layout.viewport.width.coerceAtLeast(1f)
@@ -99,6 +108,15 @@ fun FingerprintQuickPreviewCanvas(
         val offsetY = (canvasHeightPx - viewportH * scale) * 0.5f
         val sx: (Float) -> Float = { x -> x * scale }
         val sy: (Float) -> Float = { y -> (y - layout.viewport.top) * scale + offsetY }
+
+        fun deleteBadgeCenter(idx: Int): Offset {
+            val g = layout.slots[idx]
+            val cx = sx(g.centerX)
+            val cy = sy(g.centerY)
+            val isSelected = idx == selectedIndex
+            val r = (if (isSelected) g.selectedRadius else g.radius) * scale
+            return Offset(cx + r * 0.72f, cy - r * 0.72f)
+        }
 
         Box(
             modifier = Modifier
@@ -134,7 +152,6 @@ fun FingerprintQuickPreviewCanvas(
                         ),
                 )
             } else {
-                // 未开启壁纸或暂未拿到壁纸时的中性深色锁屏示意底
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -185,35 +202,71 @@ fun FingerprintQuickPreviewCanvas(
                 }
             }
 
-            // ── 层 3：1:1 指纹弧、图标槽位、选中光圈与点击命中 ──────────────────
+            // ── 层 3：1:1 指纹弧、5 槽位、右上角红色 `-` 与点按/长按命中 ────────
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(layout, slots) {
-                        detectTapGestures { tap ->
-                            val hit = layout.slots.indices.minByOrNull { i ->
-                                val g = layout.slots[i]
-                                hypot(tap.x - sx(g.centerX), tap.y - sy(g.centerY))
-                            } ?: return@detectTapGestures
-                            val g = layout.slots[hit]
-                            val dist = hypot(tap.x - sx(g.centerX), tap.y - sy(g.centerY))
-                            val hitRadius = (g.selectedBgRadius * scale).coerceAtLeast(28.dp.toPx())
-                            if (dist <= hitRadius) {
-                                val visual = slots.getOrNull(hit) ?: return@detectTapGestures
-                                if (visual.isAddSlot || visual.isPlaceholder) {
-                                    onTapAdd()
-                                } else {
-                                    onSelectSlot(hit)
+                    .pointerInput(layout, slots, selectedIndex, editable) {
+                        detectTapGestures(
+                            onTap = { tap ->
+                                // 优先判定已填槽位右上角红色 `-` 速删角标
+                                if (editable) {
+                                    val deleteHitRadius = 17.dp.toPx()
+                                    val delIdx = layout.slots.indices
+                                        .filter { i -> slots.getOrNull(i)?.isAddSlot == false }
+                                        .minByOrNull { i ->
+                                            val c = deleteBadgeCenter(i)
+                                            hypot(tap.x - c.x, tap.y - c.y)
+                                        }
+                                    if (delIdx != null) {
+                                        val c = deleteBadgeCenter(delIdx)
+                                        if (hypot(tap.x - c.x, tap.y - c.y) <= deleteHitRadius) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onQuickDeleteSlot(delIdx)
+                                            return@detectTapGestures
+                                        }
+                                    }
                                 }
-                            }
-                        }
+
+                                val hit = layout.slots.indices.minByOrNull { i ->
+                                    val g = layout.slots[i]
+                                    hypot(tap.x - sx(g.centerX), tap.y - sy(g.centerY))
+                                } ?: return@detectTapGestures
+                                val g = layout.slots[hit]
+                                val dist = hypot(tap.x - sx(g.centerX), tap.y - sy(g.centerY))
+                                val hitRadius = (g.selectedBgRadius * scale).coerceAtLeast(28.dp.toPx())
+                                if (dist <= hitRadius) {
+                                    val visual = slots.getOrNull(hit) ?: return@detectTapGestures
+                                    if (visual.isAddSlot) {
+                                        if (editable) onTapAdd()
+                                    } else {
+                                        onSelectSlot(hit)
+                                    }
+                                }
+                            },
+                            onLongPress = { tap ->
+                                if (!editable) return@detectTapGestures
+                                val hit = layout.slots.indices.minByOrNull { i ->
+                                    val g = layout.slots[i]
+                                    hypot(tap.x - sx(g.centerX), tap.y - sy(g.centerY))
+                                } ?: return@detectTapGestures
+                                val g = layout.slots[hit]
+                                val dist = hypot(tap.x - sx(g.centerX), tap.y - sy(g.centerY))
+                                val hitRadius = (g.selectedBgRadius * scale).coerceAtLeast(28.dp.toPx())
+                                val visual = slots.getOrNull(hit) ?: return@detectTapGestures
+                                if (dist <= hitRadius && !visual.isAddSlot) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onLongPressSlot(hit)
+                                }
+                            },
+                        )
                     },
             ) {
                 val fCx = sx(layout.sensor.centerX)
                 val fCy = sy(layout.sensor.centerY)
                 val fR = (layout.sensor.radius * scale).coerceIn(18.dp.toPx(), 36.dp.toPx())
 
-                // 辅助半圆虚线弧（极淡，帮助预览对齐）
+                // 辅助半圆虚线弧
                 val arcR = layout.circleRadiusPx * scale
                 drawArc(
                     color = Color.White.copy(alpha = 0.12f),
@@ -228,18 +281,17 @@ fun FingerprintQuickPreviewCanvas(
                     ),
                 )
 
-                // 底部指纹传感器图形（模拟小米屏下指纹发光环）
+                // 底部指纹传感器图形
                 drawFingerprintRing(Offset(fCx, fCy), fR)
 
-                // 1–5 个槽位图标
+                // 5 个槽位图标
                 layout.slots.forEachIndexed { idx, g ->
                     val visual = slots.getOrNull(idx) ?: return@forEachIndexed
                     val cx = sx(g.centerX)
                     val cy = sy(g.centerY)
-                    val isSelected = idx == selectedIndex && !visual.isAddSlot && !visual.isPlaceholder
+                    val isSelected = idx == selectedIndex && !visual.isAddSlot
 
                     if (isSelected) {
-                        // 原生选中半透明白圆：gxzw_quick_open_item_background_radius (40dp), 0x33FFFFFF
                         drawCircle(
                             color = Color(0x33FFFFFF),
                             radius = g.selectedBgRadius * scale,
@@ -248,42 +300,40 @@ fun FingerprintQuickPreviewCanvas(
                     }
 
                     val r = (if (isSelected) g.selectedRadius else g.radius) * scale
-                    when {
-                        visual.isAddSlot || visual.isPlaceholder -> {
-                            drawCircle(
-                                color = Color.White.copy(alpha = if (visual.isAddSlot) 0.14f else 0.08f),
-                                radius = r,
-                                center = Offset(cx, cy),
-                            )
-                            drawCircle(
-                                color = Color.White.copy(alpha = if (visual.isAddSlot) 0.65f else 0.35f),
-                                radius = r,
-                                center = Offset(cx, cy),
-                                style = Stroke(
-                                    width = 1.5.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
-                                ),
-                            )
-                            if (visual.isAddSlot) {
-                                val arm = r * 0.42f
-                                val stroke = 2.dp.toPx()
-                                drawLine(
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    start = Offset(cx - arm, cy),
-                                    end = Offset(cx + arm, cy),
-                                    strokeWidth = stroke,
-                                    cap = StrokeCap.Round,
-                                )
-                                drawLine(
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    start = Offset(cx, cy - arm),
-                                    end = Offset(cx, cy + arm),
-                                    strokeWidth = stroke,
-                                    cap = StrokeCap.Round,
-                                )
-                            }
-                        }
-                        visual.icon != null -> {
+                    if (visual.isAddSlot) {
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.12f),
+                            radius = r,
+                            center = Offset(cx, cy),
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = if (editable) 0.62f else 0.30f),
+                            radius = r,
+                            center = Offset(cx, cy),
+                            style = Stroke(
+                                width = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                            ),
+                        )
+                        val arm = r * 0.40f
+                        val stroke = 2.dp.toPx()
+                        val plusColor = Color.White.copy(alpha = if (editable) 0.90f else 0.40f)
+                        drawLine(
+                            color = plusColor,
+                            start = Offset(cx - arm, cy),
+                            end = Offset(cx + arm, cy),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = plusColor,
+                            start = Offset(cx, cy - arm),
+                            end = Offset(cx, cy + arm),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round,
+                        )
+                    } else {
+                        if (visual.icon != null) {
                             val clip = Path().apply {
                                 addOval(Rect(cx - r, cy - r, cx + r, cy + r))
                             }
@@ -291,12 +341,14 @@ fun FingerprintQuickPreviewCanvas(
                                 drawImage(
                                     image = visual.icon,
                                     dstOffset = IntOffset((cx - r).roundToInt(), (cy - r).roundToInt()),
-                                    dstSize = IntSize((r * 2f).roundToInt().coerceAtLeast(1), (r * 2f).roundToInt().coerceAtLeast(1)),
+                                    dstSize = IntSize(
+                                        (r * 2f).roundToInt().coerceAtLeast(1),
+                                        (r * 2f).roundToInt().coerceAtLeast(1),
+                                    ),
                                     filterQuality = FilterQuality.Medium,
                                 )
                             }
-                        }
-                        else -> {
+                        } else {
                             drawCircle(
                                 color = visual.badgeColor,
                                 radius = r,
@@ -309,7 +361,48 @@ fun FingerprintQuickPreviewCanvas(
                                 style = Stroke(width = 1.dp.toPx()),
                             )
                         }
+
+                        // 右上角红色 `-` 快速删除角标
+                        if (editable) {
+                            val badgeCenter = deleteBadgeCenter(idx)
+                            val badgeR = 8.5.dp.toPx()
+                            drawCircle(
+                                color = Color.Black.copy(alpha = 0.28f),
+                                radius = badgeR + 1.2.dp.toPx(),
+                                center = badgeCenter,
+                            )
+                            drawCircle(
+                                color = Color(0xFFFF3B30),
+                                radius = badgeR,
+                                center = badgeCenter,
+                            )
+                            val barHalf = badgeR * 0.48f
+                            drawLine(
+                                color = Color.White,
+                                start = Offset(badgeCenter.x - barHalf, badgeCenter.y),
+                                end = Offset(badgeCenter.x + barHalf, badgeCenter.y),
+                                strokeWidth = 2.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
                     }
+                }
+            }
+
+            // ── 层 4：长按槽位原生浮层菜单（仅挂载在最近一次长按的单个槽位） ────
+            if (menuHostSlotIndex in layout.slots.indices && menuActions.isNotEmpty()) {
+                val g = layout.slots[menuHostSlotIndex]
+                Box(
+                    Modifier.offset {
+                        IntOffset(sx(g.centerX).roundToInt(), sy(g.centerY).roundToInt())
+                    },
+                ) {
+                    FpPopupMenu(
+                        expanded = menuSlotIndex == menuHostSlotIndex,
+                        alignEnd = menuHostSlotIndex >= 3,
+                        actions = menuActions,
+                        onDismiss = onDismissMenu,
+                    )
                 }
             }
         }
@@ -317,7 +410,6 @@ fun FingerprintQuickPreviewCanvas(
 }
 
 private fun DrawScope.drawFingerprintRing(center: Offset, radius: Float) {
-    // 外晕
     drawCircle(
         color = Color.White.copy(alpha = 0.14f),
         radius = radius * 1.05f,
@@ -329,7 +421,6 @@ private fun DrawScope.drawFingerprintRing(center: Offset, radius: Float) {
         center = center,
         style = Stroke(width = 1.6.dp.toPx()),
     )
-    // 三道同心指纹弧
     val stroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
     for (ratio in listOf(0.68f, 0.46f, 0.24f)) {
         val r = radius * ratio

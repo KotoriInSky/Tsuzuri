@@ -43,12 +43,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import io.github.kotoriinsky.tsuzuri.core.ActivityPresets
 import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
+import io.github.kotoriinsky.tsuzuri.core.Catalog
+import io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen
+import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
+import io.github.kotoriinsky.tsuzuri.ui.R
 import io.github.kotoriinsky.tsuzuri.ui.fpString
 import io.github.kotoriinsky.tsuzuri.ui.kit.FpEmphasis
 import io.github.kotoriinsky.tsuzuri.ui.kit.FpErrorState
@@ -221,12 +226,85 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
                         item(key = "$pkg#divider") { kit.Divider() }
                     }
                 }
+                val isFodQuick = spec.key == Keys.pref(Catalog.AGG_PAYMENT, FingerprintQuickOpen.PREF_ITEMS)
+                val showFodExtras = isFodQuick && q.isEmpty()
+                // 常用快捷组（1 标题 + 4 行）+ 链接与活动（1 标题 + 2 行）= 8 个前导 LazyColumn item
+                val leadingItemCount = if (showFodExtras) 8 else 0
+                val aggPayBmp = remember(context, iconPx, showFodExtras) {
+                    if (showFodExtras) loadAppDrawableBitmap(context, R.drawable.ic_shortcut_agg_payment, iconPx)?.asImageBitmap()
+                    else null
+                }
+                val globalRecBmp = remember(context, iconPx, showFodExtras) {
+                    if (showFodExtras) loadAppDrawableBitmap(context, R.drawable.ic_shortcut_global_recognition, iconPx)?.asImageBitmap()
+                    else null
+                }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     kit.Card(Modifier.fillMaxHeight().padding(end = if (showBar) letterBarGutter() else 0.dp)) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                         ) {
+                            if (showFodExtras) {
+                                item(key = "fod:header:builtin") {
+                                    kit.SectionHeader(fpString("fod_quick.add.builtin"))
+                                }
+                                item(key = FingerprintQuickOpen.SHORTCUT_AGG_PAYMENT) {
+                                    kit.CheckRow(
+                                        title = fpString("agg_payment_shortcut"),
+                                        summary = null,
+                                        checked = FingerprintQuickOpen.SHORTCUT_AGG_PAYMENT in selected,
+                                        onCheckedChange = { toggle(FingerprintQuickOpen.SHORTCUT_AGG_PAYMENT, it) },
+                                        leading = { FpIconPlate(aggPayBmp, FpRowIconSize, FpRowIconCorner) },
+                                    )
+                                }
+                                item(key = FingerprintQuickOpen.SHORTCUT_GLOBAL_RECOGNITION) {
+                                    kit.CheckRow(
+                                        title = fpString("global_recognition_shortcut"),
+                                        summary = null,
+                                        checked = FingerprintQuickOpen.SHORTCUT_GLOBAL_RECOGNITION in selected,
+                                        onCheckedChange = { toggle(FingerprintQuickOpen.SHORTCUT_GLOBAL_RECOGNITION, it) },
+                                        leading = { FpIconPlate(globalRecBmp, FpRowIconSize, FpRowIconCorner) },
+                                    )
+                                }
+                                item(key = FingerprintQuickOpen.ACTION_XIAOAI) {
+                                    kit.CheckRow(
+                                        title = "超级小爱",
+                                        summary = null,
+                                        checked = FingerprintQuickOpen.ACTION_XIAOAI in selected,
+                                        onCheckedChange = { toggle(FingerprintQuickOpen.ACTION_XIAOAI, it) },
+                                        leading = { RowAppIcon(icons, "com.miui.voiceassist") },
+                                    )
+                                }
+                                item(key = FingerprintQuickOpen.ACTION_TORCH) {
+                                    kit.CheckRow(
+                                        title = "手电筒",
+                                        summary = null,
+                                        checked = FingerprintQuickOpen.ACTION_TORCH in selected,
+                                        onCheckedChange = { toggle(FingerprintQuickOpen.ACTION_TORCH, it) },
+                                    )
+                                }
+                                item(key = "fod:header:advanced") {
+                                    kit.SectionHeader(fpString("fod_quick.add.advanced"))
+                                }
+                                item(key = "fod:link") {
+                                    kit.ActionRow(
+                                        title = fpString("fan_items.add.link"),
+                                        summary = null,
+                                        trailingText = null,
+                                        navigates = true,
+                                        onClick = { onNavigate(Dest.LinkImport(spec)) },
+                                    )
+                                }
+                                item(key = "fod:activity") {
+                                    kit.ActionRow(
+                                        title = fpString("fan_items.add.activity"),
+                                        summary = null,
+                                        trailingText = null,
+                                        navigates = true,
+                                        onClick = { onNavigate(Dest.ActivityImport(spec)) },
+                                    )
+                                }
+                            }
                             if (groups.isEmpty()) {
                                 appItems(apps)
                             } else {
@@ -248,7 +326,7 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
                                     activeLetter = letter
                                     feedback()
                                     expanded = null
-                                    rows.rowOf(letter)?.let { row -> scope.launch { listState.scrollToItem(row) } }
+                                    rows.rowOf(letter)?.let { row -> scope.launch { listState.scrollToItem(row + leadingItemCount) } }
                                 }
                             },
                             onRelease = { activeLetter = null },

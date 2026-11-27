@@ -378,15 +378,12 @@
     <string name="pref_agg_payment_launch_mode_fullscreen">全屏</string>
     <string name="pref_agg_payment_launch_mode_freeform">小窗</string>
     <string name="fod_quick_preview_default_title">系统默认</string>
-    <string name="fod_quick_preview_default_subtitle">点 + 自定义 1–5 个快捷项</string>
-    <string name="fod_quick_slot_header">槽位 %1$d/%2$d · %3$s</string>
+    <string name="fod_quick_preview_default_subtitle">点 + 添加快捷项</string>
+    <string name="fod_quick_preview_hint">点 + 添加，长按图标移位或换图标</string>
     <string name="fod_quick_slot_move_left">左移</string>
     <string name="fod_quick_slot_move_right">右移</string>
-    <string name="fod_quick_add_entry">添加快捷项</string>
-    <string name="fod_quick_add_count">已选 %1$d / %2$d</string>
-    <string name="fod_quick_add_presets">常用直选</string>
-    <string name="fod_quick_add_more">更多来源</string>
-    <string name="fod_quick_added">已添加</string>
+    <string name="fod_quick_add_builtin">常用快捷</string>
+    <string name="fod_quick_add_advanced">链接与活动</string>
     <string name="fod_quick_icon_pack">整体图标包</string>
     <string name="app_picker_max_reached">最多选择 %1$d 项</string>
 
