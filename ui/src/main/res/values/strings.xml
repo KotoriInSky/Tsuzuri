@@ -695,6 +695,37 @@
     <string name="pref_battery_style_style_horizontal">横向</string>
     <string name="pref_battery_style_colored">彩色状态</string>
     <string name="pref_battery_style_colored_hint">低电量红色，充电绿色，省电橙色</string>
+    <!-- 后背敲击（back_tap） -->
+    <string name="feature_back_tap_title">后背敲击</string>
+    <string name="feature_back_tap_summary">双击或三击手机背部触发快捷动作</string>
+    <string name="pref_back_tap_double_tap">双击背部</string>
+    <string name="pref_back_tap_triple_tap">三击背部</string>
+    <string name="pref_back_tap_action_none">不接管（跟随系统）</string>
+    <string name="pref_back_tap_action_global_recognition">全局识屏</string>
+    <string name="pref_back_tap_action_screenshot">截屏</string>
+    <string name="pref_back_tap_action_flashlight">手电筒</string>
+    <string name="pref_back_tap_action_mute">静音切换</string>
+    <string name="pref_back_tap_action_camera">打开相机</string>
+    <string name="pref_back_tap_action_recents">最近任务</string>
+    <string name="pref_back_tap_action_alipay_scan">支付宝扫一扫</string>
+    <string name="pref_back_tap_action_alipay_pay">支付宝付款码</string>
+    <string name="pref_back_tap_action_wechat_scan">微信扫一扫</string>
+    <string name="pref_back_tap_action_wechat_pay">微信付款码</string>
+    <string name="pref_back_tap_action_launch_app">打开应用 / 快捷方式</string>
+    <string name="pref_back_tap_double_tap_targets">双击打开目标</string>
+    <string name="pref_back_tap_triple_tap_targets">三击打开目标</string>
+    <string name="pref_back_tap_targets_hint">将启动列表第一项；长按应用可选快捷方式与页面</string>
+    <string name="pref_back_tap_targets_empty">未选择</string>
+    <string name="pref_back_tap_launch_app_required">需先选择「打开应用 / 快捷方式」</string>
+    <!-- 翻面静音 / 勿扰（flip_silent） -->
+    <string name="feature_flip_silent_title">翻面静音</string>
+    <string name="feature_flip_silent_summary">屏幕朝下扣置自动开启勿扰或静音</string>
+    <string name="pref_flip_silent_mode">触发方式</string>
+    <string name="pref_flip_silent_mode_dnd">开启勿扰</string>
+    <string name="pref_flip_silent_mode_mute">静音</string>
+    <string name="pref_flip_silent_mode_vibrate">震动</string>
+    <string name="pref_flip_silent_auto_restore">翻回自动恢复</string>
+    <string name="pref_flip_silent_auto_restore_hint">拿起手机后恢复翻面前的状态</string>
     <string name="pref_clean_statusbar_auto_recording">录屏时自动开启</string>
     <string name="pref_clean_statusbar_auto_recording_hint">录屏结束后自动恢复</string>
     <string name="clean_statusbar_tile">完美状态栏</string>

@@ -75,6 +75,106 @@ object FpCustomGlyphs {
             }
         }.build()
     }
+
+    /** 小窗增强（24×24）：大屏主窗与左下迷你小窗交叠。 */
+    val FreeformEnhance: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Fp.FreeformEnhance",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                // 后方主窗：右上 (8, 3.5) - (20.5, 16)，r=2.5
+                roundRect(8f, 3.5f, 20.5f, 16f, 2.5f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                // 前方迷你小窗：左下 (3.5, 11) - (13.5, 20.5)，r=2.2
+                roundRect(3.5f, 11f, 13.5f, 20.5f, 2.2f)
+            }
+        }.build()
+    }
+
+    /** 后背敲击（24×24）：侧面竖立机身 + 右侧手指斜向点敲机身背部与短波纹。 */
+    val BackTap: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Fp.BackTap",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            // 左侧竖立机身侧面（实心圆角长条）
+            path(fill = SolidColor(Color.Black)) {
+                roundRect(5f, 3f, 8.6f, 21f, 1.8f)
+            }
+            // 接触点上方与下方敲击小波纹点
+            path(fill = SolidColor(Color.Black)) {
+                circle(10.8f, 7.6f, 1.1f)
+                circle(10.8f, 16.4f, 1.1f)
+            }
+            // 右侧斜向敲击手指（圆润指尖靠近机身背面中段 (9.6, 12)，掌侧向右下方延伸）
+            path(fill = SolidColor(Color.Black)) {
+                // 指尖圆头：以 (11.2, 12.0) 为中心朝右下斜伸的粗胶囊手指
+                moveTo(9.8f, 11.1f)
+                arcToRelative(1.7f, 1.7f, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = 1.6f, dy1 = -0.8f)
+                lineTo(19.3f, 13.6f)
+                arcToRelative(1.9f, 1.9f, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = -1.4f, dy1 = 3.5f)
+                lineTo(10.2f, 13.6f)
+                arcToRelative(1.7f, 1.7f, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = -0.4f, dy1 = -2.5f)
+                close()
+            }
+        }.build()
+    }
+
+    /** 翻面静音（24×24）：水平扣置机身条 + 上方翻转弧形箭头。 */
+    val FlipSilent: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Fp.FlipSilent",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            // 扣置平放的手机截面（底部实心圆角条）
+            path(fill = SolidColor(Color.Black)) {
+                roundRect(3.5f, 15.5f, 20.5f, 19.5f, 2f)
+            }
+            // 翻转弧形主体（半圆弧环）
+            path(
+                fill = SolidColor(Color.Black),
+                pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd,
+            ) {
+                // 外圆环与内圆环裁出上半圆弧太复杂，直接用细实心封闭弧条：
+                moveTo(5.8f, 12.5f)
+                arcToRelative(6.5f, 6.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = 12.2f, dy1 = -1.6f)
+                lineTo(16.1f, 11.7f)
+                arcToRelative(4.5f, 4.5f, 0f, isMoreThanHalf = false, isPositiveArc = false, dx1 = -8.3f, dy1 = 0.8f)
+                close()
+            }
+            // 右侧箭头三角
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(19.5f, 13f)
+                lineTo(14.5f, 11.5f)
+                lineTo(18.6f, 8.0f)
+                close()
+            }
+        }.build()
+    }
+}
+
+private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float) {
+    moveTo(l + rad, t)
+    lineTo(r - rad, t)
+    arcToRelative(rad, rad, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = rad, dy1 = rad)
+    lineTo(r, b - rad)
+    arcToRelative(rad, rad, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = -rad, dy1 = rad)
+    lineTo(l + rad, b)
+    arcToRelative(rad, rad, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = -rad, dy1 = -rad)
+    lineTo(l, t + rad)
+    arcToRelative(rad, rad, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = rad, dy1 = -rad)
+    close()
 }
 
 private fun PathBuilder.circle(x: Float, y: Float, r: Float) {

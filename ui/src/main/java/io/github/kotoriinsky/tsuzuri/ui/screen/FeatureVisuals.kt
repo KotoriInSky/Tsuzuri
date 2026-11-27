@@ -42,10 +42,13 @@ internal fun statusBarGroupIcon(): FpIcon = FpIcon(FpGlyphs.SignalCellularAlt, P
 
 /** 特性的图标。首页列出的每个功能都在这里有一项；未列出的隐藏特性退回分组图标。 */
 internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
-    // 手势与小窗：蓝 / 橙 / 紫
+    // 手势与小窗：蓝 / 橙 / 紫 / 青 / 靛 / 绿（相邻不撞色）
     Catalog.CORNER_SMALL_WINDOW -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.FanWindow, PlateColors.Blue)
     Catalog.SIDE_INDEX -> FpIcon(FpGlyphs.SortByAlpha, PlateColors.Orange)
     Catalog.MULTI_FREEFORM -> FpIcon(FpGlyphs.FilterNone, PlateColors.Purple)
+    Catalog.FREEFORM_ENHANCE -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.FreeformEnhance, PlateColors.Teal)
+    Catalog.BACK_TAP -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.BackTap, PlateColors.Indigo)
+    Catalog.FLIP_SILENT -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.FlipSilent, PlateColors.Green)
     // 识屏：靛（文字）/ 青（图片）/ 绿（样式）
     Catalog.SCREEN_TEXT -> FpIcon(FpGlyphs.DocumentScanner, PlateColors.Indigo)
     Catalog.SCREEN_IMAGE -> FpIcon(FpGlyphs.Image, PlateColors.Teal)
