@@ -73,7 +73,7 @@ internal object GlobalRecognitionTrigger : Feature(Catalog.require(Catalog.GLOBA
             override fun onReceive(c: Context, intent: Intent) {
                 try {
                     val sender = if (Build.VERSION.SDK_INT >= 34) sentFromUid else -1
-                    if (moduleUid < 0 || sender != moduleUid) {
+                    if ((moduleUid < 0 || sender != moduleUid) && sender != android.os.Process.SYSTEM_UID) {
                         ctx.log(Log.WARN, "[$TAG] 拒绝来源 uid=$sender")
                         return
                     }

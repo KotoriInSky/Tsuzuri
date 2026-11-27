@@ -41,6 +41,8 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.cleanstatusbar.CleanStatusBarF
 import io.github.kotoriinsky.tsuzuri.hook.feature.cleanstatusbar.CleanStatusBarScreenshot
 import io.github.kotoriinsky.tsuzuri.hook.feature.statusbaricons.StatusBarIconsFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.batterystyle.BatteryStyleFeature
+import io.github.kotoriinsky.tsuzuri.hook.feature.backtap.BackTapFeature
+import io.github.kotoriinsky.tsuzuri.hook.feature.flipsilent.FlipSilentFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.sideindex.SideIndex
 import io.github.kotoriinsky.tsuzuri.hook.feature.texttoolbar.TextToolbarAiOff
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.CornerSmallWindow
@@ -112,6 +114,8 @@ object HookRegistry {
         CleanStatusBarScreenshot,
         StatusBarIconsFeature,
         BatteryStyleFeature,
+        BackTapFeature,
+        FlipSilentFeature,
     )
 
     /**
