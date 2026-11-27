@@ -157,6 +157,18 @@ fun LinkImportScreen(
                     text = if (joined) fpString("link_import.state.joined") else fpString("link_import.add"),
                     onClick = {
                         normalized?.let {
+                            if (FingerprintSlotTarget.isFodItemsSpec(spec)) {
+                                val slots = io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen.decodeSlots(items)
+                                if (slots.count { s -> s != null } >= spec.maxCount && it !in slots) return@let
+                                val next = io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen.placeInSlot(
+                                    slots,
+                                    it,
+                                    FingerprintSlotTarget.consume(),
+                                )
+                                FanItems.write(spec.key, io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen.encodeSlots(next))
+                                input = ""
+                                return@let
+                            }
                             if (items.size >= spec.maxCount && it !in items) return@let
                             FanItems.write(spec.key, FanItems.appended(items, it))
                             input = ""

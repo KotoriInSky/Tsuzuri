@@ -984,9 +984,9 @@ object MiuixKit : FpKit {
         onSelect: (Int) -> Unit,
         enabled: Boolean,
     ) {
-        // 照 HyperOS 设置「急速相机 · 打开相机并拍照 ⇕」：MiuiX 的原位下拉。
+        // 遵循 MiuiX 规范：页面 Scaffold 内的单选下拉统一用 OverlayDropdownPreference（原位贴行弹出）。
         val feedback = fpRowFeedback()
-        top.yukonga.miuix.kmp.preference.WindowDropdownPreference(
+        top.yukonga.miuix.kmp.preference.OverlayDropdownPreference(
             title = title,
             summary = summary,
             items = options,

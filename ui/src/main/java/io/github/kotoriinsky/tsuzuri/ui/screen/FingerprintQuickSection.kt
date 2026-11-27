@@ -25,8 +25,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.FeatureSpec
 import io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen
+import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
 import io.github.kotoriinsky.tsuzuri.core.Prefs
 import io.github.kotoriinsky.tsuzuri.core.geometry.FingerSensor
@@ -59,10 +61,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
+ * 记录用户点击哪个空槽位 `+` 进入添加页，便于新增项精准落入该位置（跨 AddItem → LinkImport/ActivityImport 共享）。
+ */
+internal object FingerprintSlotTarget {
+    private val FOD_ITEMS_KEY = Keys.pref(Catalog.AGG_PAYMENT, FingerprintQuickOpen.PREF_ITEMS)
+
+    @Volatile
+    var pendingSlot: Int? = null
+
+    fun isFodItemsSpec(spec: PrefSpec.OrderedList): Boolean = spec.key == FOD_ITEMS_KEY
+
+    fun consume(): Int? {
+        val v = pendingSlot
+        pendingSlot = null
+        return v
+    }
+}
+
+/**
  * 「指纹快捷」详情页正文：
- *  1. 1:1 锁屏长按呼出分区预览（固定 5 槽位：空位显示 `+` 点进添加页，已填位右上角红色 `-` 速删，长按弹浮层菜单）；
- *  2. 撤销横幅（仅刚删除时出现）；
- *  3. 启动方式（全屏 / 小窗）与整体图标包。
+ *  1. 1:1 锁屏长按呼出分区预览（固定 5 槽位自由放置：点 `+` 进添加页落入该格，红 `-` 速删，拖动换位，长按弹浮层菜单）；
+ *  2. 撤销横幅（仅刚删除时出现，恢复到原槽位）；
+ *  3. 启动方式（OverlayDropdownPreference）与整体图标包。
  */
 @Composable
 internal fun FingerprintQuickDetailContent(
@@ -76,24 +96,24 @@ internal fun FingerprintQuickDetailContent(
     val itemsSpec = remember(spec) { spec.prefs.filterIsInstance<PrefSpec.OrderedList>().single() }
     val modeSpec = remember(spec) { spec.prefs.filterIsInstance<PrefSpec.Choice>().single() }
 
-    val items = remember(prefs, itemsSpec) {
-        FingerprintQuickOpen.effectiveItems(FanItems.read(prefs, itemsSpec))
+    val slots = remember(prefs, itemsSpec) {
+        FingerprintQuickOpen.decodeSlots(FanItems.read(prefs, itemsSpec))
     }
 
-    var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
+    var selectedIndex by rememberSaveable { mutableIntStateOf(-1) }
     var removed by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var menuSlotIndex by remember { mutableIntStateOf(-1) }
     var menuHostSlotIndex by remember { mutableIntStateOf(-1) }
 
-    LaunchedEffect(items) {
-        if (items.isEmpty()) {
-            selectedIndex = 0
+    LaunchedEffect(slots) {
+        if (selectedIndex !in slots.indices || slots[selectedIndex] == null) {
+            selectedIndex = slots.indexOfFirst { it != null }
+        }
+        if (menuSlotIndex !in slots.indices || slots[menuSlotIndex] == null) {
             menuSlotIndex = -1
+        }
+        if (menuHostSlotIndex !in slots.indices || slots[menuHostSlotIndex] == null) {
             menuHostSlotIndex = -1
-        } else {
-            if (selectedIndex !in items.indices) selectedIndex = items.lastIndex
-            if (menuSlotIndex !in items.indices) menuSlotIndex = -1
-            if (menuHostSlotIndex !in items.indices) menuHostSlotIndex = -1
         }
     }
 
@@ -126,30 +146,31 @@ internal fun FingerprintQuickDetailContent(
     val overrides = IconOverridesStore.observe(prefs, spec.key)
     val packName = prefs.rawStringSet(iconPackKey(spec.key)).sorted().firstOrNull()
     val shortcutIconRev = ShortcutIconStore.revision(context)
-    val slotIcons by produceState<List<ImageBitmap?>>(
-        initialValue = List(items.size) { null },
-        key1 = items,
+    val slotIcons by produceState<Map<String, ImageBitmap?>>(
+        initialValue = emptyMap(),
+        key1 = slots,
         key2 = overrides,
         key3 = packName to shortcutIconRev,
     ) {
-        value = loadFingerprintSlotIcons(context, spec.key, items, prefs, overrides)
+        val filled = slots.filterNotNull()
+        val bitmaps = loadFingerprintSlotIcons(context, spec.key, filled, prefs, overrides)
+        value = filled.indices.associate { idx -> filled[idx] to bitmaps.getOrNull(idx) }
     }
 
-    val refs = remember(items) { FanItemRef.of(items) }
-
-    // 始终固定 5 个弧形位置：已填显示图标与红 `-`，剩余空位全部显示 `+`
+    // 始终固定 5 个弧形位置：自由放置，空位显示 `+`
     val layout = remember(screenW, screenH, density, sensor) {
         FingerprintQuickGeometry.solve(screenW, screenH, density, FingerprintQuickOpen.MAX_SLOTS, sensor)
     }
 
-    val visuals = remember(items, refs, slotIcons, installedLabels, shortcutLabels) {
+    val visuals = remember(slots, slotIcons, installedLabels, shortcutLabels) {
         List(FingerprintQuickOpen.MAX_SLOTS) { i ->
-            if (i < items.size) {
-                val key = items[i]
+            val key = slots[i]
+            if (key != null) {
+                val ref = FanItemRef(key)
                 FingerprintSlotVisual(
-                    title = refs[i].label(installedLabels, shortcutLabels),
-                    subtitle = subtitleOf(key, refs[i], installedLabels),
-                    icon = slotIcons.getOrNull(i),
+                    title = ref.label(installedLabels, shortcutLabels),
+                    subtitle = subtitleOf(key, ref, installedLabels),
+                    icon = slotIcons[key],
                     badgeColor = badgeColorOf(key),
                 )
             } else {
@@ -162,58 +183,44 @@ internal fun FingerprintQuickDetailContent(
     val headerTitle = activeVisual?.title ?: fpString("fod_quick.preview.default_title")
     val headerSubtitle = activeVisual?.subtitle ?: fpString("fod_quick.preview.default_subtitle")
 
-    val moveLeftLabel = fpString("fod_quick.slot.move_left")
-    val moveRightLabel = fpString("fod_quick.slot.move_right")
     val editIconLabel = fpString("fan_items.menu.icon")
     val removeLabel = fpString("fan_items.remove")
 
     val deleteSlot: (Int) -> Unit = { idx ->
-        if (idx in items.indices) {
-            val key = items[idx]
+        val key = slots.getOrNull(idx)
+        if (key != null) {
             menuSlotIndex = -1
-            FanItems.write(itemsSpec.key, FanItems.without(items, key))
+            val next = FingerprintQuickOpen.clearSlot(slots, idx)
+            FanItems.write(itemsSpec.key, FingerprintQuickOpen.encodeSlots(next))
             removed = key to idx
-            selectedIndex = (idx - 1).coerceAtLeast(0)
         }
     }
 
-    val menuActions = remember(menuHostSlotIndex, items, enabled) {
-        if (!enabled || menuHostSlotIndex !in items.indices) {
+    val menuActions = remember(menuHostSlotIndex, slots, enabled) {
+        val key = slots.getOrNull(menuHostSlotIndex)
+        if (!enabled || key == null) {
             emptyList()
         } else {
             val idx = menuHostSlotIndex
-            val key = items[idx]
-            buildList {
-                if (idx > 0) {
-                    add(FpPopupAction(moveLeftLabel) {
-                        FanItems.write(itemsSpec.key, FingerprintQuickOpen.moveSlot(items, idx, -1))
-                        selectedIndex = idx - 1
-                    })
-                }
-                if (idx < items.lastIndex) {
-                    add(FpPopupAction(moveRightLabel) {
-                        FanItems.write(itemsSpec.key, FingerprintQuickOpen.moveSlot(items, idx, +1))
-                        selectedIndex = idx + 1
-                    })
-                }
-                add(FpPopupAction(editIconLabel) {
+            listOf(
+                FpPopupAction(editIconLabel) {
                     onNavigate(Dest.FanIconOverrides(itemsSpec, focusKey = key))
-                })
-                add(FpPopupAction(removeLabel, destructive = true) {
+                },
+                FpPopupAction(removeLabel, destructive = true) {
                     deleteSlot(idx)
-                })
-            }
+                },
+            )
         }
     }
 
     kit.VSpace(FpSpace.m)
 
-    // ── 1. 1:1 锁屏长按呼出分区预览（固定 5 槽位直接操纵） ───────────────────
-    Column(Modifier.padding(horizontal = FpSpace.m)) {
+    // ── 1. 1:1 锁屏长按呼出分区预览（与上下卡片同边距 kit.cardMargin 对齐） ───
+    Column(Modifier.padding(horizontal = kit.cardMargin)) {
         FingerprintQuickPreviewCanvas(
             layout = layout,
             slots = visuals,
-            selectedIndex = if (items.isEmpty()) -1 else selectedIndex,
+            selectedIndex = selectedIndex,
             wallpaper = wallpaper.bitmap,
             headerTitle = headerTitle,
             headerSubtitle = headerSubtitle,
@@ -223,18 +230,26 @@ internal fun FingerprintQuickDetailContent(
             menuActions = menuActions,
             onDismissMenu = { menuSlotIndex = -1 },
             onSelectSlot = { idx ->
-                if (idx in items.indices) selectedIndex = idx
+                if (slots.getOrNull(idx) != null) selectedIndex = idx
             },
             onQuickDeleteSlot = deleteSlot,
             onLongPressSlot = { idx ->
-                if (idx in items.indices) {
+                if (slots.getOrNull(idx) != null) {
                     selectedIndex = idx
                     menuHostSlotIndex = idx
                     menuSlotIndex = idx
                 }
             },
-            onTapAdd = {
-                if (enabled && items.size < FingerprintQuickOpen.MAX_SLOTS) {
+            onSwapSlots = { from, to ->
+                if (enabled && from in slots.indices && to in slots.indices && from != to) {
+                    val next = FingerprintQuickOpen.swapSlots(slots, from, to)
+                    FanItems.write(itemsSpec.key, FingerprintQuickOpen.encodeSlots(next))
+                    selectedIndex = to
+                }
+            },
+            onTapAdd = { slotIdx ->
+                if (enabled && slots.count { it != null } < FingerprintQuickOpen.MAX_SLOTS) {
+                    FingerprintSlotTarget.pendingSlot = slotIdx
                     onNavigate(Dest.AddItem(itemsSpec))
                 }
             },
@@ -257,16 +272,15 @@ internal fun FingerprintQuickDetailContent(
             emphasis = FpEmphasis.MUTED,
             actionLabel = fpString("fan_items.undo"),
             onAction = {
-                if (items.size < FingerprintQuickOpen.MAX_SLOTS) {
-                    FanItems.write(itemsSpec.key, FanItems.inserted(items, index, key))
-                    selectedIndex = index.coerceIn(0, items.size)
-                }
+                val next = FingerprintQuickOpen.placeInSlot(slots, key, preferredSlot = index)
+                FanItems.write(itemsSpec.key, FingerprintQuickOpen.encodeSlots(next))
+                selectedIndex = next.indexOf(key)
                 removed = null
             },
         )
     }
 
-    // ── 3. 启动方式 + 整体图标包 ─────────────────────────────────────────────
+    // ── 3. 启动方式（OverlayDropdownPreference）+ 整体图标包 ──────────────────
     kit.VSpace(FpSpace.m)
     kit.Card {
         PrefRow(modeSpec, prefs, enabled = enabled, onNavigate = onNavigate)
@@ -321,7 +335,6 @@ private suspend fun loadFingerprintSlotIcons(
         if (overrides.containsKey(key)) {
             return@mapIndexed baseBitmaps.getOrNull(i)?.asImageBitmap()
         }
-        // 直接复用本应用既有静态快捷方式矢量图标
         if (FingerprintQuickOpen.isAggPaymentShortcut(key)) {
             return@mapIndexed loadAppDrawableBitmap(context, R.drawable.ic_shortcut_agg_payment, 128)?.asImageBitmap()
         }
@@ -384,7 +397,16 @@ private fun readHardwareFingerSensor(screenW: Float, screenH: Float): FingerSens
         val fw = sizeParts[0].trim().toIntOrNull()
         val fh = sizeParts[1].trim().toIntOrNull()
         if (fx != null && fy != null && fw != null && fh != null && fw > 0 && fh > 0) {
-            return FingerprintQuickGeometry.resolveFingerSensor(screenW, screenH, fx, fy, fw, fh)
+            return FingerprintQuickGeometry.resolveFingerSensor(
+                screenWidthPx = screenW,
+                screenHeightPx = screenH,
+                physicalWidthPx = screenW.toInt(),
+                physicalHeightPx = screenH.toInt(),
+                fodX = fx,
+                fodY = fy,
+                fodWidth = fw,
+                fodHeight = fh,
+            )
         }
     }
     return FingerprintQuickGeometry.resolveFingerSensor(screenW, screenH)

@@ -139,8 +139,10 @@ fun FanIconOverridesScreen(
     val icons = remember(context, iconPx) { AppIconLoader(context, iconPx) }
 
     // 清单**按用户排的顺序**列（与清单页同一份顺序）：两页的顺序不一样会让用户以为
-    // 「我拖的顺序没保存」。标签在这里一次算好，行里只查表
-    val items = remember(prefs.value(spec)) { FanItemRef.of(FanItems.read(prefs, spec)) }
+    // 「我拖的顺序没保存」。标签在这里一次算好，行里只查表；过滤指纹快捷的空位哨兵
+    val items = remember(prefs.value(spec)) {
+        FanItemRef.of(FanItems.read(prefs, spec).filterNot(io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen::isEmptySlot))
+    }
     val labels = remember(items, installed, shortcutLabels) {
         items.associate { it.key to it.label(installed, shortcutLabels) }
     }

@@ -379,9 +379,7 @@
     <string name="pref_agg_payment_launch_mode_freeform">小窗</string>
     <string name="fod_quick_preview_default_title">系统默认</string>
     <string name="fod_quick_preview_default_subtitle">点 + 添加快捷项</string>
-    <string name="fod_quick_preview_hint">点 + 添加，长按图标移位或换图标</string>
-    <string name="fod_quick_slot_move_left">左移</string>
-    <string name="fod_quick_slot_move_right">右移</string>
+    <string name="fod_quick_preview_hint">点 + 添加，拖动换位，长按换图标</string>
     <string name="fod_quick_add_builtin">常用快捷</string>
     <string name="fod_quick_add_advanced">链接与活动</string>
     <string name="fod_quick_icon_pack">整体图标包</string>

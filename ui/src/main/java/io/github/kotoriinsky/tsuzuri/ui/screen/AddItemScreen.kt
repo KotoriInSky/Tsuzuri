@@ -94,7 +94,11 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
     val kit = LocalFpKit.current
     val context = LocalContext.current
     val prefs = ConfigStore.observe()
-    val items = FanItems.read(prefs, spec)
+    val rawItems = FanItems.read(prefs, spec)
+    val isFodSlots = FingerprintSlotTarget.isFodItemsSpec(spec)
+    val items = remember(rawItems, isFodSlots) {
+        if (isFodSlots) FingerprintQuickOpen.filledKeys(rawItems) else rawItems
+    }
     val selected = remember(items) { items.toSet() }
 
     var attempt by remember { mutableStateOf(0) }
@@ -134,7 +138,18 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
     }
 
     val toggle: (String, Boolean) -> Unit = { key, on ->
-        if (!on || items.size < spec.maxCount || key in items) {
+        if (isFodSlots) {
+            val slots = FingerprintQuickOpen.decodeSlots(rawItems)
+            if (on) {
+                if (items.size < spec.maxCount && key !in selected) {
+                    val next = FingerprintQuickOpen.placeInSlot(slots, key, FingerprintSlotTarget.consume())
+                    FanItems.write(spec.key, FingerprintQuickOpen.encodeSlots(next))
+                }
+            } else {
+                val next = FingerprintQuickOpen.removeKey(slots, key)
+                FanItems.write(spec.key, FingerprintQuickOpen.encodeSlots(next))
+            }
+        } else if (!on || items.size < spec.maxCount || key in items) {
             FanItems.write(spec.key, if (on) FanItems.appended(items, key) else FanItems.without(items, key))
         }
     }
