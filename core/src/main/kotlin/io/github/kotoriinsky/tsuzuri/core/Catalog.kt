@@ -84,6 +84,12 @@ object Catalog {
     /** 状态栏电池样式：纯数字 / 环形 / 竖条 / 横向。契约见 [BatteryStyle]。 */
     const val BATTERY_STYLE = "battery_style"
 
+    /** 后背敲击：复用硬件 dbtap_v2 传感器与系统服务，绑定双击 / 三击动作。 */
+    const val BACK_TAP = "back_tap"
+
+    /** 翻面静音 / 勿扰：水平朝下扣置稳定后自动静音或开启勿扰，翻回自动恢复。 */
+    const val FLIP_SILENT = "flip_silent"
+
     const val CONTEXT_INSTALL = ContextSuggestion.INSTALL
     const val CONTEXT_MUSIC = ContextSuggestion.MUSIC
     const val CONTEXT_SCREEN_ON = ContextSuggestion.SCREEN_ON
@@ -1182,6 +1188,108 @@ object Catalog {
                     hintKey = "pref.freeform_enhance.swap_to_mini.hint",
                     default = FreeformEnhance.DEFAULT_SWAP_TO_MINI,
                     group = "freeform_mini",
+                ),
+            ),
+        ),
+
+        FeatureSpec(
+            key = BACK_TAP,
+            group = FeatureGroup.GESTURE,
+            scope = listOf(ScopeTarget.SYSTEM_SERVER),
+            restart = RestartPolicy.PROCESS_RESTART,
+            maturity = Maturity.EXPERIMENTAL,
+            prefs = listOf(
+                PrefSpec.Choice(
+                    key = p(BACK_TAP, "double_tap"),
+                    labelKey = "pref.back_tap.double_tap",
+                    default = "none",
+                    options = listOf(
+                        PrefSpec.Choice.Option("none", "pref.back_tap.action.none"),
+                        PrefSpec.Choice.Option("global_recognition", "pref.back_tap.action.global_recognition"),
+                        PrefSpec.Choice.Option("screenshot", "pref.back_tap.action.screenshot"),
+                        PrefSpec.Choice.Option("flashlight", "pref.back_tap.action.flashlight"),
+                        PrefSpec.Choice.Option("mute", "pref.back_tap.action.mute"),
+                        PrefSpec.Choice.Option("camera", "pref.back_tap.action.camera"),
+                        PrefSpec.Choice.Option("recents", "pref.back_tap.action.recents"),
+                        PrefSpec.Choice.Option("alipay_scan", "pref.back_tap.action.alipay_scan"),
+                        PrefSpec.Choice.Option("alipay_pay", "pref.back_tap.action.alipay_pay"),
+                        PrefSpec.Choice.Option("wechat_scan", "pref.back_tap.action.wechat_scan"),
+                        PrefSpec.Choice.Option("wechat_pay", "pref.back_tap.action.wechat_pay"),
+                        PrefSpec.Choice.Option("launch_app", "pref.back_tap.action.launch_app"),
+                    ),
+                ),
+                PrefSpec.OrderedList(
+                    key = p(BACK_TAP, "double_tap_targets"),
+                    labelKey = "pref.back_tap.double_tap_targets",
+                    hintKey = "pref.back_tap.targets.hint",
+                    emptyLabelKey = "pref.back_tap.targets.empty",
+                    appsOnly = false,
+                    iconTools = ListIconTools.NONE,
+                    dependsOn = PrefDependency(
+                        toggleName = "double_tap",
+                        offHintKey = "pref.back_tap.launch_app.required",
+                        hideWhenOff = true,
+                        choiceValue = "launch_app",
+                    ),
+                ),
+                PrefSpec.Choice(
+                    key = p(BACK_TAP, "triple_tap"),
+                    labelKey = "pref.back_tap.triple_tap",
+                    default = "none",
+                    options = listOf(
+                        PrefSpec.Choice.Option("none", "pref.back_tap.action.none"),
+                        PrefSpec.Choice.Option("global_recognition", "pref.back_tap.action.global_recognition"),
+                        PrefSpec.Choice.Option("screenshot", "pref.back_tap.action.screenshot"),
+                        PrefSpec.Choice.Option("flashlight", "pref.back_tap.action.flashlight"),
+                        PrefSpec.Choice.Option("mute", "pref.back_tap.action.mute"),
+                        PrefSpec.Choice.Option("camera", "pref.back_tap.action.camera"),
+                        PrefSpec.Choice.Option("recents", "pref.back_tap.action.recents"),
+                        PrefSpec.Choice.Option("alipay_scan", "pref.back_tap.action.alipay_scan"),
+                        PrefSpec.Choice.Option("alipay_pay", "pref.back_tap.action.alipay_pay"),
+                        PrefSpec.Choice.Option("wechat_scan", "pref.back_tap.action.wechat_scan"),
+                        PrefSpec.Choice.Option("wechat_pay", "pref.back_tap.action.wechat_pay"),
+                        PrefSpec.Choice.Option("launch_app", "pref.back_tap.action.launch_app"),
+                    ),
+                ),
+                PrefSpec.OrderedList(
+                    key = p(BACK_TAP, "triple_tap_targets"),
+                    labelKey = "pref.back_tap.triple_tap_targets",
+                    hintKey = "pref.back_tap.targets.hint",
+                    emptyLabelKey = "pref.back_tap.targets.empty",
+                    appsOnly = false,
+                    iconTools = ListIconTools.NONE,
+                    dependsOn = PrefDependency(
+                        toggleName = "triple_tap",
+                        offHintKey = "pref.back_tap.launch_app.required",
+                        hideWhenOff = true,
+                        choiceValue = "launch_app",
+                    ),
+                ),
+            ),
+        ),
+
+        FeatureSpec(
+            key = FLIP_SILENT,
+            group = FeatureGroup.GESTURE,
+            scope = listOf(ScopeTarget.SYSTEM_UI),
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
+            prefs = listOf(
+                PrefSpec.Choice(
+                    key = p(FLIP_SILENT, "mode"),
+                    labelKey = "pref.flip_silent.mode",
+                    default = "dnd",
+                    options = listOf(
+                        PrefSpec.Choice.Option("dnd", "pref.flip_silent.mode.dnd"),
+                        PrefSpec.Choice.Option("mute", "pref.flip_silent.mode.mute"),
+                        PrefSpec.Choice.Option("vibrate", "pref.flip_silent.mode.vibrate"),
+                    ),
+                ),
+                PrefSpec.Toggle(
+                    key = p(FLIP_SILENT, "auto_restore"),
+                    labelKey = "pref.flip_silent.auto_restore",
+                    hintKey = "pref.flip_silent.auto_restore.hint",
+                    default = true,
                 ),
             ),
         ),

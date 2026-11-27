@@ -70,7 +70,14 @@ class SettingsPresentationTest {
             FeatureGroup.entries.filter { it in grouped },
         )
         assertEquals(
-            setOf(Catalog.CORNER_SMALL_WINDOW, Catalog.SIDE_INDEX, Catalog.MULTI_FREEFORM, Catalog.FREEFORM_ENHANCE),
+            setOf(
+                Catalog.CORNER_SMALL_WINDOW,
+                Catalog.SIDE_INDEX,
+                Catalog.MULTI_FREEFORM,
+                Catalog.FREEFORM_ENHANCE,
+                Catalog.BACK_TAP,
+                Catalog.FLIP_SILENT,
+            ),
             grouped.getValue(FeatureGroup.GESTURE).map { it.key }.toSet(),
         )
         assertEquals(
