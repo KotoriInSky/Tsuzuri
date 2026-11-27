@@ -1565,6 +1565,7 @@ object Catalog {
                             "pref.agg_payment.launch_mode.freeform",
                         ),
                     ),
+                    dropdown = true,
                 ),
             ),
         ),
