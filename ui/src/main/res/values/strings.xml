@@ -642,9 +642,22 @@
     <!-- 小窗多开（multi_freeform）：机制与安全论证见 MultiFreeformWhitelist -->
     <string name="feature_multi_freeform_title">小窗多开</string>
     <string name="feature_multi_freeform_summary">所有应用可同时开多个小窗</string>
-    <!-- 小窗增强（freeform_enhance）：即用即走 + 迷你小窗 Flyme 风格浮层与双击互换 -->
+    <!-- 小窗增强（freeform_enhance）：小窗跳转 + 即用即走 + 迷你小窗 Flyme 风格浮层与双击互换 -->
     <string name="feature_freeform_enhance_title">小窗增强</string>
-    <string name="feature_freeform_enhance_summary">关闭不留后台卡片，迷你小窗长按静音/缩放、双击与主屏互换</string>
+    <string name="feature_freeform_enhance_summary">小窗跳转、即用即走与迷你窗手势</string>
+    <string name="pref_group_freeform_jump">小窗跳转</string>
+    <string name="pref_freeform_enhance_jump_to_settings">跳系统设置走小窗</string>
+    <string name="pref_freeform_enhance_jump_text_search">网页搜索走小窗</string>
+    <string name="pref_freeform_enhance_jump_in_game">游戏内跳转走小窗</string>
+    <string name="pref_freeform_enhance_jump_from_freeform">小窗内跨应用保持小窗</string>
+    <string name="pref_freeform_enhance_jump_to_third">跨应用跳转走小窗</string>
+    <string name="pref_freeform_enhance_jump_to_third_hint">普通应用跳往第三方时以小窗打开</string>
+    <string name="pref_freeform_enhance_jump_blocklist">排除应用</string>
+    <string name="pref_freeform_enhance_jump_blocklist_hint">名单内应用不触发小窗跳转</string>
+    <string name="pref_freeform_enhance_unlock_notif_freeform">全部通知支持下拉小窗</string>
+    <string name="pref_freeform_enhance_unlock_notif_freeform_hint">解除系统通知下拉白名单限制</string>
+    <string name="pref_freeform_enhance_follow_fan_placement">跟随小窗摆放设置</string>
+    <string name="pref_freeform_enhance_follow_fan_placement_hint">跳转、超级岛与通知下拉沿用底角摆放</string>
     <string name="pref_group_freeform_close">关闭行为</string>
     <string name="pref_group_freeform_mini">迷你小窗手势</string>
     <string name="pref_freeform_enhance_ephemeral">即用即走（关闭不留后台卡片）</string>
