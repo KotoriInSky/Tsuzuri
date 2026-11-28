@@ -100,6 +100,9 @@ object ShortcutEntries {
          */
         LINK,
 
+        /** `intent:...#Intent;...;end` = 由 `ACTION_CREATE_SHORTCUT` 回调创建的快捷方式 Intent。 */
+        INTENT,
+
         /** 拆不出合法语义（空串、`/id`、`包名/`）。**唯一该丢的一类**。 */
         INVALID,
     }
@@ -184,6 +187,10 @@ object ShortcutEntries {
         // ① 链接项优先：前缀判定必须在「按 `/` 拆」之前（见上面的 KDoc 第 1 条）
         if (LinkTargets.isLink(raw)) {
             return Item(raw, "", null, Kind.LINK, LinkTargets.uriOf(raw))
+        }
+        // ② 老式快捷方式 Intent（含 `/` 的 component=... 不能被误拆成 SHORTCUT）
+        if (IntentTargets.isIntent(raw)) {
+            return Item(raw, IntentTargets.packageOf(raw).orEmpty(), null, Kind.INTENT, IntentTargets.intentUriOf(raw))
         }
         val i = raw.indexOf(SEP)
         if (i < 0) {
