@@ -163,22 +163,25 @@ object FreeformEnhanceFeature : Feature(Catalog.require(Catalog.FREEFORM_ENHANCE
         val miniHooks = hookMiniGestures(ctx)
         if (miniHooks == 0) missing += "$GESTURE_CLS/$MINI_HANDLER_CLS"
 
+        val notifJumpHooks = FreeformNotifJumpHooks.install(ctx) { track(it) }
+
         val total = installedHooks
         if (total == 0) {
             return InstallReport(0, missing, notes = listOf("未命中任何小窗宿主类"))
         }
         ctx.log(
             Log.INFO,
-            "[$TAG] 小窗增强已挂上：hooked=$total (repo=$repoHooks exit=$exitHooks mini=$miniHooks) missing=$missing",
+            "[$TAG] 小窗增强已挂上：hooked=$total (repo=$repoHooks exit=$exitHooks mini=$miniHooks notifJump=$notifJumpHooks) missing=$missing",
         )
         return InstallReport(
             hooked = total,
             missing = missing,
-            notes = listOf("repo=$repoHooks", "exit=$exitHooks", "mini=$miniHooks"),
+            notes = listOf("repo=$repoHooks", "exit=$exitHooks", "mini=$miniHooks", "notifJump=$notifJumpHooks"),
         )
     }
 
     override fun uninstall() {
+        FreeformNotifJumpHooks.reset()
         dismissOverlayAsync()
         cancelPendingLongPress()
         restoreAllMutedUids()
