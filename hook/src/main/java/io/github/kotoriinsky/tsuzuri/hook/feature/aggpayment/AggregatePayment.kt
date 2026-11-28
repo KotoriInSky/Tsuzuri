@@ -34,6 +34,7 @@ import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen
 import io.github.kotoriinsky.tsuzuri.core.GlobalRecognition
+import io.github.kotoriinsky.tsuzuri.core.IntentTargets
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.LinkTargets
 import io.github.kotoriinsky.tsuzuri.core.OrderedItems
@@ -552,6 +553,11 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
             "xiaoai" -> return "超级小爱" to "语音与识屏助手"
             "torch" -> return "手电筒" to "点击开关闪光灯"
         }
+        if (IntentTargets.isIntent(key)) {
+            val host = IntentTargets.packageOf(key).orEmpty()
+            val sub = if (host.isNotEmpty()) appLabelOf(app, host) else "快捷方式"
+            return IntentTargets.fallbackLabel(key) to sub
+        }
         if (LinkTargets.isLink(key)) {
             val uri = LinkTargets.uriOf(key)
             return LinkTargets.fallbackLabel(uri) to "直达链接"
@@ -722,6 +728,13 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
                 toggleTorch(app, ctx)
                 return
             }
+        }
+        if (IntentTargets.isIntent(key)) {
+            val uri = IntentTargets.intentUriOf(key) ?: return
+            val pkg = IntentTargets.packageOf(key).orEmpty()
+            val target = FanTarget(packageName = pkg, label = IntentTargets.fallbackLabel(key), icon = null, intentUri = uri, rawKey = key)
+            io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanIntents.launch(ctx, app, target, freeform = freeform)
+            return
         }
         if (LinkTargets.isLink(key)) {
             val uri = LinkTargets.uriOf(key)

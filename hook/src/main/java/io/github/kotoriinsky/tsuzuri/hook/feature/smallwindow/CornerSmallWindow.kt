@@ -1055,7 +1055,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         //    拿空包名去查会超时，然后打一条「小窗自检失败」的 WARN，
         //    把一次成功的启动报成失败；这正是「`hooked=0` 要当失败」的反面：
         //    **一条会误报失败的日志比没有日志更糟**，它会让真问题被淹掉。
-        if (!hit.isShortcut && !hit.isLink && hit.packageName.isNotEmpty()) {
+        if (!hit.isShortcut && !hit.isLink && !hit.isIntent && hit.packageName.isNotEmpty()) {
             SystemUiEnv.verifyFreeformLaunch(ctx, hit.packageName)
         }
     }

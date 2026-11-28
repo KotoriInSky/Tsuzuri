@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.util.Log
+import io.github.kotoriinsky.tsuzuri.core.IntentTargets
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.Prefs
 import kotlin.math.max
@@ -109,6 +110,7 @@ object FanIconPreview {
     private fun hostPackageOf(key: String): String? = when {
         key.startsWith("link:", ignoreCase = true) -> null
         key.startsWith("action:", ignoreCase = true) -> null
+        IntentTargets.isIntent(key) -> IntentTargets.packageOf(key)
         key.startsWith("activity:", ignoreCase = true) -> key.substring("activity:".length).substringBefore('/').ifEmpty { null }
         else -> key.substringBefore('/').ifEmpty { null }
     }

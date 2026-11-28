@@ -558,6 +558,7 @@ internal object FanShortcuts {
         allowRoot: Boolean = false,
         exact: ExactPlacement? = null,
     ): Int {
+        if (target.isIntent) return FanIntents.launch(hook, context, target)
         if (target.isLink) return FanLinks.launch(hook, context, target)
 
         val id = target.shortcutId

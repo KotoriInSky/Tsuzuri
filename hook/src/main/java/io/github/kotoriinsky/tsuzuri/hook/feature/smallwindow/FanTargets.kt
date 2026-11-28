@@ -8,6 +8,7 @@ import android.content.pm.ShortcutInfo
 import android.graphics.drawable.Drawable
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.Catalog
+import io.github.kotoriinsky.tsuzuri.core.IntentTargets
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.LinkTargets
 import io.github.kotoriinsky.tsuzuri.core.OrderedItems
@@ -45,6 +46,8 @@ internal data class FanTarget(
      * （见 [FanLinks.launch]）—— 配置可能被手改过，合成时合法不等于启动时合法。
      */
     val linkUri: String? = null,
+    /** 非空 = 老式快捷方式（`ACTION_CREATE_SHORTCUT`）Intent URI，启动走 [FanIntents.launch]。 */
+    val intentUri: String? = null,
     /**
      * 配置里的稳定键，**只有链接项需要显式给**。
      *
@@ -65,6 +68,9 @@ internal data class FanTarget(
 
     /** 是链接项吗。启动分发必须先判它（链接项**没有包名**，见 [FanShortcuts.launch] 的注释）。 */
     val isLink: Boolean get() = linkUri != null
+
+    /** 是老式快捷方式 Intent 项吗。 */
+    val isIntent: Boolean get() = intentUri != null
 }
 
 /**
@@ -590,6 +596,8 @@ internal object FanTargets {
             val shortcutId: String?,
             /** 非空 = 链接项，取值是去掉 `link:` 前缀的 URI。 */
             val linkUri: String? = null,
+            /** 非空 = 老式快捷方式 Intent URI。 */
+            val intentUri: String? = null,
         )
 
         /** 一次「用谁的清单」的判定结果。build 与 compose 都要用，所以抽出来只写一遍。 */
@@ -801,6 +809,16 @@ internal object FanTargets {
                                 "清单里有 1 条链接项没通过安全校验，仍显示但点了不会启动" +
                                     "（原因与原始字符串会在启动时打出来）：\"${item.raw}\"",
                             )
+                        }
+                    }
+
+                    ShortcutEntries.Kind.INTENT -> {
+                        val uri = item.linkUri.orEmpty()
+                        picked.add(Entry(item.raw, item.pkg, null, linkUri = null, intentUri = uri))
+                        keptLinks++
+                        if (IntentTargets.check(item.raw) != null) {
+                            keptBadLinks++
+                            Log.w(TAG, "清单里有 1 条快捷方式 Intent 未通过校验，仍显示但点了不会启动：\"${item.raw}\"")
                         }
                     }
 
@@ -1145,6 +1163,23 @@ internal object FanTargets {
          * 落到下面任何一支都会出问题），再判快捷方式，剩下的是应用。
          */
         private fun target(e: Entry): FanTarget {
+            val intentUri = e.intentUri
+            if (intentUri != null) {
+                val host = e.pkg.takeIf { it.isNotEmpty() }
+                val icon = when {
+                    overrides.has(e.key) -> overrides.drawable(moduleRef, context, e.key, overrideIcons)
+                        ?: host?.let(::appIcon)?.let { base -> runCatching { pack?.shapeOn(base) ?: base }.getOrDefault(base) }
+                    host != null -> appIcon(host)?.let { base -> runCatching { pack?.shapeOn(base) ?: base }.getOrDefault(base) }
+                    else -> null
+                }
+                return FanTarget(
+                    label = IntentTargets.fallbackLabel(e.key),
+                    packageName = host.orEmpty(),
+                    icon = icon,
+                    intentUri = intentUri,
+                    rawKey = e.key,
+                )
+            }
             val linkUri = e.linkUri
             if (linkUri != null) {
                 return FanTarget(

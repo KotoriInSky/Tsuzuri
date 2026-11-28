@@ -15,6 +15,7 @@ import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.GlobalRecognition
+import io.github.kotoriinsky.tsuzuri.core.IntentTargets
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.LinkTargets
 import io.github.kotoriinsky.tsuzuri.core.OrderedItems
@@ -215,7 +216,16 @@ internal object BackTapFeature : Feature(Catalog.require(Catalog.BACK_TAP)) {
             return
         }
 
-        // 1. 显式页面 (activity:)
+        // 1. 老式快捷方式 Intent (intent:)
+        if (IntentTargets.isIntent(first)) {
+            val intent = io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanIntents.parseSafeIntent(ctx, first)
+            if (intent != null) {
+                startActivitySafely(ctx, context, intent, first)
+            }
+            return
+        }
+
+        // 2. 显式页面 (activity:)
         if (ActivityTargets.isActivity(first)) {
             val parsed = ActivityTargets.parse(first)
             if (parsed is ActivityTargets.Result.Ok) {
@@ -263,7 +273,7 @@ internal object BackTapFeature : Feature(Catalog.require(Catalog.BACK_TAP)) {
                     ctx.log(Log.WARN, "[$TAG] 找不到应用启动入口：${entry.pkg}")
                 }
             }
-            ShortcutEntries.Kind.LINK, ShortcutEntries.Kind.INVALID -> Unit
+            ShortcutEntries.Kind.LINK, ShortcutEntries.Kind.INTENT, ShortcutEntries.Kind.INVALID -> Unit
         }
     }
 
