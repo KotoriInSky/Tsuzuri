@@ -55,7 +55,8 @@ internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
     Catalog.RECOGNITION_LOOK -> FpIcon(FpGlyphs.ToggleOn, PlateColors.Green)
     Catalog.GLOBAL_RECOGNITION -> FpIcon(FpGlyphs.CropFree, PlateColors.Blue)
     Catalog.ONNX_OCR -> FpIcon(FpGlyphs.TextFields, PlateColors.Purple)
-    // 主动智能：新应用 / 音乐 / 常亮 / 复制直达，各一图一色
+    // 主动智能：胶囊退出 / 新应用 / 音乐 / 常亮 / 复制直达，各一图一色
+    Catalog.SUGGESTION_CAPSULE -> FpIcon(FpGlyphs.TipsAndUpdates, PlateColors.Teal)
     Catalog.CONTEXT_INSTALL -> FpIcon(FpGlyphs.InstallMobile, PlateColors.Green)
     Catalog.CONTEXT_MUSIC -> FpIcon(FpGlyphs.Headphones, PlateColors.Red)
     Catalog.CONTEXT_SCREEN_ON -> FpIcon(FpGlyphs.LightMode, PlateColors.Orange)

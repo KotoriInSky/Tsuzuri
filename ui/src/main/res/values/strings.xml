@@ -669,6 +669,13 @@
     <!-- 选字工具栏（text_toolbar，C15）：system_server 改小爱 meta-data，两项只能一起去掉 -->
     <string name="feature_text_toolbar_title">精简选字菜单</string>
     <string name="feature_text_toolbar_summary">选中文字时不显示问小爱和 AI 写作</string>
+    <string name="feature_suggestion_capsule_title">超时自动退出</string>
+    <string name="feature_suggestion_capsule_summary">点击外部不关闭，超时后自动消失</string>
+    <string name="pref_suggestion_capsule_ai_capsule">小爱建议</string>
+    <string name="pref_suggestion_capsule_ai_capsule_hint">含原生建议、复制直达、场景建议</string>
+    <string name="pref_suggestion_capsule_portal_capsule">传送门</string>
+    <string name="pref_suggestion_capsule_portal_capsule_hint">覆盖原生小卡与单行复制提醒</string>
+    <string name="pref_suggestion_capsule_timeout_seconds">停留时长</string>
     <string name="feature_context_install_title">打开新应用</string>
     <string name="feature_context_install_summary">安装新应用后，在胶囊中提示打开</string>
     <string name="feature_context_music_title">打开音乐应用</string>
@@ -805,8 +812,14 @@
     <string name="preview_scene">预览场景</string>
     <string name="preview_wallpaper_use">使用当前壁纸</string>
     <string name="group_CLIPBOARD">主动智能</string>
-    <string name="proactive_scenes_title">场景建议</string>
-    <string name="proactive_scenes_summary">打开新应用、音乐推荐与临时屏幕常亮</string>
+    <string name="proactive_scenes_title">建议与胶囊</string>
+    <string name="proactive_scenes_summary">胶囊退出、场景建议、传送门胶囊</string>
+    <string name="proactive_section_capsule">胶囊退出</string>
+    <string name="proactive_section_scenes">场景建议</string>
+    <string name="proactive_section_portal">传送门胶囊</string>
+    <string name="proactive_portal_hide_title">隐藏多余胶囊</string>
+    <string name="proactive_portal_hide_summary">按类型过滤传送门胶囊</string>
+    <string name="proactive_portal_hide_count">已隐藏 %1$d 项</string>
     <string name="config_channel_failed">保存失败，请重试</string>
     <string name="passcode_rules_import_confirm">导入的 %2$d 条规则将替换当前 %1$d 条规则。</string>
     <string name="passcode_rules_import_replace">替换规则</string>

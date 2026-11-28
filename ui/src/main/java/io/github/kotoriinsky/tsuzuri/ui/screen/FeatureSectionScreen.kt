@@ -13,10 +13,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.kotoriinsky.tsuzuri.core.CapsuleBehavior
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.FeaturePreview
 import io.github.kotoriinsky.tsuzuri.core.FeatureSpec
 import io.github.kotoriinsky.tsuzuri.core.PrefGroup
+import io.github.kotoriinsky.tsuzuri.core.PrefSpec
 import io.github.kotoriinsky.tsuzuri.core.Prefs
 import io.github.kotoriinsky.tsuzuri.core.changedCount
 import io.github.kotoriinsky.tsuzuri.core.geometry.feedsFanPreview
@@ -133,20 +135,44 @@ fun FeatureSectionScreen(
             } else {
                 kit.Card {
                     val firstVisible = section.prefs.indexOfFirst { it in visiblePrefs }
+                    val isPortalCapsules = spec.key == Catalog.RECOGNITION_LOOK && group == "portal_capsules"
+                    val scopeReady = featureScopeReady(spec)
                     section.prefs.forEachIndexed { i, pref ->
                         CollapsiblePref(pref in visiblePrefs) {
                         androidx.compose.foundation.layout.Column {
                         if (i > firstVisible) kit.Divider()
                         // 「此项不影响预览」不再拼进说明（用户 2026-10-27：不需要）
                         SearchTarget(pref.key == focusPrefKey) {
-                        PrefRow(
-                            spec = pref,
-                            prefs = prefs,
-                            enabled = prefs.isEnabled(spec),
-                            onNavigate = onNavigate,
-                            onDraftFloat = { key, v -> draft = draft + (key to v) },
-                            onCommitFloat = { key -> commitDraft(key) },
-                        )
+                        if (isPortalCapsules && pref is PrefSpec.Toggle) {
+                            // 从「建议与胶囊」直达时，即使识屏样式总开关未开也可直接开启隐藏项，
+                            // 开启时仅激活所选隐藏项，不连带打开识屏铺满/横排等其它样式。
+                            val checked = prefs.isEnabled(spec) && prefs.value(pref)
+                            kit.SwitchRow(
+                                title = fpString(pref.labelKey),
+                                summary = pref.hintKey?.let { fpString(it) },
+                                checked = checked,
+                                enabled = scopeReady,
+                                onCheckedChange = { enable ->
+                                    if (enable && !prefs.isEnabled(spec)) {
+                                        val prefName = pref.key.substringAfter('.')
+                                        val writes = CapsuleBehavior.enablePortalCapabilityWrites(prefs, prefName)
+                                        writes.filterKeys { !it.startsWith("f.") }.forEach { (k, v) -> ConfigStore.putBoolean(k, v) }
+                                        writes.filterKeys { it.startsWith("f.") }.forEach { (k, v) -> ConfigStore.putBoolean(k, v) }
+                                    } else {
+                                        ConfigStore.putBoolean(pref.key, enable)
+                                    }
+                                },
+                            )
+                        } else {
+                            PrefRow(
+                                spec = pref,
+                                prefs = prefs,
+                                enabled = prefs.isEnabled(spec),
+                                onNavigate = onNavigate,
+                                onDraftFloat = { key, v -> draft = draft + (key to v) },
+                                onCommitFloat = { key -> commitDraft(key) },
+                            )
+                        }
                         }
                         }
                         }

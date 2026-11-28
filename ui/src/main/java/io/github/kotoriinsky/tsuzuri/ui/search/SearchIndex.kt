@@ -77,19 +77,24 @@ private fun buildIndex(tr: (String) -> String): List<SearchEntry> = buildList {
     }
     groupEntry("widget_settings_title", "widget_settings_summary", Dest.WidgetSettings, "widget 小部件 桌面 负一屏 堆叠")
     groupEntry("statusbar_settings_title", "statusbar_settings_summary", Dest.StatusBarSettings, "statusbar 状态栏 电池 通知图标 演示模式")
-    groupEntry("proactive_scenes_title", "proactive_scenes_summary", Dest.Proactive, "proactive 主动智能 场景建议 新应用 音乐 常亮")
+    groupEntry("proactive_scenes_title", "proactive_scenes_summary", Dest.Proactive, "proactive 主动智能 建议 胶囊 超时 退出 停留时长 场景建议 新应用 音乐 常亮 传送门 隐藏")
 
     for (spec in Catalog.settingsFeatures) {
         val title = tr(spec.titleI18n)
         val summary = tr(spec.summaryI18n)
         val isWidgetAggregated = spec.key in WIDGET_FEATURE_KEYS
+        val isProactiveAggregated = spec.key == Catalog.SUGGESTION_CAPSULE
         add(
             SearchEntry(
                 title = title,
                 summary = summary,
                 haystack = (title + " " + summary + " " + spec.key).lowercase(),
                 group = SearchGroup.FEATURE,
-                dest = if (isWidgetAggregated) Dest.WidgetSettings else Dest.FeatureDetail(spec.key),
+                dest = when {
+                    isWidgetAggregated -> Dest.WidgetSettings
+                    isProactiveAggregated -> Dest.Proactive
+                    else -> Dest.FeatureDetail(spec.key)
+                },
                 badge = spec.key,
             )
         )
@@ -121,6 +126,7 @@ private fun buildIndex(tr: (String) -> String): List<SearchEntry> = buildList {
                     group = SearchGroup.FEATURE,
                     dest = when {
                         isWidgetAggregated -> Dest.WidgetSettings
+                        isProactiveAggregated -> Dest.Proactive
                         inlinedHere -> Dest.FeatureDetail(spec.key, pref.key)
                         else -> Dest.FeatureSection(spec.key, groupId, pref.key)
                     },
