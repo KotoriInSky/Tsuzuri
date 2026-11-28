@@ -132,7 +132,10 @@ object ContentCapabilities {
     /** 总开关开着、子项却一个都没选 —— 界面要说出来（「未选择任何效果」），而不是静默地什么都不做。 */
     fun enabledButEmpty(prefs: Prefs, feature: String): Boolean {
         val children = names[feature] ?: return false
-        return prefs.rawBoolean(Keys.enabled(feature), false) && children.none { selected(prefs, feature, it) }
+        if (!prefs.rawBoolean(Keys.enabled(feature), false)) return false
+        if (children.any { selected(prefs, feature, it) }) return false
+        if (feature == Catalog.RECOGNITION_LOOK && CapsuleBehavior.portalHideCount(prefs) > 0) return false
+        return true
     }
 
     fun legacyDefault(prefs: Prefs, key: String, default: Boolean): Boolean {

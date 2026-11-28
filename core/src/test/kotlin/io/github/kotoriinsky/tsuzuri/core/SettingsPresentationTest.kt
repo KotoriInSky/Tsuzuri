@@ -71,7 +71,7 @@ class SettingsPresentationTest {
             grouped.getValue(FeatureGroup.GESTURE).map { it.key }.toSet(),
         )
         assertEquals(
-            setOf(Catalog.PASSCODE_ISLAND, Catalog.CONTEXT_INSTALL, Catalog.CONTEXT_MUSIC, Catalog.CONTEXT_SCREEN_ON),
+            setOf(Catalog.PASSCODE_ISLAND, Catalog.SUGGESTION_CAPSULE, Catalog.CONTEXT_INSTALL, Catalog.CONTEXT_MUSIC, Catalog.CONTEXT_SCREEN_ON),
             grouped.getValue(FeatureGroup.CLIPBOARD).map { it.key }.toSet(),
         )
         assertEquals(

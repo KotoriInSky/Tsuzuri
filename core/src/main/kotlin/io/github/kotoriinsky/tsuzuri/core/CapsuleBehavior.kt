@@ -1,0 +1,94 @@
+package io.github.kotoriinsky.tsuzuri.core
+
+import kotlin.math.roundToLong
+
+/**
+ * 建议与传送门胶囊的统一退出策略与停留时长契约。
+ *
+ * - 关闭总开关 [Catalog.SUGGESTION_CAPSULE] 时：两侧完全保持原生行为（点击屏幕外部立即关闭，
+ *   停留时长沿用各自原有配置），满足「关态等同未安装」。
+ * - 开启总开关时：按 [PREF_AI_CAPSULE] / [PREF_PORTAL_CAPSULE] 分项控制是否拦截外部点击关闭，
+ *   并统一采用 [PREF_TIMEOUT_SECONDS] 作为自动消失时长。
+ */
+object CapsuleBehavior {
+    const val PREF_AI_CAPSULE = "ai_capsule"
+    const val PREF_PORTAL_CAPSULE = "portal_capsule"
+    const val PREF_TIMEOUT_SECONDS = "timeout_seconds"
+
+    const val MIN_TIMEOUT_SECONDS = 3f
+    const val MAX_TIMEOUT_SECONDS = 60f
+    const val DEFAULT_TIMEOUT_SECONDS = 10f
+    const val DEFAULT_TIMEOUT_MS = 10_000L
+
+    /** 传送门胶囊显隐（归属 [Catalog.RECOGNITION_LOOK] 的 `portal_capsules` 分组）。 */
+    val PORTAL_HIDE_PREFS: List<String> = listOf(
+        "hide_ner_url",
+        "hide_ner_tel",
+        "hide_ner_loc",
+        "hide_ner_mail",
+        "hide_devices",
+        "hide_cloud",
+        "hide_commerce",
+        "hide_expanded_recommend",
+    )
+
+    /** 停留时长（毫秒）：越界或非有限值回退默认 [DEFAULT_TIMEOUT_MS]。 */
+    fun timeoutMs(rawSeconds: Float?): Long {
+        val sec = rawSeconds?.takeIf { it.isFinite() } ?: return DEFAULT_TIMEOUT_MS
+        return (sec.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS) * 1000f).roundToLong()
+    }
+
+    /** 小爱建议胶囊（含原生建议、复制直达、场景建议）是否启用「点外部不退出 + 统一超时」。 */
+    fun isAiTimeoutExitEnabled(prefs: Prefs): Boolean =
+        prefs.isEnabled(Catalog.SUGGESTION_CAPSULE) &&
+            prefs.rawBoolean(Keys.pref(Catalog.SUGGESTION_CAPSULE, PREF_AI_CAPSULE), true)
+
+    /** 传送门胶囊（含单行样式与原生小卡）是否启用「点外部不退出 + 统一超时」。 */
+    fun isPortalTimeoutExitEnabled(prefs: Prefs): Boolean =
+        prefs.isEnabled(Catalog.SUGGESTION_CAPSULE) &&
+            prefs.rawBoolean(Keys.pref(Catalog.SUGGESTION_CAPSULE, PREF_PORTAL_CAPSULE), true)
+
+    /** 小爱建议胶囊实际生效停留时长；未启用统一管理时回退 [fallbackMs]。 */
+    fun effectiveAiTimeoutMs(prefs: Prefs, fallbackMs: Long = DEFAULT_TIMEOUT_MS): Long {
+        if (!isAiTimeoutExitEnabled(prefs)) return fallbackMs
+        return timeoutMs(prefs.rawFloatOrNull(Keys.pref(Catalog.SUGGESTION_CAPSULE, PREF_TIMEOUT_SECONDS)))
+    }
+
+    /** 传送门胶囊实际生效停留时长；未启用统一管理时回退 [fallbackMs]。 */
+    fun effectivePortalTimeoutMs(prefs: Prefs, fallbackMs: Long = DEFAULT_TIMEOUT_MS): Long {
+        if (!isPortalTimeoutExitEnabled(prefs)) return fallbackMs
+        return timeoutMs(prefs.rawFloatOrNull(Keys.pref(Catalog.SUGGESTION_CAPSULE, PREF_TIMEOUT_SECONDS)))
+    }
+
+    /** 当前已生效的传送门胶囊隐藏项数量。 */
+    fun portalHideCount(prefs: Prefs): Int {
+        if (!prefs.isEnabled(Catalog.RECOGNITION_LOOK)) return 0
+        return PORTAL_HIDE_PREFS.count { name ->
+            prefs.rawBoolean(Keys.pref(Catalog.RECOGNITION_LOOK, name), false)
+        }
+    }
+
+    /**
+     * 在统一胶囊管理页中直接开启 [Catalog.RECOGNITION_LOOK] 下的某项传送门胶囊能力（`capsule` 或 `hide_*`）时，
+     * 计算应写入的最小键集合：
+     * - 若总开关尚未开启，先把未明确写过的其它 [ContentCapabilities] 子项写成 `false`，
+     *   避免连带打开「截图铺满 / 结果横排」等用户未点选的识屏样式；
+     * - 同时将 [targetPrefName] 与总开关置为 `true`。
+     */
+    fun enablePortalCapabilityWrites(prefs: Prefs, targetPrefName: String): Map<String, Boolean> {
+        val feature = Catalog.RECOGNITION_LOOK
+        val targetKey = Keys.pref(feature, targetPrefName)
+        return buildMap {
+            if (!prefs.isEnabled(feature)) {
+                for (child in ContentCapabilities.names[feature].orEmpty()) {
+                    val childKey = Keys.pref(feature, child)
+                    if (childKey != targetKey && prefs.rawBooleanOrNull(childKey) == null) {
+                        put(childKey, false)
+                    }
+                }
+                put(Keys.enabled(feature), true)
+            }
+            put(targetKey, true)
+        }
+    }
+}

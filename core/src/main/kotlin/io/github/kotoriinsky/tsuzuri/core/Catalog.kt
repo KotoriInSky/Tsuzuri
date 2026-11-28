@@ -94,6 +94,9 @@ object Catalog {
     const val CONTEXT_MUSIC = ContextSuggestion.MUSIC
     const val CONTEXT_SCREEN_ON = ContextSuggestion.SCREEN_ON
 
+    /** 建议胶囊统一超时退出：小爱建议（原生/复制直达/场景建议）与传送门胶囊点外部不退出，按统一时长自动消失。 */
+    const val SUGGESTION_CAPSULE = "suggestion_capsule"
+
     /**
      * 口令上岛：复制分享口令（BV/av/cv/sm/ac/淘口令/快递单号/链接）→ 超级岛提醒 →
      * 点击直达 App（系统解析，App 优先、浏览器兜底）→ 10 秒自动消失。
@@ -1648,6 +1651,38 @@ object Catalog {
                     labelKey = "pref.battery_style.colored",
                     hintKey = "pref.battery_style.colored.hint",
                     default = true,
+                ),
+            ),
+        ),
+
+        FeatureSpec(
+            key = SUGGESTION_CAPSULE,
+            group = FeatureGroup.CLIPBOARD,
+            scope = listOf(ScopeTarget.AI_ENGINE, ScopeTarget.CONTENT_EXTENSION),
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
+            prefs = listOf(
+                PrefSpec.Toggle(
+                    key = p(SUGGESTION_CAPSULE, CapsuleBehavior.PREF_AI_CAPSULE),
+                    labelKey = "pref.suggestion_capsule.ai_capsule",
+                    hintKey = "pref.suggestion_capsule.ai_capsule.hint",
+                    default = true,
+                ),
+                PrefSpec.Toggle(
+                    key = p(SUGGESTION_CAPSULE, CapsuleBehavior.PREF_PORTAL_CAPSULE),
+                    labelKey = "pref.suggestion_capsule.portal_capsule",
+                    hintKey = "pref.suggestion_capsule.portal_capsule.hint",
+                    default = true,
+                ),
+                PrefSpec.Slider(
+                    key = p(SUGGESTION_CAPSULE, CapsuleBehavior.PREF_TIMEOUT_SECONDS),
+                    labelKey = "pref.suggestion_capsule.timeout_seconds",
+                    default = CapsuleBehavior.DEFAULT_TIMEOUT_SECONDS,
+                    min = CapsuleBehavior.MIN_TIMEOUT_SECONDS,
+                    max = CapsuleBehavior.MAX_TIMEOUT_SECONDS,
+                    steps = 56,
+                    unit = "秒",
+                    recommended = 5f..30f,
                 ),
             ),
         ),
