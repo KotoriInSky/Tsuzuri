@@ -2,6 +2,11 @@ package io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow
 
 import android.content.Context
 import android.graphics.Rect
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.service.notification.StatusBarNotification
 import android.util.Log
 import android.view.SurfaceControl
 import android.view.View
@@ -13,6 +18,8 @@ import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -20,7 +27,7 @@ import kotlin.math.roundToInt
 /**
  * 超级岛下拉小窗丝滑动画优化（SystemUI 侧，归属 [Catalog.FREEFORM_ENHANCE] 的 `smooth_island_anim`）：
  *
- * 针对实测与反编译 `DynamicIslandWindowAnimController` / `DynamicWindowAnimator` 的四处卡顿与生硬根因：
+ * 针对实测与反编译 `DynamicIslandWindowAnimController` / `DynamicWindowAnimator` 的五处卡顿与硬切根因：
  *  1. **消除松手到展开之间的掉频/延迟**：原生仅在回调入口做 200ms 默认模式 boost，尚未进入展开动画即失效。
  *     我们在 `openFreeform` 与 `onRemoteAnimStart` 两处触发高主频 CPU/GPU boost 及主线程/渲染线程提权，
  *     覆盖「松手 → PendingIntent 启动 → 首帧 → 弹簧展开」完整窗口；
@@ -30,27 +37,54 @@ import kotlin.math.roundToInt
  *  3. **柔顺弹簧曲线与无缝交叉淡入淡出**：替换偏硬的 `(0.95, 0.35)` 为 `(0.86, 0.40)` / `(0.88, 0.38)`，
  *     去掉小窗首帧 50ms 延迟与 `alpha=1` 突兀闪切，改为从 `0.08 → 1.0` 与岛身 `1.0 → 0.0` 丝滑交接；
  *  4. **对齐真实小窗圆角**：读取 `MiuiMultiWindowUtils.getFreeformRoundCorner(context)` 替代写死的 `18dp`，
- *     避免动画收尾移交 WM Shell 时边框/圆角闪烁。
+ *     避免动画收尾移交 WM Shell 时边框/圆角闪烁；
+ *  5. **防视频类应用提前撤岛硬切**（如 B站国内版/国际版回到前台 ~50ms 即停 `BackgroundMusicService` 取消通知）：
+ *     原生在 `openFreeform` 发出到 `onRemoteAnimStart` 到达之间没有延寿保护，一旦应用自撤通知或媒体会话，
+ *     `DynamicIslandController` 收到 `action_back_remove_island` 会直接把 `runner.hadBeenRemoved = true`
+ *     并 `finishFreeformAnim()` 砍死动画导致硬切闪现。
+ *     我们在 `openFreeform` 至 `onAnimComplete`/`fail`/`timeout`（最长 1600ms 兜底）内为目标包提供
+ *     通知延寿 + 延迟撤岛回放 + `onAnimationStart` 首帧防闪现，动画结束后立即回放原删除调用，零残留。
  */
 internal object DynamicIslandFreeformAnimPolish {
 
     private const val TAG = "FP-IslandAnim"
 
     private const val ANIM_CTRL_CLS = "com.android.systemui.statusbar.notification.DynamicIslandWindowAnimController"
+    private const val ISLAND_CTRL_CLS = "com.android.systemui.statusbar.notification.DynamicIslandController"
+    private const val LIFETIME_EXTENDER_CLS =
+        "com.android.systemui.statusbar.notification.policy.DynamicIslandLifetimeController\$lifetimeExtender\$1"
+    private const val MEDIA_ISLAND_CTRL_CLS =
+        "com.android.systemui.statusbar.notification.mediaisland.MiuiIslandMediaControllerImpl"
     private const val ON_REMOTE_START_CLS =
         "com.android.systemui.statusbar.notification.DynamicIslandWindowAnimController\$openFreeform\$1\$onRemoteAnimStart\$1"
+    private const val ON_TIMEOUT_CLS =
+        "com.android.systemui.statusbar.notification.DynamicIslandWindowAnimController\$openFreeform\$1\$onTimeout\$1"
+    private const val RUNNER_CLS =
+        "com.android.systemui.statusbar.notification.anim.DynamicIslandAnimationRunner"
     private const val DYN_ANIMATOR_CLS = "com.android.systemui.statusbar.notification.DynamicWindowAnimator"
     private const val BOOST_HELPER_CLS = "com.miui.utils.BoostHelper"
     private const val EASE_MANAGER_CLS = "miuix.animation.utils.EaseManager"
     private const val MULTI_WINDOW_UTILS_CLS = "android.util.MiuiMultiWindowUtils"
 
-    private const val LOG_LIMIT = 16
+    private const val LOG_LIMIT = 24
+    private const val OPEN_PROTECT_TIMEOUT_MS = 1600L
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val polishedHits = AtomicInteger()
+    private val shieldHits = AtomicInteger()
     private val errors = AtomicInteger()
+
+    /** 正在等待或播放超级岛下拉展开动画的包保护表（key = packageName）。 */
+    private val protectedOpens = ConcurrentHashMap<String, ProtectEntry>()
+
+    private val replayingMediaRemove = ThreadLocal<Boolean>()
+    private val replayingIslandRemove = ThreadLocal<Boolean>()
 
     @Volatile
     private var refs: Refs? = null
+
+    @Volatile
+    private var shieldRefs: ShieldRefs? = null
 
     @Volatile
     private var broken = false
@@ -60,13 +94,25 @@ internal object DynamicIslandFreeformAnimPolish {
         count += hookOpenFreeformBoost(ctx, track)
         count += hookOnRemoteAnimStart(ctx, track)
         count += hookFreeformAnimDoing(ctx, track)
+        count += hookOpenEndReleases(ctx, track)
+        count += hookLifetimeExtender(ctx, track)
+        count += hookMediaIslandRemove(ctx, track)
+        count += hookIslandViewRemove(ctx, track)
+        count += hookRunnerFirstFrameHide(ctx, track)
         return count
     }
 
     fun reset() {
+        val entries = ArrayList(protectedOpens.values)
+        protectedOpens.clear()
+        for (entry in entries) {
+            mainHandler.removeCallbacks(entry.timeoutTask)
+        }
         refs = null
+        shieldRefs = null
         broken = false
         polishedHits.set(0)
+        shieldHits.set(0)
         errors.set(0)
     }
 
@@ -76,7 +122,7 @@ internal object DynamicIslandFreeformAnimPolish {
             FreeformEnhance.from(prefs).smoothIslandAnim
     }
 
-    /** 1. 松手触发 `openFreeform` 时立刻高优提频，压缩松手到首帧的冷/暖启动延迟。 */
+    /** 1. 松手触发 `openFreeform` 时立刻高优提频并开启防提前撤岛保护期。 */
     private fun hookOpenFreeformBoost(ctx: HookContext, track: (XposedInterface.HookHandle) -> Unit): Int {
         val cls = runCatching { ctx.classLoader.loadClass(ANIM_CTRL_CLS) }.getOrNull() ?: return 0
         val method = cls.declaredMethods.firstOrNull {
@@ -88,6 +134,10 @@ internal object DynamicIslandFreeformAnimPolish {
             track(
                 ctx.module.hook(method).intercept { chain ->
                     if (!broken && isEnabled()) {
+                        val pkg = chain.args.firstOrNull() as? String
+                        if (!pkg.isNullOrBlank()) {
+                            beginOpenProtect(ctx, pkg)
+                        }
                         runCatching {
                             val r = refs ?: resolve(ctx)
                             val ctrl = chain.thisObject
@@ -183,6 +233,394 @@ internal object DynamicIslandFreeformAnimPolish {
         }.onFailure {
             ctx.log(Log.WARN, "[$TAG] hook access\$freeformAnimDoing 失败", it)
         }.getOrDefault(0)
+    }
+
+    /** 4. 动画完成 / 启动失败 / 超时出口：立刻解除防撤岛保护并回放暂存的删岛事件。 */
+    private fun hookOpenEndReleases(ctx: HookContext, track: (XposedInterface.HookHandle) -> Unit): Int {
+        var count = 0
+        val ctrlCls = runCatching { ctx.classLoader.loadClass(ANIM_CTRL_CLS) }.getOrNull()
+        if (ctrlCls != null) {
+            val onComplete = ctrlCls.declaredMethods.firstOrNull {
+                it.name == "onAnimComplete" && it.parameterTypes.isEmpty()
+            }
+            if (onComplete != null) {
+                onComplete.isAccessible = true
+                runCatching {
+                    track(
+                        ctx.module.hook(onComplete).intercept { chain ->
+                            val res = chain.proceed()
+                            val self = chain.thisObject
+                            if (self != null && protectedOpens.isNotEmpty()) {
+                                val pkg = packageOfCtrl(ctx, self)
+                                if (pkg != null && protectedOpens.containsKey(pkg)) {
+                                    releaseOpenProtect(ctx, pkg, "onAnimComplete")
+                                }
+                            }
+                            res
+                        },
+                    )
+                    count++
+                }.onFailure { ctx.log(Log.WARN, "[$TAG] hook onAnimComplete 失败", it) }
+            }
+
+            val onFail = ctrlCls.declaredMethods.firstOrNull {
+                it.name == "onOpenFreeformFail" && it.parameterTypes.size == 1
+            }
+            if (onFail != null) {
+                onFail.isAccessible = true
+                runCatching {
+                    track(
+                        ctx.module.hook(onFail).intercept { chain ->
+                            val res = chain.proceed()
+                            val self = chain.thisObject
+                            if (self != null && protectedOpens.isNotEmpty()) {
+                                val pkg = packageOfCtrl(ctx, self)
+                                if (pkg != null && protectedOpens.containsKey(pkg)) {
+                                    releaseOpenProtect(ctx, pkg, "onOpenFreeformFail")
+                                }
+                            }
+                            res
+                        },
+                    )
+                    count++
+                }.onFailure { ctx.log(Log.WARN, "[$TAG] hook onOpenFreeformFail 失败", it) }
+            }
+        }
+
+        val timeoutCls = runCatching { ctx.classLoader.loadClass(ON_TIMEOUT_CLS) }.getOrNull()
+        val timeoutRun = timeoutCls?.declaredMethods?.firstOrNull {
+            it.name == "run" && it.parameterTypes.isEmpty()
+        }
+        if (timeoutRun != null) {
+            timeoutRun.isAccessible = true
+            runCatching {
+                track(
+                    ctx.module.hook(timeoutRun).intercept { chain ->
+                        val res = chain.proceed()
+                        val self = chain.thisObject
+                        if (self != null && protectedOpens.isNotEmpty()) {
+                            runCatching {
+                                val sr = shieldRefs ?: resolveShield(ctx)
+                                val classId = sr?.timeoutClassId?.getInt(self) ?: -1
+                                if (classId == 0) {
+                                    val ctrl = sr?.timeoutThis0?.get(self)
+                                    val pkg = ctrl?.let { packageOfCtrl(ctx, it) }
+                                    if (pkg != null && protectedOpens.containsKey(pkg)) {
+                                        releaseOpenProtect(ctx, pkg, "runnerTimeout")
+                                    }
+                                }
+                            }
+                        }
+                        res
+                    },
+                )
+                count++
+            }.onFailure { ctx.log(Log.WARN, "[$TAG] hook onTimeout 失败", it) }
+        }
+        return count
+    }
+
+    /**
+     * 5. 通知生命周期防提前撤销：
+     *    B站等视频类应用拉到前台 ~50ms 即停 `BackgroundMusicService` 并取消媒体通知；
+     *    若此时还没收到 `onRemoteAnimStart`，SystemUI 原生 `DynamicIslandLifetimeController` 尚未标记
+     *    `isDynamicIslandWindowAnimating=true`，会放行通知立刻消失。我们在保护期内预先写入该标记，
+     *    走系统原生延寿机制，动画结束后由 `releaseOpenProtect` 调原生 `onWindowAnimEnd` 释放。
+     */
+    private fun hookLifetimeExtender(ctx: HookContext, track: (XposedInterface.HookHandle) -> Unit): Int {
+        val cls = runCatching { ctx.classLoader.loadClass(LIFETIME_EXTENDER_CLS) }.getOrNull() ?: return 0
+        val method = cls.declaredMethods.firstOrNull {
+            it.name == "maybeExtendLifetime" && it.parameterTypes.size == 2
+        } ?: return 0
+        method.isAccessible = true
+
+        return runCatching {
+            track(
+                ctx.module.hook(method).intercept { chain ->
+                    if (!broken && isEnabled() && protectedOpens.isNotEmpty()) {
+                        runCatching {
+                            val sr = shieldRefs ?: resolveShield(ctx)
+                            val self = chain.thisObject
+                            val entry = chain.args.firstOrNull()
+                            if (sr != null && self != null && entry != null) {
+                                val sbn = sr.notifEntrySbn?.get(entry) as? StatusBarNotification
+                                val pkg = sbn?.packageName
+                                val key = sbn?.key
+                                val protect = pkg?.let { activeProtectOf(it) }
+                                if (protect != null && !key.isNullOrEmpty()) {
+                                    val lifetimeCtrl = sr.extenderThis0?.get(self)
+                                    @Suppress("UNCHECKED_CAST")
+                                    val animMap = lifetimeCtrl?.let {
+                                        sr.lifetimeAnimMap?.get(it) as? MutableMap<Any?, Any?>
+                                    }
+                                    if (lifetimeCtrl != null && animMap != null && animMap[key] != true) {
+                                        animMap[key] = true
+                                        protect.forcedLifetimeKeys.add(ForcedLifetime(lifetimeCtrl, key))
+                                        if (shieldHits.incrementAndGet() <= LOG_LIMIT) {
+                                            ctx.log(Log.INFO, "[$TAG] 延寿通知防硬切：pkg=$pkg key=$key")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    chain.proceed()
+                },
+            )
+            1
+        }.onFailure {
+            ctx.log(Log.WARN, "[$TAG] hook DynamicIslandLifetimeController 失败", it)
+        }.getOrDefault(0)
+    }
+
+    /** 6. 媒体超级岛防提前删岛：保护期内暂存 `removeDynamicIslandView`，动画结束后再回放。 */
+    private fun hookMediaIslandRemove(ctx: HookContext, track: (XposedInterface.HookHandle) -> Unit): Int {
+        val cls = runCatching { ctx.classLoader.loadClass(MEDIA_ISLAND_CTRL_CLS) }.getOrNull() ?: return 0
+        val method = cls.declaredMethods.firstOrNull {
+            it.name.startsWith("removeDynamicIslandView") &&
+                it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == String::class.java &&
+                it.parameterTypes[1] == Boolean::class.javaPrimitiveType
+        } ?: return 0
+        method.isAccessible = true
+
+        return runCatching {
+            track(
+                ctx.module.hook(method).intercept { chain ->
+                    if (replayingMediaRemove.get() == true || broken || !isEnabled() || protectedOpens.isEmpty()) {
+                        return@intercept chain.proceed()
+                    }
+                    val self = chain.thisObject ?: return@intercept chain.proceed()
+                    val key = chain.args.getOrNull(0) as? String ?: return@intercept chain.proceed()
+                    val hasAnim = (chain.args.getOrNull(1) as? Boolean) ?: true
+                    val pkg = extractPkgFromNotifKey(key) ?: mediaTopPkg(ctx, self)
+                    val protect = pkg?.let { activeProtectOf(it) }
+                    if (protect != null) {
+                        if (protect.deferredMediaRemovals.none { it.key == key }) {
+                            protect.deferredMediaRemovals.add(DeferredMediaRemove(self, method, key, hasAnim))
+                        }
+                        if (shieldHits.incrementAndGet() <= LOG_LIMIT) {
+                            ctx.log(Log.INFO, "[$TAG] 暂缓媒体超级岛移除防硬切：pkg=$pkg key=$key")
+                        }
+                        return@intercept null
+                    }
+                    chain.proceed()
+                },
+            )
+            1
+        }.onFailure {
+            ctx.log(Log.WARN, "[$TAG] hook MiuiIslandMediaControllerImpl#removeDynamicIslandView 失败", it)
+        }.getOrDefault(0)
+    }
+
+    /** 7. 兜底拦截 `action_back_remove_island`：防止插件在动画开始前/中途砍死 runner 并置 `hadBeenRemoved=true`。 */
+    private fun hookIslandViewRemove(ctx: HookContext, track: (XposedInterface.HookHandle) -> Unit): Int {
+        val cls = runCatching { ctx.classLoader.loadClass(ISLAND_CTRL_CLS) }.getOrNull() ?: return 0
+        val method = cls.declaredMethods.firstOrNull {
+            it.name == "onIslandViewChanged" &&
+                it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == Bundle::class.java
+        } ?: return 0
+        method.isAccessible = true
+
+        return runCatching {
+            track(
+                ctx.module.hook(method).intercept { chain ->
+                    if (replayingIslandRemove.get() == true || broken || !isEnabled() || protectedOpens.isEmpty()) {
+                        return@intercept chain.proceed()
+                    }
+                    val self = chain.thisObject ?: return@intercept chain.proceed()
+                    val bundle = chain.args.firstOrNull() as? Bundle ?: return@intercept chain.proceed()
+                    if (bundle.getString("action_key") != "action_back_remove_island") {
+                        return@intercept chain.proceed()
+                    }
+                    val pkg = bundle.getString("extra_back_add_island_pkg")
+                    val protect = pkg?.let { activeProtectOf(it) }
+                    if (protect != null) {
+                        protect.deferredIslandRemoves.add(DeferredIslandRemove(self, method, Bundle(bundle)))
+                        if (shieldHits.incrementAndGet() <= LOG_LIMIT) {
+                            ctx.log(
+                                Log.INFO,
+                                "[$TAG] 暂缓 action_back_remove_island 防砍断动画：pkg=$pkg key=${bundle.getString("extra_back_add_island_key")}",
+                            )
+                        }
+                        return@intercept null
+                    }
+                    chain.proceed()
+                },
+            )
+            1
+        }.onFailure {
+            ctx.log(Log.WARN, "[$TAG] hook DynamicIslandController#onIslandViewChanged 失败", it)
+        }.getOrDefault(0)
+    }
+
+    /**
+     * 8. 消除 `mode == 0`（MODE_OPENING）首帧全尺寸闪现：
+     *    原生 `toRemoteTransition$1#startAnimation` 只给 `mode == 2` 的 leash 设了 `alpha = 0f`，
+     *    `mode == 0` 在跨线程切回主线程 `onRemoteAnimStart` 前会闪一帧不透明小窗。
+     */
+    private fun hookRunnerFirstFrameHide(ctx: HookContext, track: (XposedInterface.HookHandle) -> Unit): Int {
+        val cls = runCatching { ctx.classLoader.loadClass(RUNNER_CLS) }.getOrNull() ?: return 0
+        val method = cls.declaredMethods.firstOrNull {
+            it.name == "onAnimationStart" && it.parameterTypes.size == 5
+        } ?: return 0
+        method.isAccessible = true
+
+        return runCatching {
+            track(
+                ctx.module.hook(method).intercept { chain ->
+                    if (!broken && isEnabled()) {
+                        runCatching {
+                            val r = refs ?: resolve(ctx)
+                            val sr = shieldRefs ?: resolveShield(ctx)
+                            val targets = chain.args.getOrNull(1) as? Array<*>
+                            if (r != null && sr != null && targets != null) {
+                                for (t in targets) {
+                                    if (t == null) continue
+                                    val mode = sr.remoteTargetMode?.getInt(t) ?: -1
+                                    if (mode == 0 || mode == 2) {
+                                        val leash = r.remoteTargetLeash.get(t) as? SurfaceControl
+                                        if (leash != null && leash.isValid) {
+                                            SurfaceControl.Transaction().use { tx ->
+                                                tx.setAlpha(leash, 0f).apply()
+                                            }
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    chain.proceed()
+                },
+            )
+            1
+        }.onFailure {
+            ctx.log(Log.WARN, "[$TAG] hook DynamicIslandAnimationRunner#onAnimationStart 失败", it)
+        }.getOrDefault(0)
+    }
+
+    private fun beginOpenProtect(ctx: HookContext, pkg: String) {
+        val prev = protectedOpens.remove(pkg)
+        if (prev != null) {
+            mainHandler.removeCallbacks(prev.timeoutTask)
+            flushProtectEntry(ctx, pkg, prev, "superseded")
+        }
+        val entry = ProtectEntry(
+            pkg = pkg,
+            deadlineUptimeMs = SystemClock.uptimeMillis() + OPEN_PROTECT_TIMEOUT_MS,
+            timeoutTask = Runnable { releaseOpenProtect(ctx, pkg, "timeout_guard") },
+        )
+        protectedOpens[pkg] = entry
+        mainHandler.postDelayed(entry.timeoutTask, OPEN_PROTECT_TIMEOUT_MS)
+    }
+
+    private fun activeProtectOf(pkg: String): ProtectEntry? {
+        val entry = protectedOpens[pkg] ?: return null
+        if (SystemClock.uptimeMillis() > entry.deadlineUptimeMs) {
+            return null
+        }
+        return entry
+    }
+
+    private fun releaseOpenProtect(ctx: HookContext, pkg: String, reason: String) {
+        val entry = protectedOpens.remove(pkg) ?: return
+        mainHandler.removeCallbacks(entry.timeoutTask)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            flushProtectEntry(ctx, pkg, entry, reason)
+        } else {
+            mainHandler.post { flushProtectEntry(ctx, pkg, entry, reason) }
+        }
+    }
+
+    private fun flushProtectEntry(ctx: HookContext, pkg: String, entry: ProtectEntry, reason: String) {
+        val sr = shieldRefs ?: resolveShield(ctx)
+        val totalDeferred = entry.forcedLifetimeKeys.size +
+            entry.deferredMediaRemovals.size +
+            entry.deferredIslandRemoves.size
+        if (totalDeferred == 0) return
+
+        // 1. 释放延寿的通知（与原生 DynamicIslandLifetimeController$1#onWindowAnimEnd 逻辑一致）
+        for (item in entry.forcedLifetimeKeys) {
+            runCatching {
+                @Suppress("UNCHECKED_CAST")
+                val animMap = sr?.lifetimeAnimMap?.get(item.lifetimeCtrl) as? MutableMap<Any?, Any?>
+                animMap?.remove(item.key)
+                endForcedLifetimeForKey(sr, item.lifetimeCtrl, item.key)
+            }
+        }
+        entry.forcedLifetimeKeys.clear()
+
+        // 2. 回放被暂缓的媒体超级岛移除（若当前已切回该 key 且正在播放则不误删）
+        if (entry.deferredMediaRemovals.isNotEmpty()) {
+            val prevReplay = replayingMediaRemove.get() == true
+            replayingMediaRemove.set(true)
+            try {
+                for (item in entry.deferredMediaRemovals) {
+                    runCatching {
+                        val curKey = sr?.mediaCurrentKey?.get(item.controller) as? String
+                        val topData = sr?.mediaTopData?.get(item.controller)
+                        val topKey = topData?.let { sr.mediaDataNotifKey?.get(it) as? String }
+                        val topPlaying = topData?.let { sr.mediaDataIsPlaying?.get(it) as? Boolean } == true
+                        val stillActiveSameKey = topKey == item.key && topPlaying
+                        if (!stillActiveSameKey && (curKey == null || curKey == item.key)) {
+                            item.method.invoke(item.controller, item.key, item.hasAnim)
+                        }
+                    }
+                }
+            } finally {
+                if (prevReplay) replayingMediaRemove.set(true) else replayingMediaRemove.remove()
+            }
+            entry.deferredMediaRemovals.clear()
+        }
+
+        // 3. 回放被暂缓的 action_back_remove_island，完整清理 ElementSurface 与控制器映射
+        if (entry.deferredIslandRemoves.isNotEmpty()) {
+            val prevReplay = replayingIslandRemove.get() == true
+            replayingIslandRemove.set(true)
+            try {
+                for (item in entry.deferredIslandRemoves) {
+                    runCatching { item.method.invoke(item.controller, item.bundle) }
+                }
+            } finally {
+                if (prevReplay) replayingIslandRemove.set(true) else replayingIslandRemove.remove()
+            }
+            entry.deferredIslandRemoves.clear()
+        }
+
+        if (shieldHits.incrementAndGet() <= LOG_LIMIT) {
+            ctx.log(Log.INFO, "[$TAG] 动画收尾($reason)，已回放 $totalDeferred 条暂缓撤岛事件：pkg=$pkg")
+        }
+    }
+
+    private fun endForcedLifetimeForKey(sr: ShieldRefs?, lifetimeCtrl: Any, key: String) {
+        if (sr == null) return
+        val endEntryMethod = sr.lifetimeOnEndEntry ?: return
+        val extendMap = sr.lifetimeExtendEntry?.get(lifetimeCtrl) as? MutableMap<*, *> ?: return
+        val target = ArrayList(extendMap.keys).firstOrNull { entry ->
+            val sbn = entry?.let { sr.notifEntrySbn?.get(it) as? StatusBarNotification }
+            sbn?.key == key
+        } ?: return
+        val cancelRun = extendMap.remove(target) as? Runnable
+        cancelRun?.run()
+        endEntryMethod.invoke(lifetimeCtrl, target)
+    }
+
+    private fun packageOfCtrl(ctx: HookContext, ctrl: Any): String? = runCatching {
+        val sr = shieldRefs ?: resolveShield(ctx)
+        sr?.ctrlPackageName?.get(ctrl) as? String
+    }.getOrNull()
+
+    private fun mediaTopPkg(ctx: HookContext, mediaCtrl: Any): String? = runCatching {
+        val sr = shieldRefs ?: resolveShield(ctx)
+        val top = sr?.mediaTopData?.get(mediaCtrl) ?: return null
+        sr.mediaDataPkg?.get(top) as? String
+    }.getOrNull()
+
+    private fun extractPkgFromNotifKey(key: String): String? {
+        val parts = key.split('|')
+        return if (parts.size >= 2 && parts[1].isNotEmpty()) parts[1] else null
     }
 
     private fun retargetSilkySpring(ctx: HookContext, r: Refs, ctrl: Any) {
@@ -538,5 +976,103 @@ internal object DynamicIslandFreeformAnimPolish {
         val boostWithGpuFreq: Method?,
         val boostIncreasePriority: Method?,
         val getFreeformRoundCorner: Method?,
+    )
+
+    private fun resolveShield(ctx: HookContext): ShieldRefs = synchronized(this) {
+        shieldRefs?.let { return it }
+        val loader = ctx.classLoader
+        fun optField(cls: Class<*>?, name: String): Field? = cls?.let {
+            runCatching { it.getDeclaredField(name).apply { isAccessible = true } }.getOrNull()
+        }
+        val ctrlCls = runCatching { Class.forName(ANIM_CTRL_CLS, false, loader) }.getOrNull()
+        val timeoutCls = runCatching { Class.forName(ON_TIMEOUT_CLS, false, loader) }.getOrNull()
+        val extCls = runCatching { Class.forName(LIFETIME_EXTENDER_CLS, false, loader) }.getOrNull()
+        val lifetimeCls = runCatching {
+            Class.forName(
+                "com.android.systemui.statusbar.notification.policy.DynamicIslandLifetimeController",
+                false,
+                loader,
+            )
+        }.getOrNull()
+        val notifEntryCls = runCatching {
+            Class.forName(
+                "com.android.systemui.statusbar.notification.collection.NotificationEntry",
+                false,
+                loader,
+            )
+        }.getOrNull()
+        val mediaCtrlCls = runCatching { Class.forName(MEDIA_ISLAND_CTRL_CLS, false, loader) }.getOrNull()
+        val mediaDataCls = runCatching {
+            Class.forName("com.android.systemui.media.controls.shared.model.MediaData", false, loader)
+        }.getOrNull()
+        val remoteTargetCls = runCatching { Class.forName("android.view.RemoteAnimationTarget", false, loader) }.getOrNull()
+
+        val onEndEntry = if (lifetimeCls != null && notifEntryCls != null) {
+            runCatching {
+                lifetimeCls.getDeclaredMethod("onEndLifetimeExtension", notifEntryCls).apply { isAccessible = true }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        return ShieldRefs(
+            ctrlPackageName = optField(ctrlCls, "packageName"),
+            timeoutClassId = optField(timeoutCls, "\$r8\$classId"),
+            timeoutThis0 = optField(timeoutCls, "this\$0"),
+            extenderThis0 = optField(extCls, "this\$0"),
+            lifetimeAnimMap = optField(lifetimeCls, "isDynamicIslandWindowAnimating"),
+            lifetimeExtendEntry = optField(lifetimeCls, "extendEntry"),
+            lifetimeOnEndEntry = onEndEntry,
+            notifEntrySbn = optField(notifEntryCls, "mSbn"),
+            mediaCurrentKey = optField(mediaCtrlCls, "currentKey"),
+            mediaTopData = optField(mediaCtrlCls, "topMediaData"),
+            mediaDataPkg = optField(mediaDataCls, "packageName"),
+            mediaDataNotifKey = optField(mediaDataCls, "notificationKey"),
+            mediaDataIsPlaying = optField(mediaDataCls, "isPlaying"),
+            remoteTargetMode = remoteTargetCls?.let {
+                runCatching { it.getField("mode").apply { isAccessible = true } }.getOrNull()
+            },
+        ).also { shieldRefs = it }
+    }
+
+    private class ShieldRefs(
+        val ctrlPackageName: Field?,
+        val timeoutClassId: Field?,
+        val timeoutThis0: Field?,
+        val extenderThis0: Field?,
+        val lifetimeAnimMap: Field?,
+        val lifetimeExtendEntry: Field?,
+        val lifetimeOnEndEntry: Method?,
+        val notifEntrySbn: Field?,
+        val mediaCurrentKey: Field?,
+        val mediaTopData: Field?,
+        val mediaDataPkg: Field?,
+        val mediaDataNotifKey: Field?,
+        val mediaDataIsPlaying: Field?,
+        val remoteTargetMode: Field?,
+    )
+
+    private class ProtectEntry(
+        val pkg: String,
+        val deadlineUptimeMs: Long,
+        val timeoutTask: Runnable,
+        val forcedLifetimeKeys: CopyOnWriteArrayList<ForcedLifetime> = CopyOnWriteArrayList(),
+        val deferredMediaRemovals: CopyOnWriteArrayList<DeferredMediaRemove> = CopyOnWriteArrayList(),
+        val deferredIslandRemoves: CopyOnWriteArrayList<DeferredIslandRemove> = CopyOnWriteArrayList(),
+    )
+
+    private class ForcedLifetime(val lifetimeCtrl: Any, val key: String)
+
+    private class DeferredMediaRemove(
+        val controller: Any,
+        val method: Method,
+        val key: String,
+        val hasAnim: Boolean,
+    )
+
+    private class DeferredIslandRemove(
+        val controller: Any,
+        val method: Method,
+        val bundle: Bundle,
     )
 }
