@@ -20,11 +20,14 @@ internal class CopyDirectCapsuleIcons(
     private data class Request(val loader: Any, val type: String, val value: String)
     private val requests = WeakHashMap<ImageView, Request>()
     private data class Icon(val drawable: Drawable, val themed: Boolean)
-    private val cache = HashMap<String, Icon?>()
+    private val cache = object : LinkedHashMap<String, Icon?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Icon?>?): Boolean = size > MAX_CACHE
+    }
     private var cachedPack: String? = null
 
     private companion object {
         const val MODULE_PACKAGE = "io.github.kotoriinsky.tsuzuri"
+        const val MAX_CACHE = 128
     }
 
     /** 原生入口在 UI 线程执行；先由原方法留下默认图标，再解析图标包。 */
@@ -43,12 +46,14 @@ internal class CopyDirectCapsuleIcons(
         val reference = WeakReference(view)
         background.post {
             val icon = runCatching {
-                if (cachedPack != packName) { cache.clear(); cachedPack = packName }
-                cache.getOrPut(packageName) {
-                    val pm = bridge.context.packageManager
-                    val original = fallback ?: runCatching { pm.getApplicationIcon(packageName) }.getOrElse { pm.defaultActivityIcon }
-                    IconPackResolver.packFor(bridge.context, packName)?.drawable(packageName, null, original)?.let {
-                        Icon(it, it !== original)
+                synchronized(cache) {
+                    if (cachedPack != packName) { cache.clear(); cachedPack = packName }
+                    cache.getOrPut(packageName) {
+                        val pm = bridge.context.packageManager
+                        val original = fallback ?: runCatching { pm.getApplicationIcon(packageName) }.getOrElse { pm.defaultActivityIcon }
+                        IconPackResolver.packFor(bridge.context, packName)?.drawable(packageName, null, original)?.let {
+                            Icon(it, it !== original)
+                        }
                     }
                 }
             }.getOrNull() ?: return@post
@@ -67,5 +72,11 @@ internal class CopyDirectCapsuleIcons(
         requests.entries.toList().forEach { (view, request) ->
             runCatching { bridge.iconMethod.invoke(request.loader, request.type, request.value, view) }
         }
+    }
+
+    fun clearCache() {
+        requests.clear()
+        synchronized(cache) { cache.clear() }
+        cachedPack = null
     }
 }

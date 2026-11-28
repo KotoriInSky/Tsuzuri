@@ -82,10 +82,21 @@ object ActivityRootLauncher {
      *
      * 用 daemon 线程：SystemUI 进程被杀时不该因为这个线程池而拖住。
      */
-    private val executor by lazy {
-        Executors.newSingleThreadExecutor { r ->
-            Thread(r, "fp-root-launch").apply { isDaemon = true }
+    @Volatile
+    private var pool: java.util.concurrent.ExecutorService? = null
+
+    private val executor: java.util.concurrent.ExecutorService
+        get() = pool?.takeIf { !it.isShutdown } ?: synchronized(this) {
+            pool?.takeIf { !it.isShutdown }
+                ?: Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "fp-root-launch").apply { isDaemon = true }
+                }.also { pool = it }
         }
+
+    /** 热卸载时释放单线程池，避免旧 ClassLoader 被常驻工作线程滞留。 */
+    fun shutdown() {
+        val old = synchronized(this) { pool.also { pool = null } }
+        old?.shutdownNow()
     }
 
     /**

@@ -535,6 +535,15 @@ object HookRegistry {
             SwipeEventHub.uninstall()
         } catch (_: Throwable) {
         }
+        // 进程级共享线程池与定位缓存：热卸载时一并释放，防止旧 DexClassLoader 被滞留
+        try {
+            io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.ActivityRootLauncher.shutdown()
+        } catch (_: Throwable) {
+        }
+        try {
+            io.github.kotoriinsky.tsuzuri.hook.feature.screenrecognition.RecognitionClassLocator.clear()
+        } catch (_: Throwable) {
+        }
         // 配置监听：不注销的话旧代码的 hot-apply 仍挂在 RemotePreferences 上
         listenStore?.let { st ->
             dirtyListener?.let { runCatching { st.unregisterOnSharedPreferenceChangeListener(it) } }

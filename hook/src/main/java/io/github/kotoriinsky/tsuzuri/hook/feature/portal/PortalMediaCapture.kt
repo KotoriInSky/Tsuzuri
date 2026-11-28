@@ -159,5 +159,5 @@ object PortalMediaCapture : Feature(Catalog.require(Catalog.SCREEN_IMAGE)) {
                 " JSON=${raw?.trimStart()?.startsWith('{') ?: false}")
         }
     }
-    override fun uninstall() { PortalOriginalMedia.clear(); super.uninstall() }
+    override fun uninstall() { PortalOriginalMedia.shutdown(); super.uninstall() }
 }

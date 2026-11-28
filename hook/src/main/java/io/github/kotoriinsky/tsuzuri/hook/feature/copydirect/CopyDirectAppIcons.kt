@@ -10,8 +10,16 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.IconPackResolver
 internal class CopyDirectAppIcons {
     private data class Icon(val name: String, val drawable: Drawable?, val themed: Boolean)
     private var cachedPack: String? = null
-    private val cache = HashMap<String, Icon>()
-    private val nativeIcons = HashMap<String, Drawable?>()
+    private val cache = object : LinkedHashMap<String, Icon>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Icon>?): Boolean = size > MAX_CACHE
+    }
+    private val nativeIcons = object : LinkedHashMap<String, Drawable?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Drawable?>?): Boolean = size > MAX_CACHE
+    }
+
+    private companion object {
+        const val MAX_CACHE = 128
+    }
 
     fun resolve(context: Context, rows: List<CopyDirectCompat.AppRow>, packageName: String?): List<CopyDirectCompat.AppAppearance> {
         if (cachedPack != packageName) {

@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
@@ -53,10 +54,17 @@ internal object CapsuleCollapseAnimator {
         val origSpotColor: Int,
         val strokeDrawable: GradientDrawable,
         val layoutListener: View.OnLayoutChangeListener,
+        val detachListener: View.OnAttachStateChangeListener,
     )
 
+    /**
+     * 所有 View 引用统一用 [WeakReference]：避免 `WeakHashMap<ViewGroup, State>` 的 value
+     * 反向强引用 key `pill` 导致整个胶囊 View 树在窗口关闭后无法被 GC 回收。
+     */
     private class State(
-        val targets: Targets,
+        val pillRef: WeakReference<ViewGroup>,
+        val anchorIconRef: WeakReference<View>,
+        val collapsibleRefs: List<WeakReference<View>>,
         val expandedWidth: Int,
         val collapsedSize: Int,
         val origWidthParam: Int,
@@ -66,8 +74,9 @@ internal object CapsuleCollapseAnimator {
         val origPadBottom: Int,
         val origIconMarginStart: Int,
         val origIconMarginEnd: Int,
-        val origVisibilities: Map<View, Int>,
-        val origStartMargins: Map<View, Int>,
+        val origVisibilities: List<Pair<WeakReference<View>, Int>>,
+        val origStartMargins: List<Pair<WeakReference<View>, Int>>,
+        val detachListener: View.OnAttachStateChangeListener,
         var collapsed: Boolean = false,
         var progress: Float = 0f, // 0f = 展开态, 1f = 图标态
         var animator: ValueAnimator? = null,
@@ -75,6 +84,24 @@ internal object CapsuleCollapseAnimator {
 
     private val states = WeakHashMap<ViewGroup, State>()
     private val edgeHints = WeakHashMap<ViewGroup, EdgeHintState>()
+
+    private fun newDetachCleaner(): View.OnAttachStateChangeListener =
+        object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                val pill = v as? ViewGroup ?: return
+                v.removeOnAttachStateChangeListener(this)
+                states.remove(pill)?.let { st ->
+                    st.animator?.cancel()
+                    st.animator = null
+                    pill.removeOnAttachStateChangeListener(st.detachListener)
+                }
+                edgeHints.remove(pill)?.let { hint ->
+                    pill.removeOnLayoutChangeListener(hint.layoutListener)
+                    pill.removeOnAttachStateChangeListener(hint.detachListener)
+                }
+            }
+        }
 
     fun isCollapsed(pill: ViewGroup): Boolean = states[pill]?.collapsed == true
 
@@ -99,7 +126,9 @@ internal object CapsuleCollapseAnimator {
                     v.invalidateOutline()
                 }
             }
+            val detach = newDetachCleaner()
             pill.addOnLayoutChangeListener(listener)
+            pill.addOnAttachStateChangeListener(detach)
             EdgeHintState(
                 origForeground = pill.foreground,
                 origElevation = pill.elevation,
@@ -107,6 +136,7 @@ internal object CapsuleCollapseAnimator {
                 origSpotColor = pill.outlineSpotShadowColor,
                 strokeDrawable = stroke,
                 layoutListener = listener,
+                detachListener = detach,
             ).also { edgeHints[pill] = it }
         }
 
@@ -144,6 +174,7 @@ internal object CapsuleCollapseAnimator {
     fun clearEdgeHint(pill: ViewGroup) {
         val hint = edgeHints.remove(pill) ?: return
         pill.removeOnLayoutChangeListener(hint.layoutListener)
+        pill.removeOnAttachStateChangeListener(hint.detachListener)
         if (pill.foreground === hint.strokeDrawable) {
             pill.foreground = hint.origForeground
         }
@@ -174,8 +205,12 @@ internal object CapsuleCollapseAnimator {
         if (width <= 0 || height <= 0 || width <= height + 8) return false
 
         val iconLp = targets.anchorIcon.layoutParams as? ViewGroup.MarginLayoutParams
+        val detach = newDetachCleaner()
+        pill.addOnAttachStateChangeListener(detach)
         val state = State(
-            targets = targets,
+            pillRef = WeakReference(pill),
+            anchorIconRef = WeakReference(targets.anchorIcon),
+            collapsibleRefs = targets.collapsibleViews.map { WeakReference(it) },
             expandedWidth = width,
             collapsedSize = height,
             origWidthParam = pill.layoutParams?.width ?: ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -185,10 +220,11 @@ internal object CapsuleCollapseAnimator {
             origPadBottom = pill.paddingBottom,
             origIconMarginStart = iconLp?.marginStart ?: 0,
             origIconMarginEnd = iconLp?.marginEnd ?: 0,
-            origVisibilities = targets.collapsibleViews.associateWith { it.visibility },
-            origStartMargins = targets.zeroStartMarginViews.associateWith {
-                (it.layoutParams as? ViewGroup.MarginLayoutParams)?.marginStart ?: 0
+            origVisibilities = targets.collapsibleViews.map { WeakReference(it) to it.visibility },
+            origStartMargins = targets.zeroStartMarginViews.map {
+                WeakReference(it) to ((it.layoutParams as? ViewGroup.MarginLayoutParams)?.marginStart ?: 0)
             },
+            detachListener = detach,
         )
         states[pill] = state
         animateTo(state, targetCollapsed = true)
@@ -207,6 +243,8 @@ internal object CapsuleCollapseAnimator {
     fun restoreImmediate(pill: ViewGroup) {
         val state = states.remove(pill) ?: return
         state.animator?.cancel()
+        state.animator = null
+        pill.removeOnAttachStateChangeListener(state.detachListener)
         applyFullRestored(state)
     }
 
@@ -216,6 +254,8 @@ internal object CapsuleCollapseAnimator {
         states.clear()
         for (state in snapshot) {
             state.animator?.cancel()
+            state.animator = null
+            state.pillRef.get()?.removeOnAttachStateChangeListener(state.detachListener)
             applyFullRestored(state)
         }
         val hinted = edgeHints.keys.toList()
@@ -232,7 +272,8 @@ internal object CapsuleCollapseAnimator {
 
         if (!targetCollapsed) {
             // 展开前先把原本可见的文字节点恢复为 VISIBLE（alpha=0 逐步淡入）
-            state.origVisibilities.forEach { (view, vis) ->
+            state.origVisibilities.forEach { (viewRef, vis) ->
+                val view = viewRef.get() ?: return@forEach
                 if (vis == View.VISIBLE) {
                     view.visibility = View.VISIBLE
                     view.alpha = 0f
@@ -240,8 +281,9 @@ internal object CapsuleCollapseAnimator {
             }
         }
 
-        val iconW = state.targets.anchorIcon.width.takeIf { it > 0 }
-            ?: state.targets.anchorIcon.measuredWidth.takeIf { it > 0 }
+        val anchorIcon = state.anchorIconRef.get()
+        val iconW = anchorIcon?.width?.takeIf { it > 0 }
+            ?: anchorIcon?.measuredWidth?.takeIf { it > 0 }
             ?: (state.collapsedSize / 2)
         val collapsedPad = ((state.collapsedSize - iconW) / 2).coerceAtLeast(0)
 
@@ -263,13 +305,15 @@ internal object CapsuleCollapseAnimator {
                 override fun onAnimationEnd(animation: Animator) {
                     if (cancelled) return
                     state.animator = null
+                    val pill = state.pillRef.get() ?: return
                     if (state.collapsed) {
                         state.progress = 1f
                         applyProgress(state, 1f, collapsedPad)
-                        state.targets.collapsibleViews.forEach { it.visibility = View.GONE }
-                        state.targets.pill.invalidateOutline()
+                        state.collapsibleRefs.forEach { it.get()?.visibility = View.GONE }
+                        pill.invalidateOutline()
                     } else {
-                        states.remove(state.targets.pill)
+                        states.remove(pill)
+                        pill.removeOnAttachStateChangeListener(state.detachListener)
                         applyFullRestored(state)
                     }
                 }
@@ -280,7 +324,7 @@ internal object CapsuleCollapseAnimator {
     }
 
     private fun applyProgress(state: State, p: Float, collapsedPad: Int) {
-        val pill = state.targets.pill
+        val pill = state.pillRef.get() ?: return
         val lp = pill.layoutParams
         if (lp != null) {
             val w = (state.expandedWidth + (state.collapsedSize - state.expandedWidth) * p).roundToInt()
@@ -295,14 +339,16 @@ internal object CapsuleCollapseAnimator {
         val padEnd = lerpInt(state.origPadEnd, collapsedPad, p)
         pill.setPaddingRelative(padStart, state.origPadTop, padEnd, state.origPadBottom)
 
-        val iconLp = state.targets.anchorIcon.layoutParams as? ViewGroup.MarginLayoutParams
-        if (iconLp != null) {
+        val anchorIcon = state.anchorIconRef.get()
+        val iconLp = anchorIcon?.layoutParams as? ViewGroup.MarginLayoutParams
+        if (anchorIcon != null && iconLp != null) {
             iconLp.marginStart = lerpInt(state.origIconMarginStart, 0, p)
             iconLp.marginEnd = lerpInt(state.origIconMarginEnd, 0, p)
-            state.targets.anchorIcon.layoutParams = iconLp
+            anchorIcon.layoutParams = iconLp
         }
 
-        state.origStartMargins.forEach { (view, origMargin) ->
+        state.origStartMargins.forEach { (viewRef, origMargin) ->
+            val view = viewRef.get() ?: return@forEach
             val vlp = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return@forEach
             vlp.marginStart = lerpInt(origMargin, 0, p)
             view.layoutParams = vlp
@@ -314,7 +360,8 @@ internal object CapsuleCollapseAnimator {
         } else {
             ((1f - p - 0.30f) / 0.70f).coerceIn(0f, 1f)
         }
-        state.origVisibilities.forEach { (view, origVis) ->
+        state.origVisibilities.forEach { (viewRef, origVis) ->
+            val view = viewRef.get() ?: return@forEach
             if (origVis == View.VISIBLE) {
                 view.alpha = contentAlpha
             }
@@ -326,24 +373,27 @@ internal object CapsuleCollapseAnimator {
     }
 
     private fun applyFullRestored(state: State) {
-        val pill = state.targets.pill
+        val pill = state.pillRef.get() ?: return
         pill.layoutParams?.let { lp ->
             lp.width = state.origWidthParam
             pill.layoutParams = lp
         }
         pill.setPaddingRelative(state.origPadStart, state.origPadTop, state.origPadEnd, state.origPadBottom)
-        (state.targets.anchorIcon.layoutParams as? ViewGroup.MarginLayoutParams)?.let { iconLp ->
+        val anchorIcon = state.anchorIconRef.get()
+        (anchorIcon?.layoutParams as? ViewGroup.MarginLayoutParams)?.let { iconLp ->
             iconLp.marginStart = state.origIconMarginStart
             iconLp.marginEnd = state.origIconMarginEnd
-            state.targets.anchorIcon.layoutParams = iconLp
+            anchorIcon.layoutParams = iconLp
         }
-        state.origStartMargins.forEach { (view, origMargin) ->
+        state.origStartMargins.forEach { (viewRef, origMargin) ->
+            val view = viewRef.get() ?: return@forEach
             (view.layoutParams as? ViewGroup.MarginLayoutParams)?.let { vlp ->
                 vlp.marginStart = origMargin
                 view.layoutParams = vlp
             }
         }
-        state.origVisibilities.forEach { (view, origVis) ->
+        state.origVisibilities.forEach { (viewRef, origVis) ->
+            val view = viewRef.get() ?: return@forEach
             view.visibility = origVis
             view.alpha = 1f
         }

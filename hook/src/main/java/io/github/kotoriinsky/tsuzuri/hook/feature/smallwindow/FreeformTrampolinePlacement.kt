@@ -115,8 +115,20 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
 
     private val cleanups = AtomicInteger()
 
-    private val cleaner: Handler by lazy {
-        Handler(HandlerThread("fp-trampoline").apply { start() }.looper)
+    @Volatile
+    private var cleanerThread: HandlerThread? = null
+
+    @Volatile
+    private var cleanerHandler: Handler? = null
+
+    private fun ensureCleaner(): Handler {
+        cleanerHandler?.let { return it }
+        synchronized(this) {
+            cleanerHandler?.let { return it }
+            val ht = HandlerThread("fp-trampoline").apply { start() }
+            cleanerThread = ht
+            return Handler(ht.looper).also { cleanerHandler = it }
+        }
     }
 
     /** 等着被清理的跳板，按包名分组。首帧或兜底谁先到谁处理，处理完就摘掉。 */
@@ -178,7 +190,7 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
                             val due = synchronized(list) {
                                 list.filter { it.task !== task }.also { list.removeAll(it) }
                             }
-                            for (p in due) cleaner.post { cleanup(ctx, m, p, "首帧") }
+                            for (p in due) ensureCleaner().post { cleanup(ctx, m, p, "首帧") }
                         }
                     }
                 } catch (_: Throwable) {
@@ -218,7 +230,7 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
         val p = Pending(sourceTask, source, startPackage)
         val list = pending.getOrPut(startPackage) { mutableListOf() }
         synchronized(list) { list.add(p) }
-        cleaner.postDelayed({
+        ensureCleaner().postDelayed({
             val due = synchronized(list) { list.remove(p) }
             if (due) cleanup(ctx, m, p, "兜底")
         }, CLEANUP_DELAY_MS)
@@ -346,8 +358,19 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
 
     override fun uninstall() {
         super.uninstall()
-        cleaner.removeCallbacksAndMessages(null)
+        val h: Handler?
+        val t: HandlerThread?
+        synchronized(this) {
+            h = cleanerHandler
+            t = cleanerThread
+            cleanerHandler = null
+            cleanerThread = null
+        }
+        h?.removeCallbacksAndMessages(null)
+        t?.quitSafely()
         pending.clear()
+        members = null
+        broken = false
         cleanups.set(0)
         hits.set(0)
     }

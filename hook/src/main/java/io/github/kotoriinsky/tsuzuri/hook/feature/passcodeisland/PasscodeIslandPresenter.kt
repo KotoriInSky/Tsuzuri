@@ -331,6 +331,11 @@ internal object PasscodeIslandPresenter {
         synchronized(finalUrlCache) { finalUrlCache.clear() }
         synchronized(metaDone) { metaDone.clear() }
         synchronized(publishedTargets) { publishedTargets.clear() }
+        debugWideTexts.clear()
+        synchronized(carrierAppCache) { carrierAppCache.clear() }
+        synchronized(sourceTexts) { sourceTexts.clear() }
+        monoBmp?.let { if (!it.isRecycled) it.recycle() }
+        monoBmp = null
         appContext = null
     }
 
@@ -2648,7 +2653,10 @@ internal object PasscodeIslandPresenter {
         } catch (_: Throwable) {
             null
         }
-        synchronized(carrierAppCache) { carrierAppCache[carrier] = pkg to now }
+        synchronized(carrierAppCache) {
+            if (carrierAppCache.size >= 64) carrierAppCache.clear()
+            carrierAppCache[carrier] = pkg to now
+        }
         return pkg
     }
 

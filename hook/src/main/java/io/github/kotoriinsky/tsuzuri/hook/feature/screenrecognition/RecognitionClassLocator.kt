@@ -41,7 +41,12 @@ internal object RecognitionClassLocator {
 
     internal fun isCandidateName(name: String): Boolean = OBFUSCATED_NAME.matches(name)
 
-    private val cache = HashMap<ClassLoader, Map<String, Result>>()
+    private val cache = java.util.WeakHashMap<ClassLoader, Map<String, Result>>()
+
+    @Synchronized
+    fun clear() {
+        cache.clear()
+    }
 
     /** 最近一次全量扫描的统计（诊断用）。 */
     @Volatile

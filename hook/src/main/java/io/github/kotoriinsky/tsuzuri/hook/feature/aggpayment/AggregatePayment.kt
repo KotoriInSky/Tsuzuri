@@ -167,10 +167,25 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
     @Volatile
     private var torchCallbackRegistered = false
 
-    private val loader = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "fp-aggpay-load").apply {
-            isDaemon = true
-            priority = Thread.MIN_PRIORITY
+    @Volatile
+    private var torchCallback: CameraManager.TorchCallback? = null
+
+    @Volatile
+    private var torchCameraManager: CameraManager? = null
+
+    @Volatile
+    private var loader: java.util.concurrent.ExecutorService? = null
+
+    private fun ensureLoader(): java.util.concurrent.ExecutorService {
+        loader?.takeIf { !it.isShutdown }?.let { return it }
+        synchronized(this) {
+            loader?.takeIf { !it.isShutdown }?.let { return it }
+            return Executors.newSingleThreadExecutor { r ->
+                Thread(r, "fp-aggpay-load").apply {
+                    isDaemon = true
+                    priority = Thread.MIN_PRIORITY
+                }
+            }.also { loader = it }
         }
     }
 
@@ -377,6 +392,17 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         unlockReceiver?.let { r -> runCatching { receiverContext?.unregisterReceiver(r) } }
         unlockReceiver = null
         receiverContext = null
+        val oldTorchCb = torchCallback
+        val oldTorchCm = torchCameraManager
+        torchCallback = null
+        torchCameraManager = null
+        torchCallbackRegistered = false
+        if (oldTorchCb != null && oldTorchCm != null) {
+            runCatching { oldTorchCm.unregisterTorchCallback(oldTorchCb) }
+        }
+        val oldLoader = synchronized(this) { loader.also { loader = null } }
+        oldLoader?.shutdownNow()
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post { pendingOpen = false }
         slotBindings.clear()
         blankShells.clear()
@@ -449,7 +475,7 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         val myGen = generation
 
         try {
-            loader.execute {
+            ensureLoader().execute {
                 val items = currentItems()
                 val prefs = HookRegistry.prefs()
 
@@ -801,14 +827,14 @@ object AggregatePayment : Feature(Catalog.require(Catalog.AGG_PAYMENT)) {
         if (!torchCallbackRegistered) {
             torchCallbackRegistered = true
             runCatching {
-                cm.registerTorchCallback(
-                    object : CameraManager.TorchCallback() {
-                        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-                            torchOn.set(enabled)
-                        }
-                    },
-                    mainHandler,
-                )
+                val cb = object : CameraManager.TorchCallback() {
+                    override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                        torchOn.set(enabled)
+                    }
+                }
+                cm.registerTorchCallback(cb, mainHandler)
+                torchCallback = cb
+                torchCameraManager = cm
             }
         }
         val backCamera = runCatching {

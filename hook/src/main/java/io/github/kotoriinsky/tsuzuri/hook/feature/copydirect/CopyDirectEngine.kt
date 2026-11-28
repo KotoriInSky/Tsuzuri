@@ -424,7 +424,16 @@ object CopyDirectEngine : Feature(Catalog.require(Catalog.PASSCODE_ISLAND)) {
         val previousBridge = compat
         capsuleIcons = null
         compat = null
-        main.post { previousIcons?.refresh(); previousBridge?.let(::clearCues) }
+        context = null
+        payloads.clear()
+        nativeShares.clear()
+        sourceSnapshots.clear()
+        main.removeCallbacksAndMessages(null)
+        main.post {
+            previousIcons?.refresh()
+            previousIcons?.clearCache()
+            previousBridge?.let(::clearCues)
+        }
         worker?.quitSafely()
         worker = null
         super.uninstall()

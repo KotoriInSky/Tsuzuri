@@ -96,6 +96,7 @@ object PortalImageRegion : Feature(Catalog.require(Catalog.SCREEN_IMAGE)) {
 
     override fun uninstall() {
         PortalPressSnapshotHost.release()
+        PortalCandidateCheck.shutdown()
         super.uninstall()
     }
 

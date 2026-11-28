@@ -60,8 +60,20 @@ import java.util.concurrent.Future
 /** 在原图片卡中呈现动态内容，原文件在后台下载；编辑传完整副本，OCR 继续使用静态图。 */
 object PortalOriginalMedia {
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newFixedThreadPool(2) { r -> Thread(r, "PortalMediaIO").apply { isDaemon = true } }
-    private val actions = Executors.newSingleThreadExecutor { r -> Thread(r, "PortalMediaAction").apply { isDaemon = true } }
+    @Volatile private var workerPool: java.util.concurrent.ExecutorService? = null
+    @Volatile private var actionsPool: java.util.concurrent.ExecutorService? = null
+    private val worker: java.util.concurrent.ExecutorService
+        get() = workerPool?.takeIf { !it.isShutdown } ?: synchronized(this) {
+            workerPool?.takeIf { !it.isShutdown }
+                ?: Executors.newFixedThreadPool(2) { r -> Thread(r, "PortalMediaIO").apply { isDaemon = true } }
+                    .also { workerPool = it }
+        }
+    private val actions: java.util.concurrent.ExecutorService
+        get() = actionsPool?.takeIf { !it.isShutdown } ?: synchronized(this) {
+            actionsPool?.takeIf { !it.isShutdown }
+                ?: Executors.newSingleThreadExecutor { r -> Thread(r, "PortalMediaAction").apply { isDaemon = true } }
+                    .also { actionsPool = it }
+        }
     private val session = PortalMediaContract.Session()
     private const val LOADING_TAG = "fp_portal_media_loading"
     private const val PLAY_TAG = "fp_portal_media_play"
@@ -99,6 +111,21 @@ object PortalOriginalMedia {
             else -> "图片已保存"
         }
     }
+    fun shutdown() {
+        clear()
+        val oldWorker: java.util.concurrent.ExecutorService?
+        val oldActions: java.util.concurrent.ExecutorService?
+        synchronized(this) {
+            oldWorker = workerPool
+            oldActions = actionsPool
+            workerPool = null
+            actionsPool = null
+        }
+        oldWorker?.shutdownNow()
+        oldActions?.shutdownNow()
+        main.removeCallbacksAndMessages(null)
+    }
+
     fun clear() {
         session.clear()
         val previous = state

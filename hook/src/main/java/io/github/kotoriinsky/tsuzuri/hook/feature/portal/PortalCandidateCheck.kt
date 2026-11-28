@@ -16,8 +16,19 @@ import java.util.concurrent.Executors
 internal object PortalCandidateCheck {
 
     /** 单线程即可：一次长按只有一次校验，排队也不会积压。 */
-    val executor: ExecutorService by lazy {
-        Executors.newSingleThreadExecutor { r -> Thread(r, "FP-PortalCandidate").apply { isDaemon = true } }
+    @Volatile
+    private var pool: ExecutorService? = null
+
+    val executor: ExecutorService
+        get() = pool?.takeIf { !it.isShutdown } ?: synchronized(this) {
+            pool?.takeIf { !it.isShutdown }
+                ?: Executors.newSingleThreadExecutor { r -> Thread(r, "FP-PortalCandidate").apply { isDaemon = true } }
+                    .also { pool = it }
+        }
+
+    fun shutdown() {
+        val old = synchronized(this) { pool.also { pool = null } }
+        old?.shutdownNow()
     }
 
     class Sample(val px: IntArray, val w: Int, val h: Int)
