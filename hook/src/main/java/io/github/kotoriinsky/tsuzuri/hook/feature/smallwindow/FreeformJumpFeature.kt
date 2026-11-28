@@ -131,10 +131,16 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             },
         )
         ctx.log(Log.INFO, "[$TAG] 小窗跳转已挂上：$STARTER_CLS#$START_INNER_METHOD(${method.parameterTypes.size})")
-        return InstallReport(1)
+        val recentsHooks = FreeformLightweightRecents.install(ctx) { track(it) }
+        ctx.log(Log.INFO, "[$TAG] 轻量小窗卡片过滤已挂上：recents=$recentsHooks")
+        return InstallReport(
+            hooked = installedHooks,
+            notes = listOf("jump=1", "recents=$recentsHooks"),
+        )
     }
 
     override fun uninstall() {
+        FreeformLightweightRecents.reset()
         super.uninstall()
         pkgMetaCache.clear()
         hits.set(0)

@@ -58,10 +58,12 @@ internal object FreeformNotifJumpHooks {
         count += hookCanNotificationSlide(ctx, track)
         count += hookPlacementBrackets(ctx, track)
         count += hookGetActivityOptions(ctx, track)
+        count += DynamicIslandFreeformAnimPolish.install(ctx, track)
         return count
     }
 
     fun reset() {
+        DynamicIslandFreeformAnimPolish.reset()
         applyingFanPlacement.remove()
         unlockHits.set(0)
         placementHits.set(0)
