@@ -139,18 +139,26 @@ internal object FreeformLightweightRecents {
             }.onFailure { ctx.log(Log.WARN, "[$TAG] hook RecentTasks#isVisibleRecentTask 失败", it) }
         }
 
-        // 4. TaskSnapshotController#recordSnapshot(Task) — 保护已有全屏卡片快照，防止小窗退出后台时被小窗截图覆写导致展示不全
+        // 4. TaskSnapshotController#getRecordSnapshotSupplier(Task, int) —
+        //    统一拦截 recordSnapshot 与 WM Shell takeTaskSnapshot(updateCache=true) 两条抓图路径，
+        //    保护已有全屏卡片快照不被小窗退出截图覆写，同时作为轻量小窗真实全屏化后切后台的转正信号。
         count += hookSnapshotProtect(ctx, m, taskCls, track)
 
         return count
     }
 
     /**
-     * 小窗关闭退出到后台时，HyperOS 会在切回全屏（`bounds = null`）前对小窗抓一张 `TaskSnapshot`
-     * （逻辑尺寸如 `1394x2408` 且带 `freeformScale = 0.7`），覆盖原有完好的全屏快照，导致最近任务卡片展示不全。
+     * 小窗关闭退出到后台时，HyperOS 4 的 WM Shell（`MiuiFreeformModeAnimation#startCloseAnimation` /
+     * `exitFreeformWithoutAnimation` / `MiuiFreeformModeController#snapshotAllFreeform`）会直接通过
+     * `TaskSnapshotManager#takeTaskSnapshot(taskId, true)` → `TaskSnapshotController#getRecordSnapshotSupplier(Task, int)`
+     * 在小窗切回全屏前强行抓一张小窗态 `TaskSnapshot`（带 `freeformScale`）写入缓存和磁盘，
+     * 覆盖原有完好的全屏快照，导致最近任务卡片显示不全或缩成小卡片；旧路径 `moveFreeformToFullScreen`
+     * 的 `recordSnapshot(Task)` 同样汇聚到此方法。
      *
-     * 对原本已在后台存在全屏快照的任务（`existing.windowingMode == FULLSCREEN` 或曾作为正式任务入队且无旧小窗图），
-     * 以及本就不进卡片的轻量小窗任务，直接跳过小窗态抓图，保留原有完整全屏卡片。
+     * 在 `getRecordSnapshotSupplier(Task, int)` 统一拦截：
+     *  - 若任务以 `FULLSCREEN` 态抓图且仍在 `lightweightTasks` 中，说明它已真实全屏运行过并正切后台，立刻转正并放行抓图；
+     *  - 若任务处于 `FREEFORM` 态：对原本已有全屏快照的后台任务、冷后台正式任务、以及开启不进卡片的轻量小窗，
+     *    直接返回 `null` 跳过小窗态抓图与缓存覆写。
      */
     private fun hookSnapshotProtect(
         ctx: HookContext,
@@ -159,7 +167,12 @@ internal object FreeformLightweightRecents {
         track: (XposedInterface.HookHandle) -> Unit,
     ): Int {
         val snapCls = runCatching { ctx.classLoader.loadClass(SNAPSHOT_CTRL_CLS) }.getOrNull() ?: return 0
-        val recordMethod = snapCls.declaredMethods.firstOrNull {
+        val supplierMethod = snapCls.declaredMethods.firstOrNull {
+            it.name == "getRecordSnapshotSupplier" &&
+                it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == taskCls &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        } ?: snapCls.declaredMethods.firstOrNull {
             it.name == "recordSnapshot" &&
                 it.parameterTypes.size == 1 &&
                 it.parameterTypes[0] == taskCls
@@ -177,11 +190,11 @@ internal object FreeformLightweightRecents {
             Class.forName("android.window.TaskSnapshot", false, ctx.classLoader)
                 .getMethod("getWindowingMode")
         }.getOrNull()
-        recordMethod.isAccessible = true
+        supplierMethod.isAccessible = true
 
         return runCatching {
             track(
-                ctx.module.hook(recordMethod).intercept { chain ->
+                ctx.module.hook(supplierMethod).intercept { chain ->
                     if (broken) return@intercept chain.proceed()
                     val prefs = HookRegistry.prefs()
                     if (!prefs.isEnabled(Catalog.FREEFORM_ENHANCE)) return@intercept chain.proceed()
@@ -190,9 +203,24 @@ internal object FreeformLightweightRecents {
 
                     val skip = runCatching {
                         val wm = (m.taskGetWindowingMode.invoke(task) as? Int) ?: 0
-                        if (wm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) return@runCatching false
                         val id = m.taskId.getInt(task)
                         if (id <= 0) return@runCatching false
+
+                        // 真实全屏运行后切后台触发全屏快照：立即把轻量小窗转正并放行正常全屏截图
+                        if (wm == FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN) {
+                            if (lightweightTasks.remove(id)) {
+                                preExistingTasks.add(id)
+                                if (promotedHits.incrementAndGet() <= LOG_LIMIT) {
+                                    ctx.log(
+                                        Log.INFO,
+                                        "[$TAG] 轻量小窗全屏态截屏，已转正进入最近任务：task=$id pkg=${packageOf(m, task)}",
+                                    )
+                                }
+                            }
+                            return@runCatching false
+                        }
+
+                        if (wm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) return@runCatching false
 
                         // 1) 若原本已有全屏快照（内存缓存中存在且 windowingMode == FULLSCREEN），绝不用小窗截图覆写
                         val existing = getSnapshot3?.invoke(self, id, 3, 0)
@@ -215,6 +243,9 @@ internal object FreeformLightweightRecents {
                         if (cfg.ephemeralRecents && id in lightweightTasks &&
                             FreeformEnhance.shouldHideFromRecents(cfg, packageOf(m, task), wasInRecentsBefore = false)
                         ) {
+                            if (snapshotProtectedHits.incrementAndGet() <= LOG_LIMIT) {
+                                ctx.log(Log.INFO, "[$TAG] 轻量小窗不进卡片，跳过小窗快照：task=$id pkg=${packageOf(m, task)}")
+                            }
                             return@runCatching true
                         }
                         false
@@ -223,9 +254,10 @@ internal object FreeformLightweightRecents {
                     if (skip) null else chain.proceed()
                 },
             )
+            ctx.log(Log.INFO, "[$TAG] 小窗快照保护已挂上：$SNAPSHOT_CTRL_CLS#${supplierMethod.name}")
             1
         }.onFailure {
-            ctx.log(Log.WARN, "[$TAG] hook $SNAPSHOT_CTRL_CLS#recordSnapshot 失败", it)
+            ctx.log(Log.WARN, "[$TAG] hook $SNAPSHOT_CTRL_CLS#${supplierMethod.name} 失败", it)
         }.getOrDefault(0)
     }
 
@@ -256,6 +288,9 @@ internal object FreeformLightweightRecents {
         val wm = (m.taskGetWindowingMode.invoke(task) as? Int) ?: 0
         when (wm) {
             FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN -> {
+                // 轻量小窗关闭退到后台时，HyperOS 会把其 windowingMode 复位成 FULLSCREEN 并移到后台（不可见）；
+                // 仅当其真正可见（最大化或从桌面重新全屏启动）时才转正，避免退出瞬间误转正。
+                if (id in lightweightTasks && !isTaskVisible(m, task)) return
                 lightweightTasks.remove(id)
                 preExistingTasks.add(id)
             }
@@ -280,15 +315,25 @@ internal object FreeformLightweightRecents {
 
         val wm = (m.taskGetWindowingMode.invoke(task) as? Int) ?: 0
         if (wm == FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN) {
-            // 小窗最大化 / 主副互换升为全屏：立刻转正，恢复显示最近任务卡片
-            if (lightweightTasks.remove(id)) {
-                preExistingTasks.add(id)
-                if (promotedHits.incrementAndGet() <= LOG_LIMIT) {
-                    ctx.log(Log.INFO, "[$TAG] 轻量小窗转全屏，已转正进入最近任务：task=$id pkg=$pkg")
+            if (id in lightweightTasks) {
+                // HyperOS 退出小窗到后台（fillExitFreeformWct）会执行 reorder(false) + setWindowingMode(0)，
+                // 使不可见的后台小窗任务呈现 wm == FULLSCREEN；
+                // 仅当任务真实在前台全屏可见（最大化/从桌面全屏打开）时才转正，后台不可见则保持轻量隐藏。
+                if (isTaskVisible(m, task)) {
+                    lightweightTasks.remove(id)
+                    preExistingTasks.add(id)
+                    if (promotedHits.incrementAndGet() <= LOG_LIMIT) {
+                        ctx.log(Log.INFO, "[$TAG] 轻量小窗转全屏，已转正进入最近任务：task=$id pkg=$pkg")
+                    }
+                    return false
                 }
-            } else {
-                preExistingTasks.add(id)
+                val hide = FreeformEnhance.shouldHideFromRecents(cfg, pkg, wasInRecentsBefore = false)
+                if (hide && hiddenHits.incrementAndGet() <= LOG_LIMIT) {
+                    ctx.log(Log.INFO, "[$TAG] 保持隐藏已退后台的轻量小窗：task=$id pkg=$pkg")
+                }
+                return hide
             }
+            preExistingTasks.add(id)
             return false
         }
 
@@ -311,6 +356,12 @@ internal object FreeformLightweightRecents {
         return false
     }
 
+    private fun isTaskVisible(m: Members, task: Any): Boolean {
+        val visible = runCatching { m.taskIsVisible?.invoke(task) == true }.getOrDefault(false)
+        if (visible) return true
+        return runCatching { m.taskIsVisibleRequested?.invoke(task) == true }.getOrDefault(false)
+    }
+
     private fun packageOf(m: Members, task: Any): String? {
         val real = runCatching { m.taskRealActivity?.get(task) as? ComponentName }.getOrNull()
         if (real != null && real.packageName.isNotEmpty()) return real.packageName
@@ -325,6 +376,8 @@ internal object FreeformLightweightRecents {
                 recentTasksList = findField(recentCls, "mTasks"),
                 taskId = findField(taskCls, "mTaskId"),
                 taskGetWindowingMode = findMethod(taskCls, "getWindowingMode"),
+                taskIsVisible = runCatching { findMethod(taskCls, "isVisible") }.getOrNull(),
+                taskIsVisibleRequested = runCatching { findMethod(taskCls, "isVisibleRequested") }.getOrNull(),
                 taskRealActivity = runCatching { findField(taskCls, "realActivity") }.getOrNull(),
                 taskGetBasePackageName = runCatching { findMethod(taskCls, "getBasePackageName") }.getOrNull(),
             ).also { members = it }
@@ -357,6 +410,8 @@ internal object FreeformLightweightRecents {
         val recentTasksList: Field,
         val taskId: Field,
         val taskGetWindowingMode: Method,
+        val taskIsVisible: Method?,
+        val taskIsVisibleRequested: Method?,
         val taskRealActivity: Field?,
         val taskGetBasePackageName: Method?,
     )
