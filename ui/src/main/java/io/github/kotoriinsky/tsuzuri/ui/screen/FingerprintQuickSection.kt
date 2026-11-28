@@ -306,7 +306,7 @@ private fun subtitleOf(key: String, ref: FanItemRef, installed: Map<String, Stri
         "torch" -> return "开关闪光灯"
     }
     if (ref.isLink) return "直达链接"
-    if (ref.isShortcut || ref.isActivity) return installed[ref.packageName] ?: ref.packageName
+    if (ref.isShortcut || ref.isActivity || ref.isIntent) return installed[ref.packageName] ?: ref.packageName
     return "快捷打开"
 }
 

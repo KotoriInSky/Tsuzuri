@@ -71,9 +71,165 @@ suspend fun loadAppCatalog(context: Context): AppCatalog = withContext(Dispatche
 /** 上一次扫到的清单（没有就是 null）。界面拿它当初始值，进页面不闪「加载中」。 */
 fun peekAppCatalog(): AppCatalog? = synchronized(CatalogCache) { CatalogCache.catalog }
 
+/** 分享排序专用清单：在桌面应用基础上补充无桌面图标的纯分享目标（如贴背屏、小米互传、小米云盘）。 */
+suspend fun loadShareAppCatalog(context: Context): AppCatalog = withContext(Dispatchers.IO) {
+    val pm = context.packageManager ?: return@withContext AppCatalog.Unavailable("no package manager")
+    synchronized(CatalogCache) {
+        val cached = CatalogCache.shareCatalog
+        if (cached != null && runCatching { pm.getChangedPackages(CatalogCache.shareSequence) }.getOrNull() == null) {
+            return@withContext cached
+        }
+    }
+    val base = loadAppCatalog(context)
+    if (base !is AppCatalog.Ready) return@withContext base
+    val home = resolveHome(context)
+    val byPackage = LinkedHashMap<String, InstalledApp>(base.apps.size + 16)
+    for (app in base.apps) byPackage[app.packageName] = app
+
+    val shareTargets = queryShareTargets(pm)
+    for ((pkg, label) in shareTargets) {
+        if (pkg == home || byPackage.containsKey(pkg)) continue
+        byPackage[pkg] = InstalledApp(pkg, label)
+    }
+    val sequence = runCatching { pm.getChangedPackages(0)?.sequenceNumber }.getOrNull() ?: 0
+    AppCatalog.Ready(
+        byPackage.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }),
+    ).also { result ->
+        synchronized(CatalogCache) {
+            CatalogCache.shareCatalog = result
+            CatalogCache.shareSequence = sequence
+        }
+    }
+}
+
+fun peekShareAppCatalog(): AppCatalog? = synchronized(CatalogCache) { CatalogCache.shareCatalog }
+
+/**
+ * 无桌面图标但具有导出页面、分享入口或快捷方式创建器的扩展系统包（如背屏、超级小爱、钱包、小米互传）。
+ * 仅在搜索时按需并入，不污染默认应用列表。
+ */
+suspend fun loadAuxiliaryAppCatalog(context: Context): List<InstalledApp> = withContext(Dispatchers.IO) {
+    val pm = context.packageManager ?: return@withContext emptyList()
+    synchronized(CatalogCache) {
+        val cached = CatalogCache.auxApps
+        if (cached != null && runCatching { pm.getChangedPackages(CatalogCache.auxSequence) }.getOrNull() == null) {
+            return@withContext cached
+        }
+    }
+    val base = loadAppCatalog(context)
+    val existing = (base as? AppCatalog.Ready)?.apps?.mapTo(HashSet()) { it.packageName } ?: HashSet()
+    val home = resolveHome(context)
+    val byPackage = LinkedHashMap<String, InstalledApp>()
+
+    for ((pkg, label) in queryShareTargets(pm)) {
+        if (pkg != home && pkg !in existing && !byPackage.containsKey(pkg)) {
+            byPackage[pkg] = InstalledApp(pkg, label)
+        }
+    }
+    for (creator in loadShortcutCreators(context)) {
+        val pkg = creator.packageName
+        if (pkg == home || pkg in existing || byPackage.containsKey(pkg)) continue
+        val label = appLabelOrNull(pm, pkg) ?: creator.label
+        if (label.isNotBlank()) byPackage[pkg] = InstalledApp(pkg, label)
+    }
+    for (pkg in KNOWN_AUX_PACKAGES) {
+        if (pkg == home || pkg in existing || byPackage.containsKey(pkg)) continue
+        val label = appLabelOrNull(pm, pkg) ?: continue
+        byPackage[pkg] = InstalledApp(pkg, label)
+    }
+
+    val sequence = runCatching { pm.getChangedPackages(0)?.sequenceNumber }.getOrNull() ?: 0
+    byPackage.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }).also { result ->
+        synchronized(CatalogCache) {
+            CatalogCache.auxApps = result
+            CatalogCache.auxSequence = sequence
+        }
+    }
+}
+
+/** 一项老式快捷方式创建器（`ACTION_CREATE_SHORTCUT`）。 */
+data class ShortcutCreatorEntry(
+    val packageName: String,
+    val activityName: String,
+    val label: String,
+)
+
+/** 枚举设备上所有已导出的 `ACTION_CREATE_SHORTCUT` 创建器（如系统设置单项、联系人、听歌识曲）。 */
+suspend fun loadShortcutCreators(context: Context): List<ShortcutCreatorEntry> = withContext(Dispatchers.IO) {
+    val pm = context.packageManager ?: return@withContext emptyList()
+    synchronized(CatalogCache) {
+        val cached = CatalogCache.creators
+        if (cached != null && runCatching { pm.getChangedPackages(CatalogCache.creatorsSequence) }.getOrNull() == null) {
+            return@withContext cached
+        }
+    }
+    val list = runCatching {
+        @Suppress("DEPRECATION")
+        pm.queryIntentActivities(Intent(Intent.ACTION_CREATE_SHORTCUT), 0)
+    }.getOrDefault(emptyList())
+        .mapNotNull { r ->
+            val ai = r.activityInfo ?: return@mapNotNull null
+            if (!ai.exported || !ai.enabled) return@mapNotNull null
+            val pkg = ai.packageName ?: return@mapNotNull null
+            val cls = ai.name ?: return@mapNotNull null
+            val label = runCatching { r.loadLabel(pm).toString() }.getOrDefault("")
+                .ifBlank { cls.substringAfterLast('.') }
+            ShortcutCreatorEntry(pkg, cls, label)
+        }
+        .distinctBy { "${it.packageName}/${it.activityName}" }
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+
+    val sequence = runCatching { pm.getChangedPackages(0)?.sequenceNumber }.getOrNull() ?: 0
+    list.also { result ->
+        synchronized(CatalogCache) {
+            CatalogCache.creators = result
+            CatalogCache.creatorsSequence = sequence
+        }
+    }
+}
+
+private val KNOWN_AUX_PACKAGES = listOf(
+    "com.xiaomi.subscreencenter",
+    "com.miui.voiceassist",
+    "com.miui.tsmclient",
+    "com.miui.mishare.connectivity",
+    "com.android.systemui",
+)
+
+private fun appLabelOrNull(pm: android.content.pm.PackageManager, pkg: String): String? = runCatching {
+    val info = pm.getApplicationInfo(pkg, 0)
+    pm.getApplicationLabel(info).toString().takeIf { it.isNotBlank() }
+}.getOrNull()
+
+private fun queryShareTargets(pm: android.content.pm.PackageManager): List<Pair<String, String>> {
+    val out = LinkedHashMap<String, String>()
+    for (mime in listOf("image/*", "text/plain")) {
+        val list = runCatching {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(Intent(Intent.ACTION_SEND).setType(mime), 0)
+        }.getOrDefault(emptyList())
+        for (r in list) {
+            val ai = r.activityInfo ?: continue
+            if (!ai.exported || !ai.enabled) continue
+            val pkg = ai.packageName ?: continue
+            if (out.containsKey(pkg)) continue
+            val label = runCatching { r.loadLabel(pm).toString() }.getOrDefault("")
+                .ifBlank { appLabelOrNull(pm, pkg).orEmpty() }
+            if (label.isNotBlank()) out[pkg] = label
+        }
+    }
+    return out.entries.map { it.key to it.value }
+}
+
 private object CatalogCache {
     var catalog: AppCatalog.Ready? = null
     var sequence: Int = 0
+    var shareCatalog: AppCatalog.Ready? = null
+    var shareSequence: Int = 0
+    var auxApps: List<InstalledApp>? = null
+    var auxSequence: Int = 0
+    var creators: List<ShortcutCreatorEntry>? = null
+    var creatorsSequence: Int = 0
 }
 
 private fun scanAppCatalog(context: Context): AppCatalog {

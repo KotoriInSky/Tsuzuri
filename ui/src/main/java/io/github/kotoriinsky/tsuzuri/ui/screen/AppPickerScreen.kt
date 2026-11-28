@@ -3,7 +3,12 @@ package io.github.kotoriinsky.tsuzuri.ui.screen
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
+import io.github.kotoriinsky.tsuzuri.core.Catalog
+import io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen
+import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
+import io.github.kotoriinsky.tsuzuri.core.ShortcutEntries
 import io.github.kotoriinsky.tsuzuri.ui.fpString
 import io.github.kotoriinsky.tsuzuri.ui.kit.FpEmphasis
 import io.github.kotoriinsky.tsuzuri.ui.kit.LocalFpKit
@@ -41,7 +46,11 @@ fun AppPickerScreen(
     val manual = readAppsMode(featureKey) == "manual"
     // 「已选」= 清单里的**应用**项（快捷方式由「导入快捷方式」那一页管，不在这一页的候选里）
     val selected = remember(items) {
-        items.filterNot { FanItems.isShortcut(it) }.toSet()
+        items.filter {
+            ShortcutEntries.parse(it).kind == ShortcutEntries.Kind.APP &&
+                !ActivityTargets.isActivity(it) &&
+                !FingerprintQuickOpen.isAction(it)
+        }.toSet()
     }
 
     AppMultiPickBody(
@@ -56,6 +65,7 @@ fun AppPickerScreen(
         padding = padding,
         pickedOrder = items,
         extras = null,
+        includeShareTargets = spec.key == Keys.pref(Catalog.SHARE_ORDER, "pinned"),
         banners = {
             if (spec.maxCount < Int.MAX_VALUE && items.size >= spec.maxCount) {
                 kit.Banner(fpString("app_picker.max.reached", spec.maxCount), FpEmphasis.MUTED)

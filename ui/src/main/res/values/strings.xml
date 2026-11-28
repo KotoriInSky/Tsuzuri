@@ -769,7 +769,10 @@
     <string name="pref_group_copy_direct_content">识别内容</string>
     <string name="add_item_title">添加</string>
     <string name="add_item_kind_shortcut">快捷方式</string>
+    <string name="add_item_kind_create_shortcut">从应用创建</string>
     <string name="add_item_kind_page">页面</string>
+    <string name="add_item_create_shortcut_added">已添加「%1$s」</string>
+    <string name="add_item_create_shortcut_failed">无法添加该快捷方式</string>
     <string name="add_item_added_extras">另加了 %1$d 项快捷方式或页面</string>
     <string name="add_item_gestures">点一下添加应用 · 长按选择它的快捷方式与页面</string>
     <string name="add_item_manual_link">手动输入链接</string>

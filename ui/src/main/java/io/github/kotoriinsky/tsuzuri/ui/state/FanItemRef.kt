@@ -2,6 +2,7 @@ package io.github.kotoriinsky.tsuzuri.ui.state
 
 import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
 import io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen
+import io.github.kotoriinsky.tsuzuri.core.IntentTargets
 import io.github.kotoriinsky.tsuzuri.core.LinkTargets
 import io.github.kotoriinsky.tsuzuri.core.ShortcutEntries
 
@@ -38,8 +39,11 @@ class FanItemRef(val key: String) {
     /** 显式活动项（`activity:...`）。 */
     val isActivity: Boolean = ActivityTargets.isActivity(key)
 
+    /** 老式快捷方式 Intent（`intent:...`）。 */
+    val isIntent: Boolean = IntentTargets.isIntent(key)
+
     /** 快捷方式（`包名/id`）。 */
-    val isShortcut: Boolean = !isAction && !isActivity && item.kind == ShortcutEntries.Kind.SHORTCUT
+    val isShortcut: Boolean = !isAction && !isActivity && !isIntent && item.kind == ShortcutEntries.Kind.SHORTCUT
 
     /**
      * 链接项（`link:<uri>`）。
@@ -49,10 +53,11 @@ class FanItemRef(val key: String) {
      */
     val isLink: Boolean = item.kind == ShortcutEntries.Kind.LINK
 
-    /** 行首图标画谁的：应用 = 自己，快捷方式 / 活动 = 宿主应用，链接 / 内置动作 = 空串。 */
+    /** 行首图标画谁的：应用 = 自己，快捷方式 / 活动 / Intent 快捷方式 = 宿主应用，链接 / 内置动作 = 空串。 */
     val packageName: String = when {
         isAction || isLink -> ""
         isActivity -> (ActivityTargets.parse(key) as? ActivityTargets.Result.Ok)?.packageName.orEmpty()
+        isIntent -> IntentTargets.packageOf(key).orEmpty()
         else -> item.pkg
     }
 
@@ -85,6 +90,11 @@ class FanItemRef(val key: String) {
             "torch" -> return "手电筒"
         }
         if (isAction) return FingerprintQuickOpen.actionId(key) ?: key
+        if (isIntent) {
+            val name = IntentTargets.fallbackLabel(key)
+            val app = installed[packageName]
+            return if (!app.isNullOrBlank() && app != name) "$app · $name" else name
+        }
         // 链接项必须先判：它的 `packageName` 是空串，落到下面两支会得出空标题
         //（界面上就是一行看不见的东西，用户连删都点不到）
         if (isLink) return LinkTargets.fallbackLabel(linkUri.orEmpty())

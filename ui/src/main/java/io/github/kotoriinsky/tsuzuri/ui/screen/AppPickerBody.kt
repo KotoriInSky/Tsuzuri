@@ -48,7 +48,9 @@ import io.github.kotoriinsky.tsuzuri.ui.state.InstalledApp
 import io.github.kotoriinsky.tsuzuri.ui.state.PinyinIndex
 import io.github.kotoriinsky.tsuzuri.ui.state.filterApps
 import io.github.kotoriinsky.tsuzuri.ui.state.loadAppCatalog
+import io.github.kotoriinsky.tsuzuri.ui.state.loadShareAppCatalog
 import io.github.kotoriinsky.tsuzuri.ui.state.peekAppCatalog
+import io.github.kotoriinsky.tsuzuri.ui.state.peekShareAppCatalog
 import kotlinx.coroutines.launch
 
 /**
@@ -94,6 +96,7 @@ internal fun AppMultiPickBody(
     restLabelKey: String = "app_picker.section.rest",
     pickedOrder: List<String>? = null,
     extras: (@Composable () -> Unit)? = null,
+    includeShareTargets: Boolean = false,
     banners: @Composable () -> Unit,
 ) {
     val kit = LocalFpKit.current
@@ -102,19 +105,22 @@ internal fun AppMultiPickBody(
     val feedback = fpRowFeedback()
 
     var query by rememberSaveable { mutableStateOf("") }
-    var catalog by remember { mutableStateOf<AppCatalog>(peekAppCatalog() ?: AppCatalog.Loading) }
-    var pinyin by remember {
-        mutableStateOf((peekAppCatalog() as? AppCatalog.Ready)?.let { PinyinIndex.peek(it.apps) })
+    val initialCatalog = remember(includeShareTargets) {
+        if (includeShareTargets) peekShareAppCatalog() else peekAppCatalog()
+    }
+    var catalog by remember(includeShareTargets) { mutableStateOf<AppCatalog>(initialCatalog ?: AppCatalog.Loading) }
+    var pinyin by remember(includeShareTargets) {
+        mutableStateOf((initialCatalog as? AppCatalog.Ready)?.let { PinyinIndex.peek(it.apps) })
     }
     var attempt by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(context, attempt) {
+    LaunchedEffect(context, attempt, includeShareTargets) {
         // 只有重试才退回加载态：有缓存时再闪一次加载，每次进页都会卡一下
         if (attempt > 0) {
             catalog = AppCatalog.Loading
             pinyin = null
         }
-        val loaded = loadAppCatalog(context)
+        val loaded = if (includeShareTargets) loadShareAppCatalog(context) else loadAppCatalog(context)
         // 拼音键**在清单发布之前**算好：反过来写的话，列表会先按名称序画一帧再跳到拼音序，
         // 用户看到的是「列表自己乱动了一下」。这两次赋值之间没有挂起点，
         // 所以界面永远不会看到「清单已就绪、拼音还没算好」的中间态。

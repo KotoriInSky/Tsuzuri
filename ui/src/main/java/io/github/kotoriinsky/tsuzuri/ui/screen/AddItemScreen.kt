@@ -1,7 +1,13 @@
 package io.github.kotoriinsky.tsuzuri.ui.screen
 
+import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
@@ -51,7 +57,9 @@ import io.github.kotoriinsky.tsuzuri.core.ActivityPresets
 import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.FingerprintQuickOpen
+import io.github.kotoriinsky.tsuzuri.core.IntentTargets
 import io.github.kotoriinsky.tsuzuri.core.Keys
+import io.github.kotoriinsky.tsuzuri.core.LinkTargets
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
 import io.github.kotoriinsky.tsuzuri.ui.R
 import io.github.kotoriinsky.tsuzuri.ui.fpString
@@ -70,7 +78,10 @@ import io.github.kotoriinsky.tsuzuri.ui.state.ConfigStore
 import io.github.kotoriinsky.tsuzuri.ui.state.FanItems
 import io.github.kotoriinsky.tsuzuri.ui.state.InstalledApp
 import io.github.kotoriinsky.tsuzuri.ui.state.ShortcutCatalog
+import io.github.kotoriinsky.tsuzuri.ui.state.ShortcutCreatorEntry
 import io.github.kotoriinsky.tsuzuri.ui.state.loadAppCatalog
+import io.github.kotoriinsky.tsuzuri.ui.state.loadAuxiliaryAppCatalog
+import io.github.kotoriinsky.tsuzuri.ui.state.loadShortcutCreators
 import io.github.kotoriinsky.tsuzuri.ui.state.readShortcutCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -119,6 +130,16 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
     val byPackage = remember(shortcuts) {
         (shortcuts as? ShortcutCatalog.Ready)?.items.orEmpty().groupBy { it.packageName }
     }
+    val auxApps by produceState<List<InstalledApp>>(initialValue = emptyList(), context, attempt) {
+        value = loadAuxiliaryAppCatalog(context)
+    }
+    val creatorsByPkg by produceState<Map<String, List<ShortcutCreatorEntry>>>(initialValue = emptyMap(), context, attempt) {
+        value = loadShortcutCreators(context).groupBy { it.packageName }
+    }
+    val createShortcutSummary = fpString("add_item.kind.create_shortcut")
+    val createShortcutAddedFmt = fpString("add_item.create_shortcut.added", "{name}")
+    val createShortcutFailed = fpString("add_item.create_shortcut.failed")
+    val maxReachedText = if (spec.maxCount < Int.MAX_VALUE) fpString("app_picker.max.reached", spec.maxCount) else null
 
     val iconPx = with(LocalDensity.current) { FpRowIconSize.roundToPx() }
     val icons = remember(context, iconPx) { AppIconLoader(context, iconPx) }
@@ -154,6 +175,28 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
         }
     }
 
+    var pendingCreatorPkg by rememberSaveable { mutableStateOf<String?>(null) }
+    val createShortcutLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        val creatorPkg = pendingCreatorPkg
+        pendingCreatorPkg = null
+        if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val data = res.data
+        val normalized = data?.let { normalizeCreatedShortcut(context, it, creatorPkg) }
+        if (normalized == null) {
+            Toast.makeText(context, createShortcutFailed, Toast.LENGTH_SHORT).show()
+            return@rememberLauncherForActivityResult
+        }
+        val (storedKey, displayName) = normalized
+        if (storedKey !in selected && items.size >= spec.maxCount) {
+            Toast.makeText(context, maxReachedText ?: createShortcutFailed, Toast.LENGTH_SHORT).show()
+            return@rememberLauncherForActivityResult
+        }
+        toggle(storedKey, true)
+        Toast.makeText(context, createShortcutAddedFmt.replace("{name}", displayName), Toast.LENGTH_SHORT).show()
+    }
+
     Column(Modifier.fillMaxSize().padding(padding)) {
         kit.VSpace(8.dp)
         kit.SearchField(
@@ -181,12 +224,23 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
             is AppCatalog.Ready -> {
                 val q = query.trim().lowercase()
                 val sorted = pinyin?.apps ?: c.apps
-                val apps = remember(sorted, q) {
-                    if (q.isEmpty()) sorted else sorted.filter { it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q) }
+                val apps = remember(sorted, auxApps, q) {
+                    if (q.isEmpty()) {
+                        sorted
+                    } else {
+                        val primary = sorted.filter { it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q) }
+                        val seen = primary.mapTo(HashSet()) { it.packageName }
+                        val extra = auxApps.filter {
+                            it.packageName !in seen &&
+                                (it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q))
+                        }
+                        primary + extra
+                    }
                 }
                 // 字母分组 + 右侧索引条（用户 2026-10-22：「加一个滑动条定位」），做法与 AppPickerScreen 一致
-                val groups = remember(apps, pinyin) {
-                    pinyin?.let { index -> LetterIndex.group(apps, { it.label }, index::letterOf) }.orEmpty()
+                val groups = remember(apps, pinyin, q) {
+                    if (q.isNotEmpty()) emptyList()
+                    else pinyin?.let { index -> LetterIndex.group(apps, { it.label }, index::letterOf) }.orEmpty()
                 }
                 val rows = remember(groups) { LetterIndex.rows(groups) }
                 val barLetters = remember(groups) { groups.map { it.letter } }
@@ -213,8 +267,33 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
                             )
                         }
                         if (expanded != pkg) continue
-                        // 子项：快捷方式 → 预置页面 → 对外页面。每项一行，逐个错开淡入下落（用户 2026-10-22：
-                        // 「慢点展开，有层次感」）；下面的应用由 animateItem 的弹簧推下去，与 HyperOS 设置的列表一致
+                        // 子项：从应用创建（ACTION_CREATE_SHORTCUT）→ 快捷方式 → 预置页面 → 对外页面。
+                        // 每项一行，逐个错开淡入下落；下面的应用由 animateItem 的弹簧推下去，与 HyperOS 设置的列表一致
+                        val creators = creatorsByPkg[pkg].orEmpty()
+                        creators.forEachIndexed { i, creator ->
+                            item(key = "$pkg#creator#${creator.activityName}") {
+                                StaggeredIn(index = i, modifier = Modifier.animateItem(placementSpec = ExpandSpring)) {
+                                    Box(Modifier.padding(start = 24.dp)) {
+                                        kit.ActionRow(
+                                            title = creator.label,
+                                            summary = createShortcutSummary,
+                                            trailingText = null,
+                                            navigates = true,
+                                            onClick = {
+                                                pendingCreatorPkg = creator.packageName
+                                                val launchIntent = Intent(Intent.ACTION_CREATE_SHORTCUT)
+                                                    .setComponent(ComponentName(creator.packageName, creator.activityName))
+                                                runCatching { createShortcutLauncher.launch(launchIntent) }
+                                                    .onFailure {
+                                                        pendingCreatorPkg = null
+                                                        Toast.makeText(context, createShortcutFailed, Toast.LENGTH_SHORT).show()
+                                                    }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         val children = buildList {
                             byPackage[pkg].orEmpty().forEach { add(ChildEntry(it.key, it.display, null, "add_item.kind.shortcut", null)) }
                             ActivityPresets.ALL.filter { it.packageName == pkg }.forEach {
@@ -226,7 +305,7 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
                         }
                         children.forEachIndexed { i, child ->
                             item(key = "$pkg#${child.key}") {
-                                StaggeredIn(index = i, modifier = Modifier.animateItem(placementSpec = ExpandSpring)) {
+                                StaggeredIn(index = creators.size + i, modifier = Modifier.animateItem(placementSpec = ExpandSpring)) {
                                     Box(Modifier.padding(start = 24.dp)) {
                                         kit.CheckRow(
                                             title = child.title ?: fpString(child.titleKey!!),
@@ -434,10 +513,69 @@ private fun exportedPages(context: Context, pkg: String): List<Pair<String, Stri
         .sortedBy { it.second }
 }.getOrDefault(emptyList())
 
-/** 清单项属于哪个应用：活动项取「包名/活动名」的包名，链接项不属于任何应用（空串），其余按包名拆。 */
+/** 清单项属于哪个应用：活动 / Intent 项取宿主包名，链接项不属于任何应用（空串），其余按包名拆。 */
 private fun ownerOf(key: String): String = when {
     ActivityTargets.isActivity(key) -> ActivityTargets.targetOf(key).substringBefore('/')
+    IntentTargets.isIntent(key) -> IntentTargets.packageOf(key).orEmpty()
     else -> FanItems.packageOf(key)
+}
+
+/**
+ * 将 `ACTION_CREATE_SHORTCUT` 回调的 `EXTRA_SHORTCUT_INTENT` 归一为持久存储键：
+ *  1. 纯无参导出 Activity → `activity:pkg/cls`；
+ *  2. 纯安全隐式 URI → `link:<uri>`；
+ *  3. 其余带参数 / Action 的 Intent → 剥离 URI 临时授权后编码为 `intent:<hostPkg>|<label>|intent:#Intent;...;end`。
+ */
+private fun normalizeCreatedShortcut(
+    context: Context,
+    data: Intent,
+    creatorPkg: String?,
+): Pair<String, String>? {
+    @Suppress("DEPRECATION")
+    val shortcutIntent = data.getParcelableExtra(Intent.EXTRA_SHORTCUT_INTENT, Intent::class.java) ?: return null
+    @Suppress("DEPRECATION")
+    val rawName = data.getStringExtra(Intent.EXTRA_SHORTCUT_NAME)?.trim().orEmpty()
+
+    val clean = Intent(shortcutIntent)
+    clean.flags = clean.flags and (
+        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        ).inv()
+
+    val comp = clean.component
+    val extrasEmpty = runCatching { clean.extras == null || clean.extras!!.isEmpty }.getOrDefault(false)
+    val simpleAction = clean.action == null || clean.action == Intent.ACTION_MAIN || clean.action == Intent.ACTION_VIEW
+
+    if (comp != null && clean.data == null && clean.type == null && extrasEmpty && simpleAction && clean.categories.isNullOrEmpty()) {
+        val target = "${comp.packageName}/${comp.className}"
+        if (ActivityTargets.check(target) == null) {
+            val ai = runCatching { context.packageManager.getActivityInfo(comp, 0) }.getOrNull()
+            if (ai != null && ai.exported && ai.enabled) {
+                val label = rawName.ifBlank { ActivityTargets.fallbackLabel(comp.className) }
+                return ActivityTargets.stored(comp.packageName, comp.className) to label
+            }
+        }
+    }
+
+    val dataStr = clean.dataString
+    if (comp == null && clean.`package` == null && clean.type == null && extrasEmpty &&
+        (clean.action == null || clean.action == Intent.ACTION_VIEW) &&
+        !dataStr.isNullOrBlank() && LinkTargets.check(dataStr) == null
+    ) {
+        val label = rawName.ifBlank { LinkTargets.fallbackLabel(dataStr) }
+        return LinkTargets.stored(dataStr) to label
+    }
+
+    val resolvedPkg = comp?.packageName
+        ?: clean.`package`
+        ?: runCatching { context.packageManager.resolveActivity(clean, 0)?.activityInfo?.packageName }.getOrNull()
+        ?: creatorPkg
+    val uri = runCatching { clean.toUri(Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return null
+    val stored = IntentTargets.stored(resolvedPkg, rawName.ifBlank { null }, uri) ?: return null
+    val display = rawName.ifBlank { IntentTargets.fallbackLabel(stored) }
+    return stored to display
 }
 
 @Composable

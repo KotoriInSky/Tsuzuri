@@ -38,6 +38,10 @@
     <queries>
         <package android:name="io.github.kotoriinsky.tsuzuri.ocr" />
         <package android:name="com.miui.voiceassist" />
+        <!-- 无桌面图标但常被搜索/分享置顶的系统组件（背屏、小米钱包、小米互传） -->
+        <package android:name="com.xiaomi.subscreencenter" />
+        <package android:name="com.miui.tsmclient" />
+        <package android:name="com.miui.mishare.connectivity" />
         <!-- 完美状态栏预览：现取系统状态栏的信号 / Wi-Fi / 电池图标（不复制素材进仓库） -->
         <package android:name="com.android.systemui" />
         <package android:name="org.lsposed.manager" />
@@ -52,6 +56,15 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- 分享排序补齐无桌面图标的纯分享目标（如贴背屏、小米互传、小米云盘） -->
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <!-- 老式快捷方式创建器（系统设置单项、联系人、听歌识曲等） -->
+        <intent>
+            <action android:name="android.intent.action.CREATE_SHORTCUT" />
         </intent>
 
         <!--

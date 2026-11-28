@@ -69,7 +69,9 @@ import io.github.kotoriinsky.tsuzuri.ui.state.ShortcutIconStore
 import io.github.kotoriinsky.tsuzuri.ui.state.SideIndexCustom
 import io.github.kotoriinsky.tsuzuri.ui.state.iconPackKey
 import io.github.kotoriinsky.tsuzuri.ui.state.loadAppCatalog
+import io.github.kotoriinsky.tsuzuri.ui.state.loadShareAppCatalog
 import io.github.kotoriinsky.tsuzuri.ui.state.peekAppCatalog
+import io.github.kotoriinsky.tsuzuri.ui.state.peekShareAppCatalog
 import io.github.kotoriinsky.tsuzuri.ui.state.readShortcutCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -150,8 +152,13 @@ fun FanItemsScreen(
     // 一次性迁移：新键还没写过、老键里有内容（不可删）
     LaunchedEffect(spec.key) { FanItems.migrate(ConfigStore.prefs(), spec) }
 
-    var catalog by remember { mutableStateOf<AppCatalog>(peekAppCatalog() ?: AppCatalog.Loading) }
-    LaunchedEffect(context) { catalog = loadAppCatalog(context) }
+    val isShareOrder = spec.key == Keys.pref(Catalog.SHARE_ORDER, "pinned")
+    var catalog by remember(isShareOrder) {
+        mutableStateOf<AppCatalog>((if (isShareOrder) peekShareAppCatalog() else peekAppCatalog()) ?: AppCatalog.Loading)
+    }
+    LaunchedEffect(context, isShareOrder) {
+        catalog = if (isShareOrder) loadShareAppCatalog(context) else loadAppCatalog(context)
+    }
     val installed = remember(catalog) { FanItemRef.installedLabels(catalog) }
 
     val shortcutCatalog = readShortcutCatalog()
