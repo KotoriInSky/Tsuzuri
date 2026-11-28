@@ -3,6 +3,10 @@ package io.github.kotoriinsky.tsuzuri.hook.compat
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
@@ -10,18 +14,24 @@ import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
 /**
- * 建议与传送门胶囊的「退让为图标 ↔ 点击重新展开」共享动画控制器。
+ * 建议与传送门胶囊的「退让为图标 ↔ 点击重新展开」共享动画控制器，并统一提供轻描边与淡阴影的位置提示。
  *
  * 视觉原理：
  * - 胶囊本身已经具备圆角药丸轮廓与右侧对齐布局（小爱 `BubbleContainerView` 与传送门 `ALIGN_PARENT_END`），
  *   将容器宽度平滑收缩到等于自身高度（正方形）时，圆角轮廓自然过渡为圆形贴边图标，完整保留宿主原生的
  *   高斯模糊 / 材质 / 阴影，无任何替换 View 的闪烁或割裂感；
- * - 收缩时文字区在前 55% 进度内先淡出，再完成宽度收口；展开时先撑开宽度，后 70% 进度内淡入文字。
+ * - 收缩时文字区在前 55% 进度内先淡出，再完成宽度收口；展开时先撑开宽度，后 70% 进度内淡入文字；
+ * - 通过 `View.foreground` 叠加发丝级自适应明暗描边（约 0.85dp）与柔和淡阴影（展开 3.5dp / 退让图标 5dp），
+ *   在不覆盖原生高斯模糊背景的前提下让胶囊与贴边圆标在任意浅/深色背景上清晰可定位。
  */
 internal object CapsuleCollapseAnimator {
 
     private const val COLLAPSE_DURATION_MS = 250L
     private const val EXPAND_DURATION_MS = 270L
+
+    private const val EXPANDED_ELEVATION_DP = 3.5f
+    private const val COLLAPSED_ELEVATION_DP = 5.0f
+    private const val STROKE_WIDTH_DP = 0.85f
 
     private val interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
 
@@ -34,6 +44,15 @@ internal object CapsuleCollapseAnimator {
         val collapsibleViews: List<View>,
         /** 收缩时需把 marginStart 归零的节点（避免文字容器占位偏移）。 */
         val zeroStartMarginViews: List<View> = emptyList(),
+    )
+
+    private class EdgeHintState(
+        val origForeground: Drawable?,
+        val origElevation: Float,
+        val origAmbientColor: Int,
+        val origSpotColor: Int,
+        val strokeDrawable: GradientDrawable,
+        val layoutListener: View.OnLayoutChangeListener,
     )
 
     private class State(
@@ -55,8 +74,84 @@ internal object CapsuleCollapseAnimator {
     )
 
     private val states = WeakHashMap<ViewGroup, State>()
+    private val edgeHints = WeakHashMap<ViewGroup, EdgeHintState>()
 
     fun isCollapsed(pill: ViewGroup): Boolean = states[pill]?.collapsed == true
+
+    /**
+     * 为胶囊（展开态或退让图标态）叠加极克制的自适应轻描边与淡外阴影，明确提示边缘位置。
+     * 仅使用 `foreground` 与 `elevation`，绝不覆盖宿主原有高斯模糊背景；卸载时通过 [clearEdgeHint] 完整还原。
+     */
+    fun applyEdgeHint(pill: ViewGroup, collapsedProgress: Float = 0f) {
+        val density = pill.resources.displayMetrics.density.coerceAtLeast(1f)
+        val night = (pill.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+        val hint = edgeHints[pill] ?: run {
+            val stroke = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(Color.TRANSPARENT)
+            }
+            val listener = View.OnLayoutChangeListener { v, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                val h = bottom - top
+                if (h > 0 && h != (oldBottom - oldTop)) {
+                    stroke.cornerRadius = h / 2f
+                    v.invalidateOutline()
+                }
+            }
+            pill.addOnLayoutChangeListener(listener)
+            EdgeHintState(
+                origForeground = pill.foreground,
+                origElevation = pill.elevation,
+                origAmbientColor = pill.outlineAmbientShadowColor,
+                origSpotColor = pill.outlineSpotShadowColor,
+                strokeDrawable = stroke,
+                layoutListener = listener,
+            ).also { edgeHints[pill] = it }
+        }
+
+        val p = collapsedProgress.coerceIn(0f, 1f)
+        val strokePx = (STROKE_WIDTH_DP * density).roundToInt().coerceAtLeast(1)
+        val strokeColor = if (night) {
+            Color.argb((52 + 24 * p).roundToInt(), 255, 255, 255)
+        } else {
+            Color.argb((34 + 18 * p).roundToInt(), 0, 0, 0)
+        }
+        val radius = (pill.height.takeIf { it > 0 } ?: (44f * density).roundToInt()) / 2f
+        hint.strokeDrawable.cornerRadius = radius
+        hint.strokeDrawable.setStroke(strokePx, strokeColor)
+        if (pill.foreground !== hint.strokeDrawable) {
+            pill.foreground = hint.strokeDrawable
+        }
+
+        val targetElevation = (EXPANDED_ELEVATION_DP + (COLLAPSED_ELEVATION_DP - EXPANDED_ELEVATION_DP) * p) * density
+        if (pill.elevation < targetElevation || p > 0f) {
+            pill.elevation = maxOf(hint.origElevation, targetElevation)
+        }
+        val shadowAlpha = if (night) (78 + 26 * p).roundToInt() else (46 + 22 * p).roundToInt()
+        val shadowColor = Color.argb(shadowAlpha, 0, 0, 0)
+        pill.outlineAmbientShadowColor = shadowColor
+        pill.outlineSpotShadowColor = shadowColor
+        // 允许淡阴影在直接父容器边缘自然晕开，不被紧贴裁剪
+        (pill.parent as? ViewGroup)?.let { parent ->
+            if (parent.clipToPadding) parent.clipToPadding = false
+            if (parent.clipChildren) parent.clipChildren = false
+        }
+        pill.invalidateOutline()
+    }
+
+    /** 还原单个胶囊的轻描边与淡阴影。 */
+    fun clearEdgeHint(pill: ViewGroup) {
+        val hint = edgeHints.remove(pill) ?: return
+        pill.removeOnLayoutChangeListener(hint.layoutListener)
+        if (pill.foreground === hint.strokeDrawable) {
+            pill.foreground = hint.origForeground
+        }
+        pill.elevation = hint.origElevation
+        pill.outlineAmbientShadowColor = hint.origAmbientColor
+        pill.outlineSpotShadowColor = hint.origSpotColor
+        pill.invalidateOutline()
+    }
 
     /**
      * 将胶囊平滑退让收缩为贴边圆形图标。
@@ -122,6 +217,10 @@ internal object CapsuleCollapseAnimator {
         for (state in snapshot) {
             state.animator?.cancel()
             applyFullRestored(state)
+        }
+        val hinted = edgeHints.keys.toList()
+        for (pill in hinted) {
+            clearEdgeHint(pill)
         }
     }
 
@@ -221,6 +320,7 @@ internal object CapsuleCollapseAnimator {
             }
         }
 
+        applyEdgeHint(pill, p)
         pill.requestLayout()
         pill.invalidateOutline()
     }
@@ -246,6 +346,9 @@ internal object CapsuleCollapseAnimator {
         state.origVisibilities.forEach { (view, origVis) ->
             view.visibility = origVis
             view.alpha = 1f
+        }
+        if (edgeHints.containsKey(pill)) {
+            applyEdgeHint(pill, 0f)
         }
         pill.requestLayout()
         pill.invalidateOutline()

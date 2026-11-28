@@ -96,7 +96,7 @@ object AiCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE)) {
             if (expanded) null else chain.proceed()
         })
 
-        // 3. 胶囊重新绑定新内容（如聚合更新）前先还原完整胶囊形态，避免文字错位
+        // 3. 胶囊重新绑定新内容（如聚合更新）前先还原完整胶囊形态，绑定后同步加上轻描边与淡阴影位置提示
         track(ctx.module.hook(compat.bubbleBindMethod).intercept { chain ->
             val bubble = chain.thisObject as? ViewGroup
             if (bubble != null) {
@@ -104,7 +104,13 @@ object AiCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE)) {
                     compat.collapseTargetsOf(bubble)?.let { CapsuleCollapseAnimator.restoreImmediate(it.pill) }
                 }
             }
-            chain.proceed()
+            val res = chain.proceed()
+            if (bubble != null && CapsuleBehavior.isAiTimeoutExitEnabled(HookRegistry.prefs())) {
+                runCatching {
+                    compat.collapseTargetsOf(bubble)?.let { CapsuleCollapseAnimator.applyEdgeHint(it.pill, 0f) }
+                }
+            }
+            res
         })
 
         // 4. 统一覆写小爱建议胶囊停留时长

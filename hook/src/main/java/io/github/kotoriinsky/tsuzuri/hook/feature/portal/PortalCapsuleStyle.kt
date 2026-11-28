@@ -29,6 +29,7 @@ import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
 import io.github.kotoriinsky.tsuzuri.hook.InstallReport
+import io.github.kotoriinsky.tsuzuri.hook.compat.CapsuleCollapseAnimator
 import io.github.kotoriinsky.tsuzuri.hook.compat.PortalCapsuleCompat
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -365,7 +366,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         card.background = background
         card.outlineProvider = ViewOutlineProvider.BACKGROUND
         card.clipToOutline = true
-        card.elevation = 0f
+        CapsuleCollapseAnimator.applyEdgeHint(card, 0f)
         (card as? LinearLayout)?.let { row ->
             row.gravity = Gravity.CENTER_VERTICAL
             // 图标与文字按中心对齐，避免旧文字基线参与单行高度测量。
@@ -422,6 +423,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             previous.forEach { state ->
             state.observer.get()?.let { if (it.isAlive) it.removeOnPreDrawListener(state.listener) }
             }
+            runCatching { CapsuleCollapseAnimator.restoreAllImmediate() }
             // 卡片与容器可能重叠，先恢复卡片，再还原更早记录的布局规则。
             (previous.flatMap { it.nodes } + previousScaffolds).forEach { saved -> saved.view.get()?.let { view ->
                 view.animate().cancel()
