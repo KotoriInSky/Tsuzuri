@@ -19,6 +19,14 @@ object FreeformEnhance {
     const val PREF_MINI_LONG_PRESS_MENU = "mini_long_press_menu"
     const val PREF_MINI_DOUBLE_TAP_SWAP = "mini_double_tap_swap"
     const val PREF_SWAP_TO_MINI = "swap_to_mini"
+    const val PREF_JUMP_TO_SETTINGS = "jump_to_settings"
+    const val PREF_JUMP_TEXT_SEARCH = "jump_text_search"
+    const val PREF_JUMP_IN_GAME = "jump_in_game"
+    const val PREF_JUMP_FROM_FREEFORM = "jump_from_freeform"
+    const val PREF_JUMP_TO_THIRD = "jump_to_third"
+    const val PREF_JUMP_BLOCKLIST = "jump_blocklist"
+    const val PREF_UNLOCK_NOTIF_FREEFORM = "unlock_notif_freeform"
+    const val PREF_FOLLOW_FAN_PLACEMENT = "follow_fan_placement"
 
     /** 仅清除临时拉起的小窗（打开小窗前原本已在最近任务里运行的保留）。 */
     const val SCOPE_TEMP_ONLY = "temp_only"
@@ -31,6 +39,13 @@ object FreeformEnhance {
     const val DEFAULT_MINI_LONG_PRESS_MENU = true
     const val DEFAULT_MINI_DOUBLE_TAP_SWAP = true
     const val DEFAULT_SWAP_TO_MINI = true
+    const val DEFAULT_JUMP_TO_SETTINGS = true
+    const val DEFAULT_JUMP_TEXT_SEARCH = true
+    const val DEFAULT_JUMP_IN_GAME = true
+    const val DEFAULT_JUMP_FROM_FREEFORM = true
+    const val DEFAULT_JUMP_TO_THIRD = false
+    const val DEFAULT_UNLOCK_NOTIF_FREEFORM = true
+    const val DEFAULT_FOLLOW_FAN_PLACEMENT = true
 
     /** 永不应因「即用即走」被移除的系统核心包。 */
     val PROTECTED_PACKAGES: Set<String> = setOf(
@@ -89,10 +104,26 @@ object FreeformEnhance {
         val miniLongPressMenu: Boolean,
         val miniDoubleTapSwap: Boolean,
         val swapToMini: Boolean,
+        val jumpToSettings: Boolean = DEFAULT_JUMP_TO_SETTINGS,
+        val jumpTextSearch: Boolean = DEFAULT_JUMP_TEXT_SEARCH,
+        val jumpInGame: Boolean = DEFAULT_JUMP_IN_GAME,
+        val jumpFromFreeform: Boolean = DEFAULT_JUMP_FROM_FREEFORM,
+        val jumpToThird: Boolean = DEFAULT_JUMP_TO_THIRD,
+        val jumpBlocklist: Set<String> = emptySet(),
+        val unlockNotifFreeform: Boolean = DEFAULT_UNLOCK_NOTIF_FREEFORM,
+        val followFanPlacement: Boolean = DEFAULT_FOLLOW_FAN_PLACEMENT,
     ) {
         /** 是否启用任一迷你小窗增强手势。 */
         val needsMiniHooks: Boolean
             get() = miniLongPressMenu || miniDoubleTapSwap
+
+        /** 是否启用任一 system_server 侧小窗跳转规则。 */
+        val needsJumpHooks: Boolean
+            get() = jumpToSettings || jumpTextSearch || jumpInGame || jumpFromFreeform || jumpToThird
+
+        /** 是否启用任一 SystemUI 侧通知 / 超级岛下拉小窗增强。 */
+        val needsNotifJumpHooks: Boolean
+            get() = unlockNotifFreeform || followFanPlacement
     }
 
     fun from(prefs: Prefs): Config {
@@ -114,6 +145,35 @@ object FreeformEnhance {
             swapToMini = prefs.rawBoolean(
                 Keys.pref(f, PREF_SWAP_TO_MINI),
                 DEFAULT_SWAP_TO_MINI,
+            ),
+            jumpToSettings = prefs.rawBoolean(
+                Keys.pref(f, PREF_JUMP_TO_SETTINGS),
+                DEFAULT_JUMP_TO_SETTINGS,
+            ),
+            jumpTextSearch = prefs.rawBoolean(
+                Keys.pref(f, PREF_JUMP_TEXT_SEARCH),
+                DEFAULT_JUMP_TEXT_SEARCH,
+            ),
+            jumpInGame = prefs.rawBoolean(
+                Keys.pref(f, PREF_JUMP_IN_GAME),
+                DEFAULT_JUMP_IN_GAME,
+            ),
+            jumpFromFreeform = prefs.rawBoolean(
+                Keys.pref(f, PREF_JUMP_FROM_FREEFORM),
+                DEFAULT_JUMP_FROM_FREEFORM,
+            ),
+            jumpToThird = prefs.rawBoolean(
+                Keys.pref(f, PREF_JUMP_TO_THIRD),
+                DEFAULT_JUMP_TO_THIRD,
+            ),
+            jumpBlocklist = prefs.rawStringSet(Keys.pref(f, PREF_JUMP_BLOCKLIST)),
+            unlockNotifFreeform = prefs.rawBoolean(
+                Keys.pref(f, PREF_UNLOCK_NOTIF_FREEFORM),
+                DEFAULT_UNLOCK_NOTIF_FREEFORM,
+            ),
+            followFanPlacement = prefs.rawBoolean(
+                Keys.pref(f, PREF_FOLLOW_FAN_PLACEMENT),
+                DEFAULT_FOLLOW_FAN_PLACEMENT,
             ),
         )
     }

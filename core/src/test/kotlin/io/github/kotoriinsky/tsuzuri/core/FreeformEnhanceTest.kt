@@ -85,4 +85,178 @@ class FreeformEnhanceTest {
         )
         assertEquals(0.65f, tight)
     }
+
+    @Test fun jumpDefaultsMatchFlymeAndSafeThirdPartyDefault() {
+        val cfg = FreeformEnhance.from(Prefs(null))
+        assertTrue(cfg.jumpToSettings)
+        assertTrue(cfg.jumpTextSearch)
+        assertTrue(cfg.jumpInGame)
+        assertTrue(cfg.jumpFromFreeform)
+        assertFalse(cfg.jumpToThird)
+        assertTrue(cfg.jumpBlocklist.isEmpty())
+        assertTrue(cfg.unlockNotifFreeform)
+        assertTrue(cfg.followFanPlacement)
+        assertTrue(cfg.needsJumpHooks)
+        assertTrue(cfg.needsNotifJumpHooks)
+    }
+
+    @Test fun jumpFromFreeformKeepsCrossAppInFreeformUnlessReturningToUnderFull() {
+        val cfg = FreeformEnhance.from(Prefs(null))
+        val cross = FreeformJumpPolicy.decide(
+            cfg,
+            FreeformJumpPolicy.Request(
+                targetPackage = "com.taobao.taobao",
+                callerPackage = "com.tencent.mm",
+                sourcePackage = "com.tencent.mm",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FREEFORM,
+                underFullPackage = "tv.danmaku.bili",
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.OpenFreeform(FreeformJumpPolicy.Reason.FROM_FREEFORM), cross)
+
+        // 同包跳转交由 HyperOS 原生 + FreeformTrampolinePlacement 处理
+        val samePkg = FreeformJumpPolicy.decide(
+            cfg,
+            FreeformJumpPolicy.Request(
+                targetPackage = "com.tencent.mm",
+                callerPackage = "com.tencent.mm",
+                sourcePackage = "com.tencent.mm",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FREEFORM,
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.Pass, samePkg)
+
+        // 回跳底层全屏应用自身时不叠重复小窗
+        val backToFull = FreeformJumpPolicy.decide(
+            cfg,
+            FreeformJumpPolicy.Request(
+                targetPackage = "tv.danmaku.bili",
+                callerPackage = "com.tencent.mm",
+                sourcePackage = "com.tencent.mm",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FREEFORM,
+                underFullPackage = "tv.danmaku.bili",
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.Pass, backToFull)
+    }
+
+    @Test fun jumpToSettingsAndTextSearchFollowFlymeExclusions() {
+        val cfg = FreeformEnhance.from(Prefs(null))
+        val settingsJump = FreeformJumpPolicy.decide(
+            cfg,
+            FreeformJumpPolicy.Request(
+                targetPackage = "com.android.settings",
+                action = "android.settings.APPLICATION_DETAILS_SETTINGS",
+                callerPackage = "com.tencent.mm",
+                sourcePackage = "com.tencent.mm",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+                targetIsSystem = true,
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.OpenFreeform(FreeformJumpPolicy.Reason.TO_SETTINGS), settingsJump)
+
+        val skippedBattery = FreeformJumpPolicy.decide(
+            cfg,
+            FreeformJumpPolicy.Request(
+                targetPackage = "com.android.settings",
+                action = "android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+                callerPackage = "com.tencent.mm",
+                sourcePackage = "com.tencent.mm",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.Pass, skippedBattery)
+
+        val webSearch = FreeformJumpPolicy.decide(
+            cfg,
+            FreeformJumpPolicy.Request(
+                targetPackage = "mark.via.gp",
+                action = "android.intent.action.WEB_SEARCH",
+                callerPackage = "com.tencent.mm",
+                sourcePackage = "com.tencent.mm",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.OpenFreeform(FreeformJumpPolicy.Reason.TEXT_SEARCH), webSearch)
+    }
+
+    @Test fun jumpInGameAndThirdPartyRespectGuardsAndBlocklist() {
+        val base = FreeformEnhance.from(Prefs(null))
+        val gameLogin = FreeformJumpPolicy.decide(
+            base,
+            FreeformJumpPolicy.Request(
+                targetPackage = "com.tencent.mm",
+                targetClassName = "com.tencent.mm.plugin.base.stub.WXEntryActivity",
+                callerPackage = "com.tencent.tmgp.sgame",
+                sourcePackage = "com.tencent.tmgp.sgame",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+                isGameCaller = true,
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.OpenFreeform(FreeformJumpPolicy.Reason.IN_GAME), gameLogin)
+
+        // 默认 jumpToThird=false，普通应用间跳转放行
+        val thirdDefault = FreeformJumpPolicy.decide(
+            base,
+            FreeformJumpPolicy.Request(
+                targetPackage = "com.taobao.taobao",
+                callerPackage = "com.tencent.mm",
+                sourcePackage = "com.tencent.mm",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.Pass, thirdDefault)
+
+        // 开启 jumpToThird 后命中，但系统选择器与排除名单仍放行
+        val thirdOn = base.copy(jumpToThird = true, jumpBlocklist = setOf("com.eg.android.AlipayGphone"))
+        assertEquals(
+            FreeformJumpPolicy.Decision.OpenFreeform(FreeformJumpPolicy.Reason.TO_THIRD),
+            FreeformJumpPolicy.decide(
+                thirdOn,
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.taobao.taobao",
+                    callerPackage = "com.tencent.mm",
+                    sourcePackage = "com.tencent.mm",
+                    sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+                ),
+            ),
+        )
+        assertEquals(
+            FreeformJumpPolicy.Decision.Pass,
+            FreeformJumpPolicy.decide(
+                thirdOn,
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.eg.android.AlipayGphone",
+                    callerPackage = "com.tencent.mm",
+                    sourcePackage = "com.tencent.mm",
+                    sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+                ),
+            ),
+        )
+        assertEquals(
+            FreeformJumpPolicy.Decision.Pass,
+            FreeformJumpPolicy.decide(
+                thirdOn,
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.taobao.taobao",
+                    targetClassName = "com.android.internal.app.ResolverActivity",
+                    callerPackage = "com.tencent.mm",
+                    sourcePackage = "com.tencent.mm",
+                    sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+                ),
+            ),
+        )
+        assertEquals(
+            FreeformJumpPolicy.Decision.Pass,
+            FreeformJumpPolicy.decide(
+                thirdOn,
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.taobao.taobao",
+                    callerPackage = "com.miui.home",
+                    sourceIsHome = true,
+                    callerIsLauncher = true,
+                ),
+            ),
+        )
+    }
 }
