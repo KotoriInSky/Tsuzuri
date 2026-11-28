@@ -59,6 +59,10 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
 
     private const val STARTER_CLS = "com.android.server.wm.ActivityStarter"
     private const val START_INNER_METHOD = "startActivityInner"
+    private const val SUPERVISOR_CLS = "com.android.server.wm.ActivityTaskSupervisor"
+    private const val FIND_TASK_MOVE_FRONT = "findTaskToMoveToFront"
+    private const val FFMS_CLS = "com.android.server.wm.MiuiFreeFormManagerService"
+    private const val FFMS_ON_START_ACTIVITY = "onStartActivity"
     private const val MULTI_WINDOW_UTILS = "android.util.MiuiMultiWindowUtils"
     private const val DESKTOP_UTILS = "android.util.MiuiDesktopModeUtils"
     private const val PROCESS_LIST_STUB = "com.android.server.am.ProcessListStub"
@@ -73,6 +77,7 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
     override fun wanted(prefs: Prefs): Boolean = prefs.isEnabled(Catalog.FREEFORM_ENHANCE)
 
     private val hits = AtomicInteger()
+    private val placementOverrides = AtomicInteger()
     private val errors = AtomicInteger()
 
     @Volatile
@@ -110,7 +115,7 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
                 val prefs = HookRegistry.prefs()
                 if (!prefs.isEnabled(Catalog.FREEFORM_ENHANCE)) return@intercept chain.proceed()
                 val cfg = FreeformEnhance.from(prefs)
-                if (!cfg.needsJumpHooks) return@intercept chain.proceed()
+                if (!cfg.needsJumpHooks && !cfg.followFanPlacement) return@intercept chain.proceed()
 
                 val modified = try {
                     maybeBuildJumpOptions(ctx, cls, chain.thisObject, chain.args, prefs, cfg)
@@ -131,11 +136,16 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             },
         )
         ctx.log(Log.INFO, "[$TAG] 小窗跳转已挂上：$STARTER_CLS#$START_INNER_METHOD(${method.parameterTypes.size})")
+        val moveFrontHooks = hookMoveTaskToFrontPlacement(ctx, cls)
+        val reuseBoundsHooks = hookOnStartActivityReusedBounds(ctx, cls)
         val recentsHooks = FreeformLightweightRecents.install(ctx) { track(it) }
-        ctx.log(Log.INFO, "[$TAG] 轻量小窗卡片过滤已挂上：recents=$recentsHooks")
+        ctx.log(
+            Log.INFO,
+            "[$TAG] 后台复用摆放与轻量卡片已挂上：moveFront=$moveFrontHooks reuseBounds=$reuseBoundsHooks recents=$recentsHooks",
+        )
         return InstallReport(
             hooked = installedHooks,
-            notes = listOf("jump=1", "recents=$recentsHooks"),
+            notes = listOf("jump=1", "moveFront=$moveFrontHooks", "reuseBounds=$reuseBoundsHooks", "recents=$recentsHooks"),
         )
     }
 
@@ -144,7 +154,155 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         super.uninstall()
         pkgMetaCache.clear()
         hits.set(0)
+        placementOverrides.set(0)
         errors.set(0)
+    }
+
+    /**
+     * 拦截 `ActivityTaskSupervisor#findTaskToMoveToFront(Task, int, ActivityOptions, String, boolean)`：
+     * 后台已存在该应用全屏任务时，侧边栏 / 最近任务长按小窗 / 系统热启动复用旧任务会直接走这里切小窗，
+     * 开启「沿用底角小窗摆放」后统一覆写为配置的位置与尺寸，避免落回 HyperOS 默认居中位置。
+     */
+    private fun hookMoveTaskToFrontPlacement(ctx: HookContext, starterCls: Class<*>): Int {
+        val supCls = runCatching { ctx.classLoader.loadClass(SUPERVISOR_CLS) }.getOrNull() ?: return 0
+        val moveMethod = supCls.declaredMethods.firstOrNull {
+            it.name == FIND_TASK_MOVE_FRONT &&
+                it.parameterTypes.size >= 4 &&
+                it.parameterTypes[2] == ActivityOptions::class.java
+        } ?: return 0
+        moveMethod.isAccessible = true
+
+        return runCatching {
+            track(
+                ctx.module.hook(moveMethod).intercept { chain ->
+                    if (!broken) {
+                        runCatching {
+                            val prefs = HookRegistry.prefs()
+                            if (prefs.isEnabled(Catalog.FREEFORM_ENHANCE)) {
+                                val cfg = FreeformEnhance.from(prefs)
+                                if (cfg.followFanPlacement) {
+                                    val supervisor = chain.thisObject
+                                    val task = chain.args.getOrNull(0)
+                                    val options = chain.args.getOrNull(2) as? ActivityOptions
+                                    if (supervisor != null && task != null && options != null) {
+                                        maybeOverrideMoveFrontPlacement(ctx, starterCls, supervisor, task, options, prefs)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    chain.proceed()
+                },
+            )
+            1
+        }.onFailure {
+            ctx.log(Log.WARN, "[$TAG] hook $SUPERVISOR_CLS#$FIND_TASK_MOVE_FRONT 失败", it)
+        }.getOrDefault(0)
+    }
+
+    private fun maybeOverrideMoveFrontPlacement(
+        ctx: HookContext,
+        starterCls: Class<*>,
+        supervisor: Any,
+        task: Any,
+        options: ActivityOptions,
+        prefs: Prefs,
+    ) {
+        val m = members ?: resolve(ctx, starterCls) ?: return
+        val launchWm = (m.getLaunchWindowingMode.invoke(options) as? Int) ?: 0
+        if (launchWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) return
+        if (m.isDesktopActive?.invoke(null) == true) return
+
+        // 已经在屏幕上可见的小窗（例如用户拖过位置后再次激活）绝不强行挪回初始位
+        val curWm = (m.taskGetWindowingMode.invoke(task) as? Int) ?: 0
+        val visible = runCatching { m.taskIsVisible?.invoke(task) == true }.getOrDefault(false)
+        if (curWm == FreeformJumpPolicy.WINDOWING_MODE_FREEFORM && visible) return
+
+        val atm = m.taskAtmService?.get(task)
+            ?: runCatching { findField(supervisor.javaClass, "mService").get(supervisor) }.getOrNull()
+            ?: return
+        val atmsContext = m.atmContext.get(atm) as? Context ?: return
+        val displayContent = runCatching { m.taskGetDisplayContent?.invoke(task) }.getOrNull()
+            ?: runCatching { m.atmRoot?.get(atm)?.let { m.rwcGetDefaultDisplay?.invoke(it) } }.getOrNull()
+        val pkg = runCatching { m.taskGetBasePackageName?.invoke(task) as? String }.getOrNull()
+
+        val applied = applyConfiguredPlacement(m, atmsContext, displayContent, options, prefs, pkg)
+        if (applied != null && placementOverrides.incrementAndGet() <= LOG_LIMIT) {
+            ctx.log(
+                Log.INFO,
+                "[$TAG] 后台已有任务切小窗统一摆放(moveFront)：pkg=$pkg curWm=$curWm bounds=$applied",
+            )
+        }
+    }
+
+    /**
+     * 兜底 `MiuiFreeFormManagerService#onStartActivity(Task, ActivityOptions, Intent, String)`：
+     * 当后台已有全屏 Task 经 `ActivityStarter#recycleTask` 复用切进小窗时，原生只在 `newTask` 分支调用
+     * `mTargetRootTask.setBounds(options.getLaunchBounds())`，复用分支容易落回 HyperOS 默认位置。
+     * 这里在 `onStartActivity` 完成后若检测到 Task 原本不是屏上可见小窗且 `task.getBounds() != options.launchBounds`，
+     * 立即同步 `task.setBounds(launchBounds)`。
+     */
+    private fun hookOnStartActivityReusedBounds(ctx: HookContext, starterCls: Class<*>): Int {
+        val ffmsCls = runCatching { ctx.classLoader.loadClass(FFMS_CLS) }.getOrNull() ?: return 0
+        val onStart = ffmsCls.declaredMethods.firstOrNull {
+            it.name == FFMS_ON_START_ACTIVITY &&
+                it.parameterTypes.size == 4 &&
+                it.parameterTypes[1] == ActivityOptions::class.java
+        } ?: return 0
+        onStart.isAccessible = true
+
+        return runCatching {
+            track(
+                ctx.module.hook(onStart).intercept { chain ->
+                    val task = chain.args.getOrNull(0)
+                    val options = chain.args.getOrNull(1) as? ActivityOptions
+                    var wasVisibleFreeform = false
+                    var m: Members? = null
+                    val shouldCheck = !broken && task != null && options != null && runCatching {
+                        val prefs = HookRegistry.prefs()
+                        prefs.isEnabled(Catalog.FREEFORM_ENHANCE) &&
+                            FreeformEnhance.from(prefs).followFanPlacement
+                    }.getOrDefault(false)
+                    if (shouldCheck && task != null) {
+                        m = members ?: resolve(ctx, starterCls)
+                        if (m != null) {
+                            val curWm = runCatching { m.taskGetWindowingMode.invoke(task) as? Int }.getOrDefault(0)
+                            val vis = runCatching { m.taskIsVisible?.invoke(task) == true }.getOrDefault(false)
+                            wasVisibleFreeform = (curWm == FreeformJumpPolicy.WINDOWING_MODE_FREEFORM && vis)
+                        }
+                    }
+
+                    val res = chain.proceed()
+
+                    if (shouldCheck && !wasVisibleFreeform && m != null && task != null && options != null) {
+                        runCatching {
+                            if (m.isDesktopActive?.invoke(null) == true) return@runCatching
+                            val launchWm = (m.getLaunchWindowingMode.invoke(options) as? Int) ?: 0
+                            if (launchWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) return@runCatching
+                            val nowWm = (m.taskGetWindowingMode.invoke(task) as? Int) ?: 0
+                            if (nowWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) return@runCatching
+                            val desired = options.launchBounds ?: return@runCatching
+                            if (desired.isEmpty) return@runCatching
+                            val current = m.taskGetBounds?.invoke(task) as? Rect
+                            if (current != desired) {
+                                m.taskSetBounds?.invoke(task, Rect(desired))
+                                if (placementOverrides.incrementAndGet() <= LOG_LIMIT) {
+                                    val pkg = runCatching { m.taskGetBasePackageName?.invoke(task) as? String }.getOrNull()
+                                    ctx.log(
+                                        Log.INFO,
+                                        "[$TAG] 复用后台任务同步小窗摆放(onStartActivity)：pkg=$pkg $current -> $desired",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    res
+                },
+            )
+            1
+        }.onFailure {
+            ctx.log(Log.WARN, "[$TAG] hook $FFMS_CLS#$FFMS_ON_START_ACTIVITY 失败", it)
+        }.getOrDefault(0)
     }
 
     private fun maybeBuildJumpOptions(
@@ -166,13 +324,45 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
 
         if (inTask != null) return null
         val existingWm = rawOptions?.let { m.getLaunchWindowingMode.invoke(it) as? Int } ?: 0
-        if (existingWm != 0) return null
-
         val targetPkg = m.arPackageName.get(r) as? String ?: return null
         if (targetPkg.isEmpty()) return null
 
         val atm = m.starterService.get(starter) ?: return null
         val atmsContext = m.atmContext.get(atm) as? Context ?: return null
+        val sourceTask = sourceRecord?.let { m.arGetTask.invoke(it) }
+        val sourceWm = sourceTask?.let { m.taskGetWindowingMode.invoke(it) as? Int } ?: 0
+        val isDesktopMode = m.isDesktopActive?.invoke(null) == true
+        val displayContent = m.arGetDisplayContent.invoke(r)
+            ?: sourceRecord?.let { m.arGetDisplayContent.invoke(it) }
+            ?: m.starterRoot.get(starter)?.let { m.rwcGetDefaultDisplay?.invoke(it) }
+
+        if (existingWm != 0) {
+            // 外部已显式以小窗打开（如侧边栏/系统入口/后台任务复用）：开启「沿用小窗摆放」时统一覆写 bounds；
+            // 跳过 SystemUI 侧已自算过 bounds 的入口（底角/口令/超级岛，保留各自预设）、小窗内自跳（交跳板）
+            // 以及目标包已在屏上可见的小窗（不挪动用户已摆好的窗口）。
+            val callerPkgEarly = runCatching { m.arLaunchedFromPackage.get(r) as? String }.getOrNull()
+            val alreadyFromSysUi = callerPkgEarly == "com.android.systemui" &&
+                rawOptions?.launchBounds?.isEmpty == false
+            if (existingWm == FreeformJumpPolicy.WINDOWING_MODE_FREEFORM &&
+                rawOptions != null &&
+                !alreadyFromSysUi &&
+                cfg.followFanPlacement &&
+                !isDesktopMode &&
+                sourceWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM &&
+                !isPackageVisibleFreeform(m, displayContent, targetPkg)
+            ) {
+                val applied = applyConfiguredPlacement(m, atmsContext, displayContent, rawOptions, prefs, targetPkg)
+                if (applied != null && placementOverrides.incrementAndGet() <= LOG_LIMIT) {
+                    ctx.log(
+                        Log.INFO,
+                        "[$TAG] 统一已有小窗入口摆放(startInner)：pkg=$targetPkg bounds=$applied",
+                    )
+                }
+            }
+            return null
+        }
+
+        if (!cfg.needsJumpHooks) return null
 
         val intent = m.arIntent.get(r) as? Intent
         val component = m.arComponent.get(r) as? ComponentName ?: intent?.component
@@ -186,17 +376,10 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             runCatching { m.arLaunchedFromUid.getInt(r) }.getOrDefault(-1)
         }
         val sourcePkg = sourceRecord?.let { m.arPackageName.get(it) as? String }
-        val sourceTask = sourceRecord?.let { m.arGetTask.invoke(it) }
-        val sourceWm = sourceTask?.let { m.taskGetWindowingMode.invoke(it) as? Int } ?: 0
         val sourceIsHome = (sourceRecord != null && m.arIsActivityTypeHome.invoke(sourceRecord) == true) ||
             (sourceTask != null && m.taskIsActivityTypeHome.invoke(sourceTask) == true)
         val targetIsHome = m.arIsActivityTypeHome.invoke(r) == true
         val inSplitScreen = sourceTask != null && m.taskInSplitScreen?.invoke(sourceTask) == true
-        val isDesktopMode = m.isDesktopActive?.invoke(null) == true
-
-        val displayContent = m.arGetDisplayContent.invoke(r)
-            ?: sourceRecord?.let { m.arGetDisplayContent.invoke(it) }
-            ?: m.starterRoot.get(starter)?.let { m.rwcGetDefaultDisplay?.invoke(it) }
         val isKeyguardLocked = displayContent != null && m.dcIsKeyguardLocked?.invoke(displayContent) == true
         val underFullPkg = displayContent?.let { topFullscreenPackage(m, it) }
 
@@ -241,7 +424,7 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         }
 
         if (cfg.followFanPlacement) {
-            applyConfiguredPlacement(m, atmsContext, displayContent, finalOpts, prefs)
+            applyConfiguredPlacement(m, atmsContext, displayContent, finalOpts, prefs, targetPkg)
         }
 
         if (decision.forceNewTask) {
@@ -302,13 +485,14 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         displayContent: Any?,
         options: ActivityOptions,
         prefs: Prefs,
-    ) {
+        targetPkg: String? = null,
+    ): Rect? {
         val f = Catalog.CORNER_SMALL_WINDOW
         val preset = prefs.rawString(Keys.pref(f, "window_preset"), WindowBounds.DEFAULT_PRESET)
-        if (preset == WindowBounds.PRESET_SYSTEM) return
+        if (preset == WindowBounds.PRESET_SYSTEM) return null
 
         val (screenW, screenH, density) = screenMetricsOf(m, context, displayContent)
-        if (screenW <= 0f || screenH <= 0f) return
+        if (screenW <= 0f || screenH <= 0f) return null
 
         val rect = if (preset == WindowBounds.PRESET_FLYME) {
             WindowBounds.resolvePreset(
@@ -331,7 +515,7 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
                 prefs.rawFloatOrNull(Keys.pref(f, "window_y_percent")) ?: WindowBounds.DEFAULT_Y_PERCENT,
             )
         }
-        if (rect == null || !WindowBounds.isUsable(rect)) return
+        if (rect == null || !WindowBounds.isUsable(rect)) return null
 
         val occupied = visibleFreeformBounds(m, displayContent)
         val finalVisual = if (occupied.isEmpty()) {
@@ -340,17 +524,45 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             WindowCascade.avoidFlushOverlap(rect, occupied, screenW, screenH, WindowCascade.DEFAULT_STEP_DP * density)
         }
 
-        val scale = runCatching {
+        var scale = runCatching {
             val inj = m.getInjector?.invoke(options)
             (m.getFreeformScale?.invoke(inj) as? Float)?.takeIf { it > 0.05f && it < 2f }
-        }.getOrNull() ?: 1f
+        }.getOrNull()
+        if (scale == null && !targetPkg.isNullOrEmpty()) {
+            val refOpts = runCatching {
+                m.getMiuiActivityOptions?.invoke(null, context, targetPkg, true, false) as? ActivityOptions
+            }.getOrNull()
+            val refScale = refOpts?.let {
+                runCatching {
+                    val inj = m.getInjector?.invoke(it)
+                    (m.getFreeformScale?.invoke(inj) as? Float)?.takeIf { s -> s > 0.05f && s < 2f }
+                }.getOrNull()
+            }
+            if (refScale != null) {
+                scale = refScale
+                runCatching {
+                    m.getInjector?.invoke(options)?.let { m.setFreeformScale?.invoke(it, refScale) }
+                }
+            }
+        }
+        val effectiveScale = scale ?: 1f
 
-        val logicalW = (finalVisual.width / scale).roundToInt().coerceAtLeast(1)
-        val logicalH = (finalVisual.height / scale).roundToInt().coerceAtLeast(1)
+        val logicalW = (finalVisual.width / effectiveScale).roundToInt().coerceAtLeast(1)
+        val logicalH = (finalVisual.height / effectiveScale).roundToInt().coerceAtLeast(1)
         val left = finalVisual.left.roundToInt()
         val top = finalVisual.top.roundToInt()
         val logical = Rect(left, top, left + logicalW, top + logicalH)
-        runCatching { options.setLaunchBounds(logical) }
+        return if (runCatching { options.setLaunchBounds(logical) }.isSuccess) logical else null
+    }
+
+    private fun isPackageVisibleFreeform(m: Members, displayContent: Any?, pkg: String): Boolean {
+        val tda = runCatching { displayContent?.let { m.dcGetDefaultTda?.invoke(it) } }.getOrNull() ?: return false
+        val top = runCatching { m.tdaGetTopRootTaskInMode?.invoke(tda, FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) }.getOrNull()
+            ?: return false
+        val visible = runCatching { m.taskIsVisible?.invoke(top) == true }.getOrDefault(false)
+        if (!visible) return false
+        val topPkg = runCatching { m.taskGetBasePackageName?.invoke(top) as? String }.getOrNull()
+        return topPkg == pkg
     }
 
     private fun screenMetricsOf(m: Members, context: Context, displayContent: Any?): Triple<Float, Float, Float> {
@@ -458,6 +670,7 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
                 starterService = findField(starterCls, "mService"),
                 starterRoot = findField(starterCls, "mRootWindowContainer"),
                 atmContext = findField(atmCls, "mContext"),
+                atmRoot = runCatching { findField(atmCls, "mRootWindowContainer") }.getOrNull(),
                 atmFfms = ffmsField,
                 ffmsGetScale = ffmsField?.type?.let { t ->
                     runCatching { findMethod(t, "getFreeformScale", Int::class.javaPrimitiveType!!) }.getOrNull()
@@ -475,9 +688,11 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
                 taskInSplitScreen = runCatching { findMethod(taskCls, "inSplitScreenWindowingMode") }.getOrNull(),
                 taskIsVisible = runCatching { findMethod(taskCls, "isVisible") }.getOrNull(),
                 taskGetBounds = runCatching { findMethod(taskCls, "getBounds") }.getOrNull(),
+                taskSetBounds = runCatching { findMethod(taskCls, "setBounds", Rect::class.java) }.getOrNull(),
                 taskGetRootTaskId = runCatching { findMethod(taskCls, "getRootTaskId") }.getOrNull(),
                 taskAtmService = runCatching { findField(taskCls, "mAtmService") }.getOrNull(),
                 taskGetBasePackageName = runCatching { findMethod(taskCls, "getBasePackageName") }.getOrNull(),
+                taskGetDisplayContent = runCatching { findMethod(taskCls, "getDisplayContent") }.getOrNull(),
                 rwcGetDefaultDisplay = runCatching { findMethod(rwcCls, "getDefaultDisplay") }.getOrNull(),
                 dcIsKeyguardLocked = runCatching { findMethod(dcCls, "isKeyguardLocked") }.getOrNull(),
                 dcGetDisplayInfo = dcGetDisplayInfo,
@@ -562,6 +777,7 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         val starterService: Field,
         val starterRoot: Field,
         val atmContext: Field,
+        val atmRoot: Field?,
         val atmFfms: Field?,
         val ffmsGetScale: Method?,
         val arPackageName: Field,
@@ -577,9 +793,11 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         val taskInSplitScreen: Method?,
         val taskIsVisible: Method?,
         val taskGetBounds: Method?,
+        val taskSetBounds: Method?,
         val taskGetRootTaskId: Method?,
         val taskAtmService: Field?,
         val taskGetBasePackageName: Method?,
+        val taskGetDisplayContent: Method?,
         val rwcGetDefaultDisplay: Method?,
         val dcIsKeyguardLocked: Method?,
         val dcGetDisplayInfo: Method?,

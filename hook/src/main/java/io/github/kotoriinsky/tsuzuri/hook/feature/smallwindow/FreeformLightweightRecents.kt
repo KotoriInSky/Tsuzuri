@@ -31,11 +31,13 @@ internal object FreeformLightweightRecents {
 
     private const val RECENT_TASKS_CLS = "com.android.server.wm.RecentTasks"
     private const val TASK_CLS = "com.android.server.wm.Task"
+    private const val SNAPSHOT_CTRL_CLS = "com.android.server.wm.TaskSnapshotController"
     private const val LOG_LIMIT = 24
 
     private val seeded = AtomicBoolean(false)
     private val hiddenHits = AtomicInteger()
     private val promotedHits = AtomicInteger()
+    private val snapshotProtectedHits = AtomicInteger()
 
     /** 已作为正式任务存在于最近任务里的 taskId 集合。 */
     private val preExistingTasks = ConcurrentHashMap.newKeySet<Int>()
@@ -137,13 +139,101 @@ internal object FreeformLightweightRecents {
             }.onFailure { ctx.log(Log.WARN, "[$TAG] hook RecentTasks#isVisibleRecentTask 失败", it) }
         }
 
+        // 4. TaskSnapshotController#recordSnapshot(Task) — 保护已有全屏卡片快照，防止小窗退出后台时被小窗截图覆写导致展示不全
+        count += hookSnapshotProtect(ctx, m, taskCls, track)
+
         return count
+    }
+
+    /**
+     * 小窗关闭退出到后台时，HyperOS 会在切回全屏（`bounds = null`）前对小窗抓一张 `TaskSnapshot`
+     * （逻辑尺寸如 `1394x2408` 且带 `freeformScale = 0.7`），覆盖原有完好的全屏快照，导致最近任务卡片展示不全。
+     *
+     * 对原本已在后台存在全屏快照的任务（`existing.windowingMode == FULLSCREEN` 或曾作为正式任务入队且无旧小窗图），
+     * 以及本就不进卡片的轻量小窗任务，直接跳过小窗态抓图，保留原有完整全屏卡片。
+     */
+    private fun hookSnapshotProtect(
+        ctx: HookContext,
+        m: Members,
+        taskCls: Class<*>,
+        track: (XposedInterface.HookHandle) -> Unit,
+    ): Int {
+        val snapCls = runCatching { ctx.classLoader.loadClass(SNAPSHOT_CTRL_CLS) }.getOrNull() ?: return 0
+        val recordMethod = snapCls.declaredMethods.firstOrNull {
+            it.name == "recordSnapshot" &&
+                it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == taskCls
+        } ?: return 0
+        val getSnapshot3 = runCatching {
+            snapCls.declaredMethods.firstOrNull {
+                it.name == "getSnapshot" &&
+                    it.parameterTypes.size == 3 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[2] == Int::class.javaPrimitiveType
+            }?.apply { isAccessible = true }
+        }.getOrNull()
+        val snapGetWm = runCatching {
+            Class.forName("android.window.TaskSnapshot", false, ctx.classLoader)
+                .getMethod("getWindowingMode")
+        }.getOrNull()
+        recordMethod.isAccessible = true
+
+        return runCatching {
+            track(
+                ctx.module.hook(recordMethod).intercept { chain ->
+                    if (broken) return@intercept chain.proceed()
+                    val prefs = HookRegistry.prefs()
+                    if (!prefs.isEnabled(Catalog.FREEFORM_ENHANCE)) return@intercept chain.proceed()
+                    val self = chain.thisObject ?: return@intercept chain.proceed()
+                    val task = chain.args.firstOrNull() ?: return@intercept chain.proceed()
+
+                    val skip = runCatching {
+                        val wm = (m.taskGetWindowingMode.invoke(task) as? Int) ?: 0
+                        if (wm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) return@runCatching false
+                        val id = m.taskId.getInt(task)
+                        if (id <= 0) return@runCatching false
+
+                        // 1) 若原本已有全屏快照（内存缓存中存在且 windowingMode == FULLSCREEN），绝不用小窗截图覆写
+                        val existing = getSnapshot3?.invoke(self, id, 3, 0)
+                        val existingWm = existing?.let { snapGetWm?.invoke(it) as? Int }
+                        if (existingWm == FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN) {
+                            if (snapshotProtectedHits.incrementAndGet() <= LOG_LIMIT) {
+                                ctx.log(Log.INFO, "[$TAG] 保留原全屏卡片快照，跳过小窗覆写：task=$id pkg=${packageOf(m, task)}")
+                            }
+                            return@runCatching true
+                        }
+                        // 2) 冷后台原有正式任务（内存缓存已驱逐但磁盘保有原全屏快照），同样跳过小窗态覆写
+                        if (existing == null && id in preExistingTasks && id !in lightweightTasks) {
+                            if (snapshotProtectedHits.incrementAndGet() <= LOG_LIMIT) {
+                                ctx.log(Log.INFO, "[$TAG] 保留冷后台全屏卡片快照，跳过小窗覆写：task=$id pkg=${packageOf(m, task)}")
+                            }
+                            return@runCatching true
+                        }
+                        // 3) 轻量小窗且开启不进卡片时无需抓小窗快照
+                        val cfg = FreeformEnhance.from(prefs)
+                        if (cfg.ephemeralRecents && id in lightweightTasks &&
+                            FreeformEnhance.shouldHideFromRecents(cfg, packageOf(m, task), wasInRecentsBefore = false)
+                        ) {
+                            return@runCatching true
+                        }
+                        false
+                    }.getOrDefault(false)
+
+                    if (skip) null else chain.proceed()
+                },
+            )
+            1
+        }.onFailure {
+            ctx.log(Log.WARN, "[$TAG] hook $SNAPSHOT_CTRL_CLS#recordSnapshot 失败", it)
+        }.getOrDefault(0)
     }
 
     fun reset() {
         seeded.set(false)
         hiddenHits.set(0)
         promotedHits.set(0)
+        snapshotProtectedHits.set(0)
         preExistingTasks.clear()
         lightweightTasks.clear()
         members = null
