@@ -92,12 +92,114 @@ class FreeformEnhanceTest {
         assertTrue(cfg.jumpTextSearch)
         assertTrue(cfg.jumpInGame)
         assertTrue(cfg.jumpFromFreeform)
+        assertTrue(cfg.jumpShare)
         assertFalse(cfg.jumpToThird)
         assertTrue(cfg.jumpBlocklist.isEmpty())
         assertTrue(cfg.unlockNotifFreeform)
         assertTrue(cfg.followFanPlacement)
+        assertTrue(cfg.smoothIslandAnim)
         assertTrue(cfg.needsJumpHooks)
         assertTrue(cfg.needsNotifJumpHooks)
+        assertTrue(FreeformEnhance.shouldHideFromRecents(cfg, "com.example.calc", wasInRecentsBefore = false))
+        assertFalse(FreeformEnhance.shouldHideFromRecents(cfg, "com.tencent.mm", wasInRecentsBefore = true))
+    }
+
+    @Test fun jumpShareOpensChooserAndDirectShareTargetsButSkipsUtilityAndSameApp() {
+        val cfg = FreeformEnhance.from(Prefs(null))
+        // 从系统分享面板分享给微信
+        val fromChooser = FreeformJumpPolicy.decide(
+            cfg,
+            FreeformJumpPolicy.Request(
+                targetPackage = "com.tencent.mm",
+                targetClassName = "com.tencent.mm.ui.tools.ShareImgUI",
+                action = "android.intent.action.SEND",
+                callerPackage = "tv.danmaku.bili",
+                sourcePackage = "com.android.intentresolver",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+                callerIsSystem = true,
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.OpenFreeform(FreeformJumpPolicy.Reason.SHARE), fromChooser)
+
+        // 多图分享（应用直调）
+        val directMulti = FreeformJumpPolicy.decide(
+            cfg,
+            FreeformJumpPolicy.Request(
+                targetPackage = "com.tencent.mobileqq",
+                action = "android.intent.action.SEND_MULTIPLE",
+                callerPackage = "com.miui.gallery",
+                sourcePackage = "com.miui.gallery",
+                sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+                callerIsSystem = true,
+            ),
+        )
+        assertEquals(FreeformJumpPolicy.Decision.OpenFreeform(FreeformJumpPolicy.Reason.SHARE), directMulti)
+
+        // 系统无界面分享动作（小米互传 / 贴背屏）放行
+        assertEquals(
+            FreeformJumpPolicy.Decision.Pass,
+            FreeformJumpPolicy.decide(
+                cfg,
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.xiaomi.mishare.connectivity",
+                    action = "android.intent.action.SEND",
+                    callerPackage = "tv.danmaku.bili",
+                    sourcePackage = "com.android.intentresolver",
+                ),
+            ),
+        )
+        assertEquals(
+            FreeformJumpPolicy.Decision.Pass,
+            FreeformJumpPolicy.decide(
+                cfg,
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.xiaomi.subscreencenter",
+                    action = "android.intent.action.SEND",
+                    callerPackage = "tv.danmaku.bili",
+                    sourcePackage = "com.android.intentresolver",
+                ),
+            ),
+        )
+
+        // 分享给来源应用自身放行
+        assertEquals(
+            FreeformJumpPolicy.Decision.Pass,
+            FreeformJumpPolicy.decide(
+                cfg,
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.tencent.mm",
+                    action = "android.intent.action.SEND",
+                    callerPackage = "com.tencent.mm",
+                    sourcePackage = "com.android.intentresolver",
+                ),
+            ),
+        )
+
+        // 关闭开关或命中排除名单放行
+        assertEquals(
+            FreeformJumpPolicy.Decision.Pass,
+            FreeformJumpPolicy.decide(
+                cfg.copy(jumpShare = false),
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.tencent.mm",
+                    action = "android.intent.action.SEND",
+                    callerPackage = "tv.danmaku.bili",
+                    sourcePackage = "com.android.intentresolver",
+                ),
+            ),
+        )
+        assertEquals(
+            FreeformJumpPolicy.Decision.Pass,
+            FreeformJumpPolicy.decide(
+                cfg.copy(jumpBlocklist = setOf("com.tencent.mm")),
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.tencent.mm",
+                    action = "android.intent.action.SEND",
+                    callerPackage = "tv.danmaku.bili",
+                    sourcePackage = "com.android.intentresolver",
+                ),
+            ),
+        )
     }
 
     @Test fun jumpFromFreeformKeepsCrossAppInFreeformUnlessReturningToUnderFull() {

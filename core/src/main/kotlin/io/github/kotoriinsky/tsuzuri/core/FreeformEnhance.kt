@@ -23,10 +23,12 @@ object FreeformEnhance {
     const val PREF_JUMP_TEXT_SEARCH = "jump_text_search"
     const val PREF_JUMP_IN_GAME = "jump_in_game"
     const val PREF_JUMP_FROM_FREEFORM = "jump_from_freeform"
+    const val PREF_JUMP_SHARE = "jump_share"
     const val PREF_JUMP_TO_THIRD = "jump_to_third"
     const val PREF_JUMP_BLOCKLIST = "jump_blocklist"
     const val PREF_UNLOCK_NOTIF_FREEFORM = "unlock_notif_freeform"
     const val PREF_FOLLOW_FAN_PLACEMENT = "follow_fan_placement"
+    const val PREF_SMOOTH_ISLAND_ANIM = "smooth_island_anim"
 
     /** 仅清除临时拉起的小窗（打开小窗前原本已在最近任务里运行的保留）。 */
     const val SCOPE_TEMP_ONLY = "temp_only"
@@ -43,9 +45,11 @@ object FreeformEnhance {
     const val DEFAULT_JUMP_TEXT_SEARCH = true
     const val DEFAULT_JUMP_IN_GAME = true
     const val DEFAULT_JUMP_FROM_FREEFORM = true
+    const val DEFAULT_JUMP_SHARE = true
     const val DEFAULT_JUMP_TO_THIRD = false
     const val DEFAULT_UNLOCK_NOTIF_FREEFORM = true
     const val DEFAULT_FOLLOW_FAN_PLACEMENT = true
+    const val DEFAULT_SMOOTH_ISLAND_ANIM = true
 
     /** 永不应因「即用即走」被移除的系统核心包。 */
     val PROTECTED_PACKAGES: Set<String> = setOf(
@@ -108,10 +112,12 @@ object FreeformEnhance {
         val jumpTextSearch: Boolean = DEFAULT_JUMP_TEXT_SEARCH,
         val jumpInGame: Boolean = DEFAULT_JUMP_IN_GAME,
         val jumpFromFreeform: Boolean = DEFAULT_JUMP_FROM_FREEFORM,
+        val jumpShare: Boolean = DEFAULT_JUMP_SHARE,
         val jumpToThird: Boolean = DEFAULT_JUMP_TO_THIRD,
         val jumpBlocklist: Set<String> = emptySet(),
         val unlockNotifFreeform: Boolean = DEFAULT_UNLOCK_NOTIF_FREEFORM,
         val followFanPlacement: Boolean = DEFAULT_FOLLOW_FAN_PLACEMENT,
+        val smoothIslandAnim: Boolean = DEFAULT_SMOOTH_ISLAND_ANIM,
     ) {
         /** 是否启用任一迷你小窗增强手势。 */
         val needsMiniHooks: Boolean
@@ -119,11 +125,11 @@ object FreeformEnhance {
 
         /** 是否启用任一 system_server 侧小窗跳转规则。 */
         val needsJumpHooks: Boolean
-            get() = jumpToSettings || jumpTextSearch || jumpInGame || jumpFromFreeform || jumpToThird
+            get() = jumpToSettings || jumpTextSearch || jumpInGame || jumpFromFreeform || jumpShare || jumpToThird
 
         /** 是否启用任一 SystemUI 侧通知 / 超级岛下拉小窗增强。 */
         val needsNotifJumpHooks: Boolean
-            get() = unlockNotifFreeform || followFanPlacement
+            get() = unlockNotifFreeform || followFanPlacement || smoothIslandAnim
     }
 
     fun from(prefs: Prefs): Config {
@@ -162,6 +168,10 @@ object FreeformEnhance {
                 Keys.pref(f, PREF_JUMP_FROM_FREEFORM),
                 DEFAULT_JUMP_FROM_FREEFORM,
             ),
+            jumpShare = prefs.rawBoolean(
+                Keys.pref(f, PREF_JUMP_SHARE),
+                DEFAULT_JUMP_SHARE,
+            ),
             jumpToThird = prefs.rawBoolean(
                 Keys.pref(f, PREF_JUMP_TO_THIRD),
                 DEFAULT_JUMP_TO_THIRD,
@@ -175,8 +185,26 @@ object FreeformEnhance {
                 Keys.pref(f, PREF_FOLLOW_FAN_PLACEMENT),
                 DEFAULT_FOLLOW_FAN_PLACEMENT,
             ),
+            smoothIslandAnim = prefs.rawBoolean(
+                Keys.pref(f, PREF_SMOOTH_ISLAND_ANIM),
+                DEFAULT_SMOOTH_ISLAND_ANIM,
+            ),
         )
     }
+
+    /**
+     * 判定一个轻量小窗任务是否应当从「最近任务卡片」中隐藏（包含任意入口呼出的小窗）。
+     *
+     * 语义与 [shouldRemoveOnClose] 保持单一真相：
+     * - `SCOPE_TEMP_ONLY`：仅新以小窗拉起（打开前不在最近任务里）的任务隐藏；原本已在后台的保留原卡；
+     * - `SCOPE_ALL`：任意小窗均不显示卡片；
+     * - 一旦该任务转为全屏，由调用方解除轻量标记并恢复显示在最近任务中。
+     */
+    fun shouldHideFromRecents(
+        config: Config,
+        packageName: String?,
+        wasInRecentsBefore: Boolean,
+    ): Boolean = shouldRemoveOnClose(config, packageName, wasInRecentsBefore)
 
     /**
      * 判定一个刚刚通过「关闭」退出的小窗是否应当从最近任务移除。

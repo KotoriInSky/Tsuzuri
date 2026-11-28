@@ -13,7 +13,16 @@ import kotlin.math.roundToLong
 object CapsuleBehavior {
     const val PREF_AI_CAPSULE = "ai_capsule"
     const val PREF_PORTAL_CAPSULE = "portal_capsule"
+    const val PREF_OUTSIDE_ACTION = "outside_action"
     const val PREF_TIMEOUT_SECONDS = "timeout_seconds"
+
+    /** 点击胶囊外空白区域时，胶囊平滑退让收缩为贴边图标；点图标重新展开。 */
+    const val OUTSIDE_COLLAPSE_ICON = "collapse_icon"
+
+    /** 点击胶囊外空白区域时，保持完整胶囊形态不关闭，仅按超时退出。 */
+    const val OUTSIDE_KEEP = "keep"
+
+    const val DEFAULT_OUTSIDE_ACTION = OUTSIDE_COLLAPSE_ICON
 
     const val MIN_TIMEOUT_SECONDS = 3f
     const val MAX_TIMEOUT_SECONDS = 60f
@@ -47,6 +56,16 @@ object CapsuleBehavior {
     fun isPortalTimeoutExitEnabled(prefs: Prefs): Boolean =
         prefs.isEnabled(Catalog.SUGGESTION_CAPSULE) &&
             prefs.rawBoolean(Keys.pref(Catalog.SUGGESTION_CAPSULE, PREF_PORTAL_CAPSULE), true)
+
+    /** 点击胶囊周围空白区域时的行为（[OUTSIDE_COLLAPSE_ICON] / [OUTSIDE_KEEP]）。 */
+    fun outsideAction(prefs: Prefs): String =
+        prefs.rawString(Keys.pref(Catalog.SUGGESTION_CAPSULE, PREF_OUTSIDE_ACTION), DEFAULT_OUTSIDE_ACTION)
+            .takeIf { it == OUTSIDE_COLLAPSE_ICON || it == OUTSIDE_KEEP }
+            ?: DEFAULT_OUTSIDE_ACTION
+
+    /** 点击胶囊周围区域时是否退让收缩为贴边图标。 */
+    fun shouldCollapseOnOutsideTap(prefs: Prefs): Boolean =
+        outsideAction(prefs) == OUTSIDE_COLLAPSE_ICON
 
     /** 小爱建议胶囊实际生效停留时长；未启用统一管理时回退 [fallbackMs]。 */
     fun effectiveAiTimeoutMs(prefs: Prefs, fallbackMs: Long = DEFAULT_TIMEOUT_MS): Long {

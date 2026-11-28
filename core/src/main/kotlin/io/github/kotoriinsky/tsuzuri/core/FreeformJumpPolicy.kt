@@ -75,8 +75,35 @@ object FreeformJumpPolicy {
         "com.miui.securitycore",
     )
 
+    /** 系统分享动作（含单条分享与多图/多文件分享）。 */
+    val SHARE_ACTIONS: Set<String> = setOf(
+        "android.intent.action.SEND",
+        "android.intent.action.SEND_MULTIPLE",
+    )
+
+    /** 发出系统分享目标启动的分享面板包名。 */
+    private val SHARE_CHOOSER_PACKAGES: Set<String> = setOf(
+        "com.android.intentresolver",
+        "android",
+    )
+
+    /** 无独立应用界面或需保持原生弹层的系统分享目标（互传 / 贴背屏 / 蓝牙 / 打印等），不进小窗。 */
+    private val SKIP_SHARE_TARGET_PACKAGES: Set<String> = setOf(
+        "com.xiaomi.mishare.connectivity",
+        "com.xiaomi.subscreencenter",
+        "com.android.printspooler",
+        "com.android.bluetooth",
+        "com.android.nfc",
+        "com.xiaomi.mirror",
+        "com.xiaomi.aiasst.vision",
+        "com.miui.contentextension",
+        "com.miui.tsmclient",
+        "com.google.android.gms",
+    )
+
     enum class Reason {
         FROM_FREEFORM,
+        SHARE,
         TO_SETTINGS,
         TEXT_SEARCH,
         IN_GAME,
@@ -123,6 +150,25 @@ object FreeformJumpPolicy {
         if (originPkg != null && originPkg in config.jumpBlocklist) return Decision.Pass
         if (req.callerPackage != null && req.callerPackage in config.jumpBlocklist) return Decision.Pass
 
+        val action = req.action
+        // 0. 分享小窗（优先于 callerIsSystem：系统分享面板 com.android.intentresolver 属于系统包）
+        if (config.jumpShare && action != null && action in SHARE_ACTIONS) {
+            if (req.targetPackage !in SKIP_SHARE_TARGET_PACKAGES) {
+                val fromChooser = req.sourcePackage in SHARE_CHOOSER_PACKAGES
+                val shareOrigin = if (fromChooser) req.callerPackage else originPkg
+                val sameAsOrigin = shareOrigin != null && shareOrigin == req.targetPackage
+                val sameAsUnderFull = !fromChooser && req.underFullPackage != null && req.targetPackage == req.underFullPackage
+                if (fromChooser) {
+                    if (!sameAsOrigin) {
+                        return Decision.OpenFreeform(Reason.SHARE, forceNewTask = true)
+                    }
+                } else if (!req.sourceIsHome && !req.callerIsLauncher && !sameAsOrigin && !sameAsUnderFull && shareOrigin != null) {
+                    return Decision.OpenFreeform(Reason.SHARE, forceNewTask = true)
+                }
+            }
+            return Decision.Pass
+        }
+
         // 1. 小窗内跨应用跳转保持小窗（同包已由 HyperOS 原生 + FreeformTrampolinePlacement 处理）
         if (config.jumpFromFreeform && req.sourceWindowingMode == WINDOWING_MODE_FREEFORM) {
             if (originPkg != null && originPkg != req.targetPackage) {
@@ -140,7 +186,6 @@ object FreeformJumpPolicy {
             return Decision.Pass
         }
 
-        val action = req.action
         // 2. 应用内跳系统设置走小窗
         if (config.jumpToSettings && action != null && action.startsWith("android.settings.")) {
             if (action !in SKIP_SETTINGS_ACTIONS &&

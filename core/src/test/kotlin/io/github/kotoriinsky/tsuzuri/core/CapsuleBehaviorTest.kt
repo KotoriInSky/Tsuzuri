@@ -65,6 +65,33 @@ class CapsuleBehaviorTest {
     }
 
     @Test
+    fun outsideActionDefaultsToCollapseIconAndHandlesKeepOrInvalid() {
+        val empty = Prefs(MapStore(emptyMap()))
+        assertEquals(CapsuleBehavior.OUTSIDE_COLLAPSE_ICON, CapsuleBehavior.outsideAction(empty))
+        assertTrue(CapsuleBehavior.shouldCollapseOnOutsideTap(empty))
+
+        val keep = Prefs(
+            MapStore(
+                mapOf(
+                    Keys.pref(Catalog.SUGGESTION_CAPSULE, CapsuleBehavior.PREF_OUTSIDE_ACTION) to CapsuleBehavior.OUTSIDE_KEEP,
+                ),
+            ),
+        )
+        assertEquals(CapsuleBehavior.OUTSIDE_KEEP, CapsuleBehavior.outsideAction(keep))
+        assertFalse(CapsuleBehavior.shouldCollapseOnOutsideTap(keep))
+
+        val invalid = Prefs(
+            MapStore(
+                mapOf(
+                    Keys.pref(Catalog.SUGGESTION_CAPSULE, CapsuleBehavior.PREF_OUTSIDE_ACTION) to "unknown_value",
+                ),
+            ),
+        )
+        assertEquals(CapsuleBehavior.OUTSIDE_COLLAPSE_ICON, CapsuleBehavior.outsideAction(invalid))
+        assertTrue(CapsuleBehavior.shouldCollapseOnOutsideTap(invalid))
+    }
+
+    @Test
     fun enablingPortalCapsuleCapabilityFromOffDoesNotEnableUnrelatedLookChildren() {
         val empty = Prefs(MapStore(emptyMap()))
         val writes = CapsuleBehavior.enablePortalCapabilityWrites(empty, "capsule")

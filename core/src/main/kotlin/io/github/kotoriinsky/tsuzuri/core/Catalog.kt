@@ -1171,6 +1171,13 @@ object Catalog {
                     group = "freeform_jump",
                 ),
                 PrefSpec.Toggle(
+                    key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_SHARE),
+                    labelKey = "pref.freeform_enhance.jump_share",
+                    hintKey = "pref.freeform_enhance.jump_share.hint",
+                    default = FreeformEnhance.DEFAULT_JUMP_SHARE,
+                    group = "freeform_jump",
+                ),
+                PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_TO_THIRD),
                     labelKey = "pref.freeform_enhance.jump_to_third",
                     hintKey = "pref.freeform_enhance.jump_to_third.hint",
@@ -1195,6 +1202,13 @@ object Catalog {
                     labelKey = "pref.freeform_enhance.follow_fan_placement",
                     hintKey = "pref.freeform_enhance.follow_fan_placement.hint",
                     default = FreeformEnhance.DEFAULT_FOLLOW_FAN_PLACEMENT,
+                    group = "freeform_jump",
+                ),
+                PrefSpec.Toggle(
+                    key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_SMOOTH_ISLAND_ANIM),
+                    labelKey = "pref.freeform_enhance.smooth_island_anim",
+                    hintKey = "pref.freeform_enhance.smooth_island_anim.hint",
+                    default = FreeformEnhance.DEFAULT_SMOOTH_ISLAND_ANIM,
                     group = "freeform_jump",
                 ),
                 PrefSpec.Toggle(
@@ -1728,6 +1742,21 @@ object Catalog {
                     labelKey = "pref.suggestion_capsule.portal_capsule",
                     hintKey = "pref.suggestion_capsule.portal_capsule.hint",
                     default = true,
+                ),
+                PrefSpec.Choice(
+                    key = p(SUGGESTION_CAPSULE, CapsuleBehavior.PREF_OUTSIDE_ACTION),
+                    labelKey = "pref.suggestion_capsule.outside_action",
+                    default = CapsuleBehavior.DEFAULT_OUTSIDE_ACTION,
+                    options = listOf(
+                        PrefSpec.Choice.Option(
+                            CapsuleBehavior.OUTSIDE_COLLAPSE_ICON,
+                            "pref.suggestion_capsule.outside_action.collapse_icon",
+                        ),
+                        PrefSpec.Choice.Option(
+                            CapsuleBehavior.OUTSIDE_KEEP,
+                            "pref.suggestion_capsule.outside_action.keep",
+                        ),
+                    ),
                 ),
                 PrefSpec.Slider(
                     key = p(SUGGESTION_CAPSULE, CapsuleBehavior.PREF_TIMEOUT_SECONDS),
