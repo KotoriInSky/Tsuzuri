@@ -14,6 +14,7 @@ import io.github.kotoriinsky.tsuzuri.core.PasscodeIsland
 import io.github.kotoriinsky.tsuzuri.hook.feature.passcodeisland.PasscodeIslandPresenter
 import io.github.kotoriinsky.tsuzuri.hook.feature.passcodeisland.PasscodeIslandWatcher
 import io.github.kotoriinsky.tsuzuri.hook.feature.copydirect.CopyDirectEngine
+import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.AiCapsuleTimeout
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.AppSuggestion
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.DimTouchObserver
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.ScreenOnSuggestion
@@ -32,6 +33,7 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalPressSnapshotTrig
 import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalCatcherShadow
 import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalCapsuleStyle
 import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalCapsuleFilter
+import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalCapsuleTimeout
 import io.github.kotoriinsky.tsuzuri.hook.feature.screenrecognition.RecognitionBubbleStyle
 import io.github.kotoriinsky.tsuzuri.hook.feature.globalrecognition.GlobalRecognitionHost
 import io.github.kotoriinsky.tsuzuri.hook.feature.globalrecognition.GlobalRecognitionTrigger
@@ -90,6 +92,7 @@ object HookRegistry {
         PortalCatcherShadow,
         PortalCapsuleStyle,
         PortalCapsuleFilter,
+        PortalCapsuleTimeout,
         RecognitionBubbleStyle,
         // 全局识别：SystemUI 受理磁贴、传送门截屏开窗，同一个键按进程各装一份
         GlobalRecognitionTrigger,
@@ -102,6 +105,7 @@ object HookRegistry {
         PasscodeIslandServerFeature,
         PasscodeIslandUiFeature,
         CopyDirectEngine,
+        AiCapsuleTimeout,
         AppSuggestion(Catalog.CONTEXT_INSTALL),
         AppSuggestion(Catalog.CONTEXT_MUSIC),
         ListenPickerFilter,

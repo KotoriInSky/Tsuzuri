@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
+import io.github.kotoriinsky.tsuzuri.core.CapsuleBehavior
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.CopyDirect
 import io.github.kotoriinsky.tsuzuri.core.Keys
@@ -321,7 +322,8 @@ object CopyDirectEngine : Feature(Catalog.require(Catalog.PASSCODE_ISLAND)) {
         if (shareOnly && !current.sameAppShare) return true
         val id = "tsuzuri-copy:" + java.util.UUID.randomUUID()
         val clickIntent = if (shareOnly) shareIntent(text) else chosen
-        val seconds = (PasscodeIsland.timeoutMs(prefs.rawFloatOrNull(Keys.pref(Catalog.PASSCODE_ISLAND, "timeout_seconds"))) / 1000).toInt()
+        val fallbackTimeoutMs = PasscodeIsland.timeoutMs(prefs.rawFloatOrNull(Keys.pref(Catalog.PASSCODE_ISLAND, "timeout_seconds")))
+        val seconds = (CapsuleBehavior.effectiveAiTimeoutMs(prefs, fallbackTimeoutMs) / 1000L).toInt().coerceAtLeast(1)
         main.post {
             if (config != current || !bridge.allowed(permissionPackage, category)) {
                 if (!config.enabled) resume()

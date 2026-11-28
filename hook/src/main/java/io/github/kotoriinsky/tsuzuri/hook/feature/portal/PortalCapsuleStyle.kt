@@ -21,6 +21,7 @@ import android.view.animation.PathInterpolator
 import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.TextView
+import io.github.kotoriinsky.tsuzuri.core.CapsuleBehavior
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.PasscodeIsland
@@ -61,9 +62,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
     private class Session(owner: Any, val bridge: PortalCapsuleCompat) {
         val owner = WeakReference(owner)
         val originalWindow = WindowManager.LayoutParams().apply { copyFrom(bridge.params(owner)) }
-        var touching = false
         var hasResults = false
-        var timer: Runnable? = null
         var insets: PortalCapsuleCompat.InsetsHandle? = null
     }
 
@@ -216,6 +215,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             })
             if (!loading && !session.hasResults) {
                 session.hasResults = true
+                PortalCapsuleTimer.markResults(owner)
                 arm(session, ctx)
                 ctx.log(Log.INFO, "传送门胶囊显示 count=${ready.size} anchor=bottom_end timeout=${timeout() / 1000}s")
             }
@@ -278,7 +278,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             val owner = chain.thisObject!!
             val session = sessions[owner]
             if (!active || session == null) return@intercept chain.proceed()
-            session.timer?.let(main::removeCallbacks)
+            PortalCapsuleTimer.cancel(owner)
             if (!bridge.isFinishing(owner)) {
                 bridge.beginHide(owner)
                 val root = bridge.root(owner)
@@ -293,13 +293,14 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             null
         })
         track(ctx.module.hook(bridge.touchMethod).intercept { chain ->
-            val session = sessions[chain.thisObject]
+            val owner = chain.thisObject!!
+            val session = sessions[owner]
             val event = chain.args[0] as MotionEvent
             if (active && session != null) {
                 when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { session.touching = true; session.timer?.let(main::removeCallbacks) }
+                    MotionEvent.ACTION_DOWN -> PortalCapsuleTimer.setTouching(owner, true)
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        session.touching = false
+                        PortalCapsuleTimer.setTouching(owner, false)
                         if (session.hasResults) arm(session, ctx)
                     }
                     // 固定停靠，避免原生按旧顶部坐标拖动把底部锚点反向移动。
@@ -310,7 +311,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         })
         track(ctx.module.hook(bridge.destroyMethod).intercept { chain ->
             if (bridge.isSplash(chain.thisObject!!)) sessions.remove(chain.thisObject)?.let { session ->
-                session.timer?.let(main::removeCallbacks)
+                PortalCapsuleTimer.cancel(chain.thisObject!!)
                 session.insets?.let { runCatching { bridge.restoreTouches(it) } }
             }
             chain.proceed()
@@ -318,15 +319,23 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         return InstallReport(installedHooks, notes = listOf("收起组件含动态附加卡，统一单行/动画/右下停靠/复制直达停留时长"))
     }
 
-    private fun timeout() = PasscodeIsland.timeoutMs(HookRegistry.prefs().rawFloatOrNull(Keys.pref(Catalog.PASSCODE_ISLAND, "timeout_seconds")))
+    private fun timeout(): Long {
+        val prefs = HookRegistry.prefs()
+        val fallback = PasscodeIsland.timeoutMs(prefs.rawFloatOrNull(Keys.pref(Catalog.PASSCODE_ISLAND, "timeout_seconds")))
+        return CapsuleBehavior.effectivePortalTimeoutMs(prefs, fallback)
+    }
+
     private fun arm(session: Session, ctx: HookContext) {
-        session.timer?.let(main::removeCallbacks)
-        session.timer = Runnable {
-            val owner = session.owner.get() ?: return@Runnable
-            if (!active || session.touching || session.bridge.isFinishing(owner)) return@Runnable
-            ctx.log(Log.INFO, "传送门胶囊闲置收起 expired=1")
-            runCatching { session.bridge.hideMethod.invoke(owner, true) }
-        }.also { main.postDelayed(it, timeout()) }
+        val owner = session.owner.get() ?: return
+        PortalCapsuleTimer.arm(
+            owner = owner,
+            timeoutMs = timeout(),
+            shouldExpire = { current -> active && !session.bridge.isFinishing(current) },
+            onExpire = { current ->
+                ctx.log(Log.INFO, "传送门胶囊闲置收起 expired=1")
+                runCatching { session.bridge.hideMethod.invoke(current, true) }
+            },
+        )
     }
 
     private fun copyParams(params: ViewGroup.LayoutParams): ViewGroup.LayoutParams = when (params) {
@@ -402,7 +411,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
     override fun uninstall() {
         active = false
         val previousSessions = sessions.values.toList()
-        previousSessions.forEach { it.timer?.let(main::removeCallbacks) }
+        previousSessions.forEach { it.owner.get()?.let(PortalCapsuleTimer::cancel) }
         sessions.clear()
         val previous = styled.values.toList()
         styled.clear()

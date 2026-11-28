@@ -49,7 +49,14 @@ class ContextCapsuleCompat private constructor(private val loader: ClassLoader, 
     }
 
     /** [iconDrawable] 为「包名:资源名」，走小爱 IconLoader 的 pkg_drawable；与 [iconPackage] 二选一。 */
-    fun show(id: String, title: String, source: String, iconPackage: String?, iconDrawable: String? = null) {
+    fun show(
+        id: String,
+        title: String,
+        source: String,
+        iconPackage: String?,
+        iconDrawable: String? = null,
+        aliveSeconds: Int = 10,
+    ) {
         val card = JSONObject().put("title", JSONObject().put("text", title))
         if (iconPackage != null) card.put("startIcon", JSONObject().put("type", "application").put("value", iconPackage))
         else if (iconDrawable != null) card.put("startIcon", JSONObject().put("type", "pkg_drawable").put("value", iconDrawable))
@@ -57,7 +64,7 @@ class ContextCapsuleCompat private constructor(private val loader: ClassLoader, 
             .put("position", JSONObject().put("category", "global"))
             .put("settings", JSONObject().put("source_package", source))
         val data = JSONObject().put("cueId", id).put("eventId", id).put("category", id)
-            .put("type", "action").put("aliveTime", 10).put("display", display).put("support_aggregate", false)
+            .put("type", "action").put("aliveTime", aliveSeconds.coerceAtLeast(1)).put("display", display).put("support_aggregate", false)
         show.invoke(readyManager(), listOf(fromJson.invoke(null, data.toString())))
     }
 

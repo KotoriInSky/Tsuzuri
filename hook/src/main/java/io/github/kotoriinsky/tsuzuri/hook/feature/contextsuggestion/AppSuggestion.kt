@@ -23,10 +23,12 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.TextView
+import io.github.kotoriinsky.tsuzuri.core.CapsuleBehavior
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.ContextSuggestion
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
+import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
 import io.github.kotoriinsky.tsuzuri.hook.InstallReport
 import io.github.kotoriinsky.tsuzuri.hook.compat.ContextCapsuleCompat
 import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.SystemUiEnv
@@ -163,11 +165,13 @@ class AppSuggestion(private val scene: String) : Feature(Catalog.require(scene))
         val id = "$prefix${UUID.randomUUID()}"
         dismissAll()
         pending[id] = launch!!
-        runCatching { compat.show(id, title, foreground, pkg) }.onFailure {
+        val timeoutMs = CapsuleBehavior.effectiveAiTimeoutMs(HookRegistry.prefs(), 10_000L)
+        val seconds = (timeoutMs / 1000L).toInt().coerceAtLeast(1)
+        runCatching { compat.show(id, title, foreground, pkg, aliveSeconds = seconds) }.onFailure {
             pending.remove(id)
             hook?.log(Log.WARN, "场景建议展示失败：${it.javaClass.simpleName}")
         }
-        main.postDelayed({ pending.remove(id) }, 12_000)
+        main.postDelayed({ pending.remove(id) }, maxOf(timeoutMs + 2_000L, 12_000L))
     }
 
     /** 长按胶囊：列出已安装的白名单应用，点哪个开哪个。「打开方式」框拉不起时退回应用悬浮层列表。 */

@@ -11,10 +11,12 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import io.github.kotoriinsky.tsuzuri.core.CapsuleBehavior
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.ContextSuggestion
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
+import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
 import io.github.kotoriinsky.tsuzuri.hook.InstallReport
 import io.github.kotoriinsky.tsuzuri.hook.compat.ContextCapsuleCompat
 import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.SystemUiEnv
@@ -93,12 +95,14 @@ internal object ScreenOnSuggestion : Feature(Catalog.require(Catalog.CONTEXT_SCR
         val id = "${ContextSuggestion.CUE_PREFIX}${ContextSuggestion.SCREEN_ON}.${UUID.randomUUID()}"
         cue = id
         source = foreground
-        runCatching { compat.show(id, "临时开启屏幕常亮", foreground, null, ScreenOnStatus.ICON_DRAWABLE) }.onFailure {
+        val timeoutMs = CapsuleBehavior.effectiveAiTimeoutMs(HookRegistry.prefs(), 10_000L)
+        val seconds = (timeoutMs / 1000L).toInt().coerceAtLeast(1)
+        runCatching { compat.show(id, "临时开启屏幕常亮", foreground, null, ScreenOnStatus.ICON_DRAWABLE, seconds) }.onFailure {
             cue = null
             source = null
             hook?.log(Log.WARN, "常亮胶囊展示失败：${it.javaClass.simpleName}")
         }
-        main.postDelayed({ if (cue == id) { cue = null; source = null } }, 12_000)
+        main.postDelayed({ if (cue == id) { cue = null; source = null } }, maxOf(timeoutMs + 2_000L, 12_000L))
     }
 
     private fun activate(id: String) {
