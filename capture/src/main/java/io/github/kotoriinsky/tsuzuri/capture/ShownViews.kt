@@ -29,11 +29,14 @@ internal class ShownViews private constructor(val nodes: List<Node>, private val
 
     /**
      * [rect] 是屏幕坐标的可见矩形；[index] 是先序号，[end] 是子树最后一个节点的先序号。
-     * [content] 是图片实际画出来的范围（ImageView 按 imageMatrix 换算，与 [rect] 取交集），其余控件等于 [rect]。
+     * [content] 延迟计算图片实际画出来的范围（避免在整棵树遍历阶段就对所有节点做 matrix/drawn 重绘）。
      */
-    class Node(val view: View, val rect: Rect, val content: Rect, val depth: Int, val index: Int) {
+    class Node(val view: View, val rect: Rect, val depth: Int, val index: Int) {
         var end = index
             internal set
+        private var computedContent: Rect? = null
+        val content: Rect
+            get() = computedContent ?: contentRect(view, rect).also { computedContent = it }
     }
 
     /** 先序号大于某个节点子树末尾的遮挡，才画在它上面。 */
@@ -70,26 +73,33 @@ internal class ShownViews private constructor(val nodes: List<Node>, private val
             var truncated = false
             fun visit(v: View, depth: Int, alpha: Float) {
                 if (truncated) return
-                if (android.os.SystemClock.uptimeMillis() > deadline) { truncated = true; return }
+                if ((nodes.size and 31) == 0 && android.os.SystemClock.uptimeMillis() > deadline) {
+                    truncated = true
+                    return
+                }
                 val visible = Rect()
                 if (!v.isShown || !v.getGlobalVisibleRect(visible)) return
                 // getGlobalVisibleRect 相对所在窗口；加上窗口在屏幕上的位置
                 visible.offset(origin[0], origin[1])
-                val node = Node(v, visible, contentRect(v, visible), depth, nodes.size)
+                val node = Node(v, visible, depth, nodes.size)
                 nodes += node
                 val a = alpha * v.alpha * v.transitionAlpha
                 if (a >= 0.99f && v.background?.opacity == PixelFormat.OPAQUE) occluders += Occluder(node.index, visible)
                 if (v is ViewGroup) for (i in 0 until v.childCount) visit(v.getChildAt(i), depth + 1, a)
                 node.end = nodes.size - 1
             }
-            for (root in WindowInspector.getGlobalWindowViews()) {
-                if (!root.isAttachedToWindow || !root.isShown) continue
-                val lp = root.layoutParams as? WindowManager.LayoutParams
-                val page = lp?.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION
-                val dims = lp != null && lp.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0 && lp.dimAmount > 0f
-                if ((page || dims) && nodes.isNotEmpty()) {
-                    occluders += Occluder(nodes.size, Rect(Int.MIN_VALUE / 2, Int.MIN_VALUE / 2, Int.MAX_VALUE / 2, Int.MAX_VALUE / 2))
-                }
+            val visibleRoots = WindowInspector.getGlobalWindowViews().filter { it.isAttachedToWindow && it.isShown }
+            // 直接从最顶层的全屏 Activity 主窗或压暗弹窗开始遍历：它之前的底窗 100% 被遮挡，
+            // 跳过底窗可避免在多 Activity 栈里把时间预算全耗在不可见旧页面上。
+            var startIdx = 0
+            for (i in visibleRoots.indices) {
+                val lp = visibleRoots[i].layoutParams as? WindowManager.LayoutParams ?: continue
+                val page = lp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION
+                val dims = (lp.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && lp.dimAmount > 0f
+                if (page || dims) startIdx = i
+            }
+            for (i in startIdx until visibleRoots.size) {
+                val root = visibleRoots[i]
                 root.getLocationOnScreen(origin)
                 visit(root, 0, 1f)
             }

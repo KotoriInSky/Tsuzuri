@@ -51,8 +51,9 @@ object SourceImageServer {
     /** 回传位图长边上限。 */
     private const val MAX_SIDE = 4096
 
-    /** 列图片在主线程上的时间上限：超时就把已找到的先回去，不拖住来源应用。 */
-    private const val LIST_BUDGET_MS = 40L
+    /** 列图片在主线程上的总时间上限与树遍历子预算（传送门侧总超时 500ms，留足余量且绝不出现遍历完立刻 break 返回 0 张）。 */
+    private const val LIST_BUDGET_MS = 140L
+    private const val COLLECT_BUDGET_MS = 75L
 
     /** 控件露出不到自身面积的这个比例就不列（与 Flyme 识屏同一门槛，`IMAGE_ON_SCREEN_THRESHOLD`）。 */
     private const val MIN_VISIBLE_RATIO = 0.6f
@@ -559,28 +560,32 @@ object SourceImageServer {
         val foreign = LinkedHashSet<String>()
         var videos = 0
         var covered = 0
-        // 遍历与判断共用一份时间预算：超时就把已找到的先回去
+        // 遍历与筛选分阶段预算：即便复杂信息流树遍历触顶，筛选阶段仍保有独立时间，不再第一圈直接 break 返回 0 张
         val deadline = t0 + LIST_BUDGET_MS
-        val (shown, cut) = ShownViews.collect(deadline)
+        val collectDeadline = t0 + COLLECT_BUDGET_MS
+        val (shown, cut) = ShownViews.collect(collectDeadline)
         var truncated = cut
         for (n in shown.nodes) {
             if (android.os.SystemClock.uptimeMillis() > deadline) { truncated = true; break }
             val v = n.view
-            val visible = n.content
-            val w = visible.width()
-            val h = visible.height()
+            val rawW = n.rect.width()
+            val rawH = n.rect.height()
             WebImages.foreignWebViewName(v)?.let { foreign += it }
             // 被上层盖住的不列：大图查看器底下的列表页
             if (WebImages.isSupportedWebView(v)) { if (shown.mostlyExposed(n, MIN_VISIBLE_RATIO)) webViews += v else covered++; continue }
             val isVideo = VideoFrames.isVideo(v)
+            if (rawW < minSide || rawH < minSide) continue
+            if (rawW.toLong() * rawH < v.width.toLong() * v.height * MIN_VISIBLE_RATIO) continue
+            // 先按控件粗框筛掉无关节点，只对真正带图片内容的候选才计算精细 contentRect（避免无谓 drawn 重绘）
+            if (!isVideo && !DrawableBitmapFinder.hasVisualContent(v)) continue
+            if (shown.exposedArea(n) < v.width.toLong() * v.height * MIN_VISIBLE_RATIO) { covered++; continue }
+            val visible = n.content
+            val w = visible.width()
+            val h = visible.height()
             if (w >= minSide && h >= minSide &&
                 (w.toLong() * h <= screenArea * MAX_SCREEN_RATIO || v is ImageView || isVideo) &&
-                n.rect.width().toLong() * n.rect.height() >= v.width.toLong() * v.height * MIN_VISIBLE_RATIO &&
                 found.none { it == visible }
             ) {
-                // 视频控件不看 Drawable：画面在它自己的缓冲里；同时纳入 AnimatedImageDrawable / GifDrawable / 大图查看器
-                if (!isVideo && !DrawableBitmapFinder.hasVisualContent(v)) continue
-                if (shown.exposedArea(n) < v.width.toLong() * v.height * MIN_VISIBLE_RATIO) { covered++; continue }
                 found += Rect(visible)
                 if (isVideo) videos++
             }

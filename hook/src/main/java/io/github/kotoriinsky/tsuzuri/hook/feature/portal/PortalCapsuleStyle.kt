@@ -119,6 +119,8 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                 if (loadingParams != null) loading.layoutParams = RelativeLayout.LayoutParams(loadingParams).apply {
                     addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
                     addRule(RelativeLayout.ALIGN_PARENT_END)
+                    topMargin = 0
+                    bottomMargin = 0
                 }
             }
             val params = bridge.params(owner)
