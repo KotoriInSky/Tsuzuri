@@ -143,6 +143,9 @@ internal object PickupIslandPresenter {
         }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 打开 ${s.pkg} 失败", it) }
     }
 
+    /** 这条通知是不是我们挂着的取码岛（[PickupIslandClick] 只接管自己的岛）。 */
+    fun owns(id: Int): Boolean = sources.containsKey(id)
+
     fun done(context: Context, id: Int) {
         sources.remove(id)
         context.getSystemService(NotificationManager::class.java).cancel(id)

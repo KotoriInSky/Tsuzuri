@@ -31,7 +31,7 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.SystemUiEnv
  *  3. 叫醒传送门截屏识别，等 [PickupIsland.ACTION_RESULT]（只认传送门 uid）；
  *  4. 交给 [PickupIslandPresenter] 上岛，并受理岛上「点卡片 / 已取」两个动作。
  *
- * 只注册接收器、不 hook 任何 SystemUI 方法；卸载时全部注销并撤掉挂着的岛。
+ * 另由 [PickupIslandClick] hook 岛插件的点卡片，免得岛被藏进应用态；卸载时全部注销并撤掉挂着的岛。
  */
 internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISLAND)) {
 
@@ -110,6 +110,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             context.registerReceiver(actions, f, null, main, Context.RECEIVER_NOT_EXPORTED)
             receivers += actions
             ctx.log(Log.INFO, "[$TAG] SystemUI 侧已挂上：moduleUid=$moduleUid portalUid=$portalUid")
+            PickupIslandClick.install(ctx)
             InstallReport(hooked = receivers.size)
         } catch (t: Throwable) {
             ctx.log(Log.WARN, "[$TAG] 注册接收器失败", t)
@@ -230,6 +231,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
     override fun uninstall() {
         main.removeCallbacksAndMessages(null)
         val context = SystemUiEnv.context()
+        PickupIslandClick.uninstall()
         unregisterAll(context)
         pending.clear()
         PickupIslandPresenter.clear(context)
