@@ -1,0 +1,297 @@
+package io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland
+
+import android.app.ActivityOptions
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.Icon
+import android.os.Bundle
+import android.util.Log
+import io.github.kotoriinsky.tsuzuri.core.CoverAccent
+import io.github.kotoriinsky.tsuzuri.core.PickupIsland
+import io.github.kotoriinsky.tsuzuri.hook.HookContext
+import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanShortcuts
+import org.json.JSONObject
+
+/**
+ * 在 SystemUI 里代发取码岛（与口令上岛同理：以 SystemUI 身份发，不碰超级岛白名单）。
+ *
+ * 展开态固定用官方模版 11「强调图文 + 识别图形 1 + 按钮组件 2」（用户 2026-11-29 定）：
+ *  - `highlightInfo`：码号大字 + 「取餐码 / 订单号」+ 品类字形图标；
+ *  - `picInfo` type 1：右上品牌图标（小程序取 Task 图标，原生 App 取应用图标）；
+ *  - `hintInfo` type 2：底栏「品牌 · 状态」+ 唯一按钮「已取」。
+ * 摘要态：小岛只放品牌图标；大岛 A 区品牌图标、B 区码号（窄字体，超长取尾段）。
+ * 点卡片 = 用小窗拉起记下的原 Task（回到取码页），拉不起来再打开 App。
+ */
+internal object PickupIslandPresenter {
+
+    private const val TAG = "FP-PickupIsland"
+    private const val CHANNEL_ID = "tsuzuri_pickup_island"
+
+    const val ACTION_OPEN = "io.github.kotoriinsky.tsuzuri.PICKUP_ISLAND_OPEN"
+    const val ACTION_DONE = "io.github.kotoriinsky.tsuzuri.PICKUP_ISLAND_DONE"
+    const val EXTRA_ID = "id"
+
+    private const val EXTRA_FOCUS_PARAM = "miui.focus.param"
+    private const val EXTRA_FOCUS_PICS = "miui.focus.pics"
+    private const val EXTRA_FOCUS_ACTIONS = "miui.focus.actions"
+    private const val KEY_ICON = "miui.focus.pic_pickup_brand"
+    private const val KEY_GLYPH = "miui.focus.pic_pickup_glyph"
+    private const val DONE_ACTION_KEY = "miui.focus.action_pickup_done"
+
+    private const val ID_BASE = 0x5A1C_0000
+    private const val ISLAND_TIMEOUT_S = 3600
+    private const val NOTIFICATION_TIMEOUT_MS = 2 * 60 * 60 * 1000L
+    private const val DEFAULT_ACCENT = "#3482FF"
+
+    /** 前台来源：发起识别那一刻记下的 Task。 */
+    data class Source(val taskId: Int, val pkg: String, val brand: String, val icon: Bitmap?)
+
+    private val sources = java.util.concurrent.ConcurrentHashMap<Int, Source>()
+
+    var hookCtx: HookContext? = null
+
+    fun post(context: Context, source: Source, result: PickupIsland.Result) {
+        ensureChannel(context)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val id = ID_BASE + (source.taskId and 0xFFFF)
+        sources[id] = source
+
+        val icon = source.icon ?: glyphBitmap(PickupIsland.brandName(source.brand).take(1).ifEmpty { "码" }, Color.DKGRAY)
+        val accent = accentOf(icon)
+        val ready = result.status == PickupIsland.Status.READY
+        val label = result.kind.label
+        val status = PickupIsland.statusLabel(result.kind, result.status)
+        val brand = PickupIsland.brandName(source.brand)
+
+        val openPi = PendingIntent.getBroadcast(
+            context, id,
+            Intent(ACTION_OPEN).setPackage(context.packageName).putExtra(EXTRA_ID, id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val doneIntent = Intent(ACTION_DONE).setPackage(context.packageName).putExtra(EXTRA_ID, id)
+        val donePi = PendingIntent.getBroadcast(
+            context, id + 1, doneIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val builder = Notification.Builder(context, CHANNEL_ID)
+            .setSmallIcon(Icon.createWithBitmap(icon))
+            .setLargeIcon(icon)
+            .setContentTitle("$label ${result.code}")
+            .setContentText("$brand · $status")
+            .setContentIntent(openPi)
+            .setOnlyAlertOnce(false)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setTimeoutAfter(NOTIFICATION_TIMEOUT_MS)
+        builder.extras.putBundle(
+            EXTRA_FOCUS_PICS,
+            Bundle().apply {
+                putParcelable(KEY_ICON, Icon.createWithBitmap(icon))
+                putParcelable(KEY_GLYPH, Icon.createWithBitmap(glyphBitmap(kindGlyph(result.kind), 0xFF2C2C2A.toInt())))
+            },
+        )
+        builder.extras.putBundle(
+            EXTRA_FOCUS_ACTIONS,
+            Bundle().apply { putParcelable(DONE_ACTION_KEY, Notification.Action.Builder(null, "已取", donePi).build()) },
+        )
+        builder.extras.putString(
+            EXTRA_FOCUS_PARAM,
+            focusParam(result.code, label, brand, status, ready, accent, doneIntent),
+        )
+        val notification = builder.build()
+        runCatching {
+            Notification::class.java.getDeclaredMethod("setPromotedOngoing", Boolean::class.javaPrimitiveType)
+                .invoke(notification, true)
+        }
+        nm.notify(id, notification)
+        hookCtx?.log(Log.INFO, "[$TAG] 上岛：task=${source.taskId} pkg=${source.pkg} kind=${result.kind.id} status=${result.status.id}")
+    }
+
+    /** 点卡片：小窗拉起原 Task；失败再打开 App。 */
+    fun open(context: Context, id: Int) {
+        val s = sources[id] ?: return
+        collapse(context)
+        if (startFromRecents(context, s)) return
+        runCatching {
+            context.packageManager.getLaunchIntentForPackage(s.pkg)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ?.let(context::startActivity)
+            hookCtx?.log(Log.INFO, "[$TAG] 原 Task 已不在，打开 ${s.pkg}")
+        }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 打开 ${s.pkg} 失败", it) }
+    }
+
+    fun done(context: Context, id: Int) {
+        sources.remove(id)
+        context.getSystemService(NotificationManager::class.java).cancel(id)
+        hookCtx?.log(Log.INFO, "[$TAG] 已取：id=$id")
+    }
+
+    fun clear(context: Context?) {
+        val nm = context?.getSystemService(NotificationManager::class.java)
+        for (id in sources.keys) runCatching { nm?.cancel(id) }
+        sources.clear()
+    }
+
+    private fun startFromRecents(context: Context, s: Source): Boolean {
+        val options = listOfNotNull(
+            FanShortcuts.miuiOptions(context, s.pkg),
+            FanShortcuts.publicOptions(context, withBounds = false),
+            ActivityOptions.makeBasic(),
+        )
+        val atm = runCatching {
+            Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
+        }.getOrNull() ?: return false
+        val m = runCatching {
+            atm.javaClass.getMethod("startActivityFromRecents", Int::class.javaPrimitiveType, Bundle::class.java)
+        }.getOrNull() ?: return false
+        for (o in options) {
+            val res = runCatching { m.invoke(atm, s.taskId, o.toBundle()) as Int }
+                .onFailure { hookCtx?.log(Log.WARN, "[$TAG] 回原 Task 失败 task=${s.taskId}", it) }
+                .getOrNull() ?: continue
+            hookCtx?.log(Log.INFO, "[$TAG] 回原 Task：task=${s.taskId} res=$res")
+            if (res >= 0) return true
+        }
+        return false
+    }
+
+    private fun focusParam(
+        code: String,
+        label: String,
+        brand: String,
+        status: String,
+        ready: Boolean,
+        accent: String,
+        doneIntent: Intent,
+    ): String {
+        val iconPic = JSONObject().put("type", 1).put("pic", KEY_ICON).put("picDark", KEY_ICON)
+        val island = JSONObject()
+            .put("islandProperty", 2)
+            .put("islandPriority", 1)
+            .put("islandTimeout", ISLAND_TIMEOUT_S)
+            .put("highlightColor", accent)
+            .put(
+                "bigIslandArea",
+                JSONObject()
+                    .put("imageTextInfoLeft", JSONObject().put("type", 1).put("picInfo", iconPic))
+                    .put(
+                        "textInfo",
+                        JSONObject()
+                            .put("title", PickupIsland.islandCode(code))
+                            .put("narrowFont", true)
+                            .put("showHighlightColor", ready),
+                    ),
+            )
+            .put("smallIslandArea", JSONObject().put("picInfo", iconPic))
+            .put("shareData", JSONObject().put("title", label).put("content", code).put("shareContent", code))
+        val v2 = JSONObject()
+            .put("protocol", 1)
+            .put("business", "tsuzuri_pickup")
+            .put("updatable", true)
+            .put("enableFloat", true)
+            .put("islandFirstFloat", true)
+            .put("isShowNotification", true)
+            .put("ticker", "$label $code")
+            .put("tickerPic", KEY_ICON)
+            .put("tickerPicDark", KEY_ICON)
+            .put("aodTitle", "$label $code")
+            .put("aodPic", KEY_ICON)
+            .put("param_island", island)
+            // ── 展开态：模版 11 ──
+            .put(
+                "highlightInfo",
+                JSONObject()
+                    .put("title", code)
+                    .put("content", label)
+                    .put("picFunction", KEY_GLYPH)
+                    .put("picFunctionDark", KEY_GLYPH),
+            )
+            .put("picInfo", iconPic)
+            .put(
+                "hintInfo",
+                JSONObject()
+                    .put("type", 2)
+                    .put("content", brand)
+                    .put("title", status)
+                    .put(
+                        "actionInfo",
+                        JSONObject()
+                            .put("action", DONE_ACTION_KEY)
+                            .put("actionTitle", "已取")
+                            .put("actionTitleColor", "#FFFFFF")
+                            .put("actionTitleColorDark", "#FFFFFF")
+                            .put("actionBgColor", accent)
+                            .put("actionBgColorDark", accent)
+                            .put("actionIntentType", 2)
+                            .put("actionIntent", doneIntent.toUri(Intent.URI_INTENT_SCHEME)),
+                    ),
+            )
+        return JSONObject().put("param_v2", v2).toString()
+    }
+
+    private fun kindGlyph(kind: PickupIsland.Kind): String = when (kind) {
+        PickupIsland.Kind.MEAL -> "餐"
+        PickupIsland.Kind.PARCEL -> "件"
+        PickupIsland.Kind.QUEUE -> "号"
+        PickupIsland.Kind.ORDER -> "单"
+        PickupIsland.Kind.VOUCHER -> "券"
+    }
+
+    /** 品类字形图标：深色圆角底 + 白色单字，用作强调图文的功能图标与无图兜底。 */
+    private fun glyphBitmap(text: String, bg: Int): Bitmap {
+        val side = 96
+        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg }
+        c.drawRoundRect(RectF(0f, 0f, side.toFloat(), side.toFloat()), side / 4f, side / 4f, p)
+        p.color = Color.WHITE
+        p.textSize = side * 0.5f
+        p.typeface = Typeface.DEFAULT_BOLD
+        p.textAlign = Paint.Align.CENTER
+        val y = side / 2f - (p.descent() + p.ascent()) / 2f
+        c.drawText(text, side / 2f, y, p)
+        return bmp
+    }
+
+    private fun accentOf(bmp: Bitmap): String = try {
+        val n = 24
+        val small = Bitmap.createScaledBitmap(bmp, n, n, true)
+        val px = IntArray(n * n)
+        small.getPixels(px, 0, n, 0, 0, n, n)
+        if (small !== bmp) small.recycle()
+        CoverAccent.pick(px) ?: DEFAULT_ACCENT
+    } catch (_: Throwable) {
+        DEFAULT_ACCENT
+    }
+
+    private fun collapse(context: Context) {
+        runCatching {
+            val sbm = context.getSystemService("statusbar") ?: return
+            sbm.javaClass.getMethod("collapsePanels").invoke(sbm)
+        }
+    }
+
+    private fun ensureChannel(context: Context) {
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "取码上岛", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        setSound(null, null)
+                        enableVibration(false)
+                    },
+                )
+            }
+        }
+    }
+}
