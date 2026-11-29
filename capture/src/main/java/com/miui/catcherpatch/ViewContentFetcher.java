@@ -38,13 +38,13 @@ public class ViewContentFetcher implements IViewContentFetcher {
     @Override
     public Bundle fetchViewContent(View view, int i) {
         if (stock == null) return null;
-        return SourceBitmapEnhancer.enhance(view, stock.fetcher().fetchViewContent(view, i));
+        return SourceBitmapEnhancer.enhance(view, stock.fetcher().fetchViewContent(view, i), i);
     }
 
     /** 调用方用反射调用这个三参版本（Interceptor 两处），必须提供。 */
     public Bundle fetchViewContent(View view, int i, boolean z) {
         if (stock == null) return null;
-        return SourceBitmapEnhancer.enhance(view, stock.fetchViewContent3(view, i, z));
+        return SourceBitmapEnhancer.enhance(view, stock.fetchViewContent3(view, i, z), i);
     }
 
     @Override
