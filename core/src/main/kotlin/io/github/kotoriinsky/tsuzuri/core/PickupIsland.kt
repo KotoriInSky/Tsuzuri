@@ -1,0 +1,195 @@
+package io.github.kotoriinsky.tsuzuri.core
+
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * 「取码上岛」：手动触发时识别当前屏幕上的取餐码 / 取件码 / 排队号，上超级岛。
+ *
+ * 链路（与全局识别同构，见 docs/102 §2.7）：
+ * 磁贴 / 快捷方式 → SystemUI（[ACTION_TRIGGER]，只受理本模块 uid）记下前台 Task →
+ * 传送门（[ACTION_CAPTURE]）截整屏 + 端侧 OCR → 按行交给 [extract] →
+ * 结果经 [ACTION_RESULT] 回到 SystemUI，按展开态模版 11 上岛。
+ *
+ * 这里只放纯算法与契约，零 Android 依赖。规则来自 2026-11-29 三张真机页面
+ * （瑞幸小程序 / 瑞幸 App「取餐码」在码**下方**，麦当劳 App「订单号」在码**上方**），
+ * 只按「锚点词邻近 + 字号最大 + 码形」打分，不依赖任何品牌规则。
+ */
+object PickupIsland {
+
+    const val ACTION_TRIGGER = "io.github.kotoriinsky.tsuzuri.action.PICKUP_ISLAND"
+    const val ACTION_CAPTURE = "io.github.kotoriinsky.tsuzuri.PICKUP_ISLAND_CAPTURE"
+    const val ACTION_RESULT = "io.github.kotoriinsky.tsuzuri.PICKUP_ISLAND_RESULT"
+
+    /** [ACTION_TRIGGER]：由快捷方式触发时为 true，不收控制中心、只等跳板退场。 */
+    const val EXTRA_INSTANT = "instant"
+
+    /** 请求序号：SystemUI 发出、传送门原样带回，用来把结果对回发起时记下的 Task。 */
+    const val EXTRA_REQUEST = "request"
+    const val EXTRA_CODE = "code"
+    const val EXTRA_KIND = "kind"
+    const val EXTRA_STATUS = "status"
+
+    const val COLLAPSE_WAIT_MS = 450L
+    const val INSTANT_WAIT_MS = 120L
+
+    /** 传送门迟迟不回（进程没拉起来、OCR 卡住）时 SystemUI 放弃等待的时限。 */
+    const val RESULT_TIMEOUT_MS = 8_000L
+
+    enum class Kind(val id: String, val label: String) {
+        MEAL("meal", "取餐码"),
+        PARCEL("parcel", "取件码"),
+        QUEUE("queue", "排队号"),
+        ORDER("order", "订单号"),
+        VOUCHER("voucher", "券码"),
+        ;
+
+        companion object {
+            fun of(id: String?): Kind = entries.firstOrNull { it.id == id } ?: MEAL
+        }
+    }
+
+    enum class Status(val id: String) {
+        PREPARING("preparing"),
+        READY("ready"),
+        UNKNOWN("unknown"),
+        ;
+
+        companion object {
+            fun of(id: String?): Status = entries.firstOrNull { it.id == id } ?: UNKNOWN
+        }
+    }
+
+    /** OCR 的一行：文字 + 屏幕坐标（像素）。 */
+    data class Line(val text: String, val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        val height: Float get() = bottom - top
+        val centerX: Float get() = (left + right) / 2f
+        val centerY: Float get() = (top + bottom) / 2f
+    }
+
+    data class Result(val code: String, val kind: Kind, val status: Status)
+
+    /**
+     * 锚点词 → 码类型。顺序即优先级：同一屏既有「取餐码」又有「订单号」时，订单号只当兜底锚点。
+     */
+    private val ANCHORS: List<Pair<String, Kind>> = listOf(
+        "取餐码" to Kind.MEAL, "取餐号" to Kind.MEAL, "取单码" to Kind.MEAL, "取单号" to Kind.MEAL,
+        "取茶号" to Kind.MEAL, "取杯号" to Kind.MEAL, "取餐编号" to Kind.MEAL,
+        "取件码" to Kind.PARCEL, "取货码" to Kind.PARCEL, "提货码" to Kind.PARCEL, "取件号" to Kind.PARCEL,
+        "排队号" to Kind.QUEUE, "排号" to Kind.QUEUE, "叫号" to Kind.QUEUE, "等位号" to Kind.QUEUE, "排队码" to Kind.QUEUE,
+        "核销码" to Kind.VOUCHER, "券码" to Kind.VOUCHER,
+        "订单号" to Kind.ORDER,
+    )
+
+    private val READY_WORDS = listOf(
+        "请取餐", "待取餐", "可取餐", "已出餐", "制作完成", "已完成", "待取件", "已到站", "待自提", "请就餐", "请入座",
+    )
+    private val PREPARING_WORDS = listOf(
+        "制作中", "配餐中", "备餐中", "准备中", "出餐中", "排队中", "等待制作", "已接单", "确认中",
+    )
+
+    private val PARCEL_CODE = Regex("""^\d{1,3}-\d{1,3}-\d{2,6}$""")
+    private val PLAIN_CODE = Regex("""^[A-Z]{0,2}\d{2,8}$""")
+
+    /** 码比锚点高出的倍数上限（以两者较高的那个字高为单位）。真机：瑞幸 1.1、麦当劳 1.4。 */
+    private const val MAX_GAP_RATIO = 3.5f
+
+    /**
+     * 从整屏 OCR 行里取码。[topInset] 以上（状态栏 / 超级岛区域）的行一律不看：
+     * 截屏会把已经挂着的岛也截进去（2026-11-29 实测把小爱岛的「326」读进来过）。
+     * 没有任何锚点词时返回 null —— 手动触发也不猜一个「最大的数字」，宁可提示没找到。
+     */
+    fun extract(lines: List<Line>, topInset: Float = 0f): Result? {
+        val body = lines.filter { it.top >= topInset && it.text.isNotBlank() }
+        val anchors = body.mapNotNull { line -> anchorOf(line.text)?.let { line to it } }
+        if (anchors.isEmpty()) return null
+        // 订单号只在没有更具体的锚点时才用
+        val specific = anchors.filter { it.second != Kind.ORDER }.ifEmpty { anchors }
+
+        var best: Triple<String, Kind, Float>? = null
+        for ((anchor, kind) in specific) {
+            // 同一行里「取餐码：A108」这种写法
+            inlineCode(anchor.text)?.let { code ->
+                val score = anchor.height * 2f + 20f
+                if (best == null || score > best!!.third) best = Triple(code, kind, score)
+            }
+            for (cand in body) {
+                if (cand === anchor) continue
+                val code = codeOf(cand.text) ?: continue
+                val unit = max(anchor.height, cand.height)
+                val dy = abs(cand.centerY - anchor.centerY)
+                if (dy > unit * MAX_GAP_RATIO) continue
+                val dx = abs(cand.centerX - anchor.centerX)
+                val score = cand.height * 2f - dy - dx * 0.3f
+                if (best == null || score > best!!.third) best = Triple(code, kind, score)
+            }
+        }
+        val (code, kind) = best?.let { it.first to it.second } ?: return null
+        return Result(code, kind, statusOf(body, kind))
+    }
+
+    /** 状态取页面上**字最大**的那个状态词：进度条上三个词都在时，真状态是页首的大字。 */
+    fun statusOf(lines: List<Line>, kind: Kind): Status {
+        var best: Pair<Status, Float>? = null
+        for (line in lines) {
+            val t = normalize(line.text)
+            val s = when {
+                PREPARING_WORDS.any { it in t } -> Status.PREPARING
+                READY_WORDS.any { it in t } -> Status.READY
+                else -> continue
+            }
+            if (best == null || line.height > best.second) best = s to line.height
+        }
+        return best?.first ?: if (kind == Kind.PARCEL) Status.READY else Status.UNKNOWN
+    }
+
+    /** 大岛 B 区放得下的码：官方建议 ≤4 字；取件码取最后一段，超长取尾 4 位。 */
+    fun islandCode(code: String): String = when {
+        '-' in code -> code.substringAfterLast('-')
+        code.length > 6 -> code.takeLast(4)
+        else -> code
+    }
+
+    /** 展开态底栏的状态词（≤3 字）。 */
+    fun statusLabel(kind: Kind, status: Status): String = when (kind) {
+        Kind.PARCEL -> "待取件"
+        Kind.VOUCHER -> "待使用"
+        Kind.QUEUE -> if (status == Status.READY) "请就餐" else "排队中"
+        else -> when (status) {
+            Status.READY -> "请取餐"
+            Status.PREPARING -> "制作中"
+            Status.UNKNOWN -> "待取餐"
+        }
+    }
+
+    internal fun anchorOf(text: String): Kind? {
+        val t = normalize(text)
+        return ANCHORS.firstOrNull { it.first in t }?.second
+    }
+
+    /** 整行就是一个码时返回它；带星号遮挡、价格、时间、日期一律不是码。 */
+    internal fun codeOf(text: String): String? {
+        val t = normalize(text)
+        if ('*' in t) return null
+        return t.takeIf { PARCEL_CODE.matches(it) || PLAIN_CODE.matches(it) }
+    }
+
+    private fun inlineCode(text: String): String? {
+        val t = normalize(text)
+        val anchor = ANCHORS.firstOrNull { it.first in t }?.first ?: return null
+        val tail = t.substringAfter(anchor).trimStart(':', '：', '是', '为')
+        return codeOf(tail)
+    }
+
+    /** 全角转半角、去空白，大写字母。 */
+    internal fun normalize(text: String): String = buildString {
+        for (c in text) {
+            val h = when (c) {
+                '　' -> ' '
+                in '！'..'～' -> (c.code - 0xFEE0).toChar()
+                else -> c
+            }
+            if (!h.isWhitespace()) append(h.uppercaseChar())
+        }
+    }
+}
