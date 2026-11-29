@@ -1458,6 +1458,15 @@ object Catalog {
             scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.CONTENT_EXTENSION),
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
+            prefs = listOf(
+                // 离开白名单品牌订单页时用 Task 快照识别（docs/104）；关掉时不注册 Task 监听
+                PrefSpec.Toggle(
+                    key = p(PICKUP_ISLAND, PickupAuto.PREF),
+                    labelKey = "pref.pickup_island.auto",
+                    hintKey = "pref.pickup_island.auto.hint",
+                    default = false,
+                ),
+            ),
         ),
         FeatureSpec(
             key = ONNX_OCR,
