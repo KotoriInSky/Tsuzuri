@@ -86,6 +86,8 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
                     code,
                     PickupIsland.Kind.of(intent.getStringExtra(PickupIsland.EXTRA_KIND)),
                     PickupIsland.Status.of(intent.getStringExtra(PickupIsland.EXTRA_STATUS)),
+                    PickupIsland.Glyph.of(intent.getStringExtra(PickupIsland.EXTRA_GLYPH)),
+                    intent.getStringExtra(PickupIsland.EXTRA_PLACE)?.takeIf { it.isNotBlank() },
                 ),
             )
         }

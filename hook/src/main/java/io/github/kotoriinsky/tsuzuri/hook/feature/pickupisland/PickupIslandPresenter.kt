@@ -26,7 +26,8 @@ import org.json.JSONObject
  * 在 SystemUI 里代发取码岛（与口令上岛同理：以 SystemUI 身份发，不碰超级岛白名单）。
  *
  * 展开态固定用官方模版 11「强调图文 + 识别图形 1 + 按钮组件 2」（用户 2026-11-29 定）：
- *  - `highlightInfo`：码号大字 + 「取餐码 / 订单号」+ 品类字形图标；
+ *  - `highlightInfo`：码号大字；左侧功能图标 = 品类（饮品 / 餐食 / 快递 / 票券，模块自绘矢量图）；
+ *    下方辅助文本 = 门店 / 驿站（认得出才有）；
  *  - `picInfo` type 1：右上品牌图标（小程序取 Task 图标，原生 App 取应用图标）；
  *  - `hintInfo` type 2：底栏「品牌 · 状态」+ 唯一按钮「已取」。
  * 摘要态：小岛只放品牌图标；大岛 A 区品牌图标、B 区码号（窄字体，超长取尾段）。
@@ -107,7 +108,7 @@ internal object PickupIslandPresenter {
             EXTRA_FOCUS_PICS,
             Bundle().apply {
                 putParcelable(KEY_ICON, Icon.createWithBitmap(icon))
-                putParcelable(KEY_GLYPH, Icon.createWithBitmap(glyphBitmap(kindGlyph(result.kind), 0xFF2C2C2A.toInt())))
+                putParcelable(KEY_GLYPH, Icon.createWithBitmap(categoryBitmap(context, result.glyph)))
             },
         )
         builder.extras.putBundle(
@@ -116,7 +117,7 @@ internal object PickupIslandPresenter {
         )
         builder.extras.putString(
             EXTRA_FOCUS_PARAM,
-            focusParam(result.code, brand, status, ready, accent, islandAccent, doneIntent),
+            focusParam(result.code, result.place?.let { PickupIsland.placeLabel(it, brand) }, brand, status, ready, accent, islandAccent, doneIntent),
         )
         val notification = builder.build()
         runCatching {
@@ -176,6 +177,7 @@ internal object PickupIslandPresenter {
 
     private fun focusParam(
         code: String,
+        place: String?,
         brand: String,
         status: String,
         ready: Boolean,
@@ -220,6 +222,7 @@ internal object PickupIslandPresenter {
                 "highlightInfo",
                 JSONObject()
                     .put("title", code)
+                    .apply { if (place != null) put("content", place) }
                     .put("picFunction", KEY_GLYPH)
                     .put("picFunctionDark", KEY_GLYPH),
             )
@@ -246,15 +249,38 @@ internal object PickupIslandPresenter {
         return JSONObject().put("param_v2", v2).toString()
     }
 
-    private fun kindGlyph(kind: PickupIsland.Kind): String = when (kind) {
-        PickupIsland.Kind.MEAL -> "餐"
-        PickupIsland.Kind.PARCEL -> "件"
-        PickupIsland.Kind.QUEUE -> "号"
-        PickupIsland.Kind.ORDER -> "单"
-        PickupIsland.Kind.VOUCHER -> "券"
+    /**
+     * 品类图标：深灰圆角底 + 模块自绘的白色线条图（`ic_pickup_glyph_*`，按名字从模块 APK 取，
+     * 与聚合支付取快捷方式图标同法）。深灰底保证浅色通知栏里也看得见。取不到资源时退回单字。
+     */
+    private fun categoryBitmap(context: Context, glyph: PickupIsland.Glyph): Bitmap {
+        val side = 96
+        val drawable = runCatching {
+            val res = context.packageManager.getResourcesForApplication(MODULE_PACKAGE)
+            val id = res.getIdentifier("ic_pickup_glyph_${glyph.id}", "drawable", MODULE_PACKAGE)
+            if (id != 0) res.getDrawable(id, null) else null
+        }.getOrNull() ?: return glyphBitmap(
+            when (glyph) {
+                PickupIsland.Glyph.DRINK -> "饮"
+                PickupIsland.Glyph.FOOD -> "餐"
+                PickupIsland.Glyph.PARCEL -> "件"
+                PickupIsland.Glyph.TICKET -> "号"
+            },
+            TILE_COLOR,
+        )
+        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = TILE_COLOR }
+        c.drawRoundRect(RectF(0f, 0f, side.toFloat(), side.toFloat()), side / 4f, side / 4f, p)
+        val inset = side / 5
+        drawable.setBounds(inset, inset, side - inset, side - inset)
+        drawable.draw(c)
+        return bmp
     }
 
-    /** 品类字形图标：深色圆角底 + 白色单字，用作强调图文的功能图标与无图兜底。 */
+    private const val TILE_COLOR = 0xFF2C2C2A.toInt()
+
+    /** 单字图标：深色圆角底 + 白色单字，用作无图兜底。 */
     private fun glyphBitmap(text: String, bg: Int): Bitmap {
         val side = 96
         val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)

@@ -156,6 +156,8 @@ internal object PickupIslandHost : Feature(Catalog.require(Catalog.PICKUP_ISLAND
                 intent.putExtra(PickupIsland.EXTRA_CODE, result.code)
                     .putExtra(PickupIsland.EXTRA_KIND, result.kind.id)
                     .putExtra(PickupIsland.EXTRA_STATUS, result.status.id)
+                    .putExtra(PickupIsland.EXTRA_GLYPH, result.glyph.id)
+                    .putExtra(PickupIsland.EXTRA_PLACE, result.place)
             }
             val options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
             context.sendBroadcast(intent, null, options)
