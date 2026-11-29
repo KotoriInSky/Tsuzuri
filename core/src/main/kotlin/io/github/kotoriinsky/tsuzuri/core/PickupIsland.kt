@@ -29,6 +29,8 @@ object PickupIsland {
     const val EXTRA_CODE = "code"
     const val EXTRA_KIND = "kind"
     const val EXTRA_STATUS = "status"
+    const val EXTRA_GLYPH = "glyph"
+    const val EXTRA_PLACE = "place"
 
     const val COLLAPSE_WAIT_MS = 450L
     const val INSTANT_WAIT_MS = 120L
@@ -60,6 +62,19 @@ object PickupIsland {
         }
     }
 
+    /** 码号左侧的品类图标（模版 11 强调图文的功能图标）。 */
+    enum class Glyph(val id: String) {
+        DRINK("drink"),
+        FOOD("food"),
+        PARCEL("parcel"),
+        TICKET("ticket"),
+        ;
+
+        companion object {
+            fun of(id: String?): Glyph = entries.firstOrNull { it.id == id } ?: FOOD
+        }
+    }
+
     /** OCR 的一行：文字 + 屏幕坐标（像素）。 */
     data class Line(val text: String, val left: Float, val top: Float, val right: Float, val bottom: Float) {
         val height: Float get() = bottom - top
@@ -67,7 +82,14 @@ object PickupIsland {
         val centerY: Float get() = (top + bottom) / 2f
     }
 
-    data class Result(val code: String, val kind: Kind, val status: Status)
+    data class Result(
+        val code: String,
+        val kind: Kind,
+        val status: Status,
+        val glyph: Glyph = glyphOf(kind, emptyList()),
+        /** 门店 / 驿站 / 柜机，页面上认得出才有。 */
+        val place: String? = null,
+    )
 
     /**
      * 锚点词 → 码类型。顺序即优先级：同一屏既有「取餐码」又有「订单号」时，订单号只当兜底锚点。
@@ -125,7 +147,7 @@ object PickupIsland {
             }
         }
         val (code, kind) = best?.let { it.first to it.second } ?: return null
-        return Result(code, kind, statusOf(body, kind))
+        return Result(code, kind, statusOf(body, kind), glyphOf(kind, body), placeOf(body))
     }
 
     /** 状态取页面上**字最大**的那个状态词：进度条上三个词都在时，真状态是页首的大字。 */
@@ -141,6 +163,48 @@ object PickupIsland {
             if (best == null || line.height > best.second) best = s to line.height
         }
         return best?.first ?: if (kind == Kind.PARCEL) Status.READY else Status.UNKNOWN
+    }
+
+    private val FOOD_WORDS = listOf("堡", "鸡", "薯条", "饭", "面", "套餐", "派", "披萨", "粉", "饺", "粥", "便当")
+    private val DRINK_WORDS = listOf("咖啡", "拿铁", "美式", "奶茶", "茶饮", "果茶", "柠檬茶", "饮品", "奶昔", "冰沙")
+
+    /** 品类：取件 → 包裹，排队 / 券 → 票券；取餐看页面上的商品，有吃的就算餐食，只有喝的才算饮品。 */
+    fun glyphOf(kind: Kind, lines: List<Line>): Glyph = when (kind) {
+        Kind.PARCEL -> Glyph.PARCEL
+        Kind.QUEUE, Kind.VOUCHER -> Glyph.TICKET
+        Kind.MEAL, Kind.ORDER -> {
+            val all = lines.joinToString("") { normalize(it.text) }
+            when {
+                FOOD_WORDS.any { it in all } -> Glyph.FOOD
+                DRINK_WORDS.any { it in all } -> Glyph.DRINK
+                else -> Glyph.FOOD
+            }
+        }
+    }
+
+    private val PLACE_SUFFIX = listOf("餐厅", "门店", "驿站", "快递柜", "自提柜", "自提点", "服务站", "代收点", "取件点", "店")
+    /** 驿站 / 柜机名常以门牌号结尾（「菜鸟驿站东区3号」），出现在任何位置都算。 */
+    private val PLACE_ANYWHERE = listOf("驿站", "快递柜", "自提柜", "丰巢")
+    private val PLACE_EXCLUDE =listOf("订单", "时间", "优惠", "券", "电话", "下单", "领取", "评价", "发票", "商店")
+
+    /**
+     * 地点：以「餐厅 / 店 / 驿站 / 快递柜…」结尾的一行（去掉行尾的 `>` 箭头），取最靠上的那个。
+     * 真机：麦当劳 `麦当劳南京东南大学九龙湖校区餐厅>`。认不出返回 null —— 宁缺不错。
+     */
+    fun placeOf(lines: List<Line>): String? = lines.sortedBy { it.top }.firstNotNullOfOrNull { line ->
+        val t = normalize(line.text).trimEnd('>', '›', '〉', '）').trimEnd()
+        t.takeIf { s ->
+            s.length in 4..30 &&
+                (PLACE_SUFFIX.any { s.endsWith(it) } || PLACE_ANYWHERE.any { it in s }) &&
+                PLACE_EXCLUDE.none { it in s }
+        }
+    }
+
+    /** 展示用地点：去掉开头重复的品牌名（`麦当劳南京…餐厅` → `南京…餐厅`），超长交给系统省略号。 */
+    fun placeLabel(place: String, brand: String): String {
+        val b = brand.trim()
+        val stripped = if (b.isNotEmpty() && place.startsWith(b) && place.length > b.length + 1) place.substring(b.length) else place
+        return stripped.trimStart('·', '-', '|', ' ')
     }
 
     /** 大岛 B 区放得下的码：官方建议 ≤4 字；取件码取最后一段，超长取尾 4 位。 */

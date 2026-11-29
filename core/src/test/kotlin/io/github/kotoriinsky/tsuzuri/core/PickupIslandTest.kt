@@ -137,6 +137,28 @@ class PickupIslandTest {
     }
 
     @Test
+    fun 品类按页面商品判定() {
+        assertEquals(PickupIsland.Glyph.DRINK, PickupIsland.extract(luckinMini + l("茉莉花香拿铁", 1723, 42), topInset = 150f)!!.glyph)
+        // 麦当劳页上有「可乐中杯」也有「板烧鸡腿堡」：有吃的就算餐食
+        assertEquals(PickupIsland.Glyph.FOOD, PickupIsland.extract(mcdApp + l("1x板烧鸡腿堡", 1895, 41) + l("1x可乐中杯", 2058, 41))!!.glyph)
+        assertEquals(PickupIsland.Glyph.PARCEL, PickupIsland.glyphOf(Kind.PARCEL, emptyList()))
+        assertEquals(PickupIsland.Glyph.TICKET, PickupIsland.glyphOf(Kind.QUEUE, emptyList()))
+    }
+
+    @Test
+    fun 地点取门店行并去掉品牌前缀() {
+        val lines = mcdApp + l("麦当劳南京东南大学九龙湖校区餐厅>", 1690, 41, 180, 700) + l("收藏", 1687, 53, 1000, 80)
+        val r = PickupIsland.extract(lines)!!
+        assertEquals("麦当劳南京东南大学九龙湖校区餐厅", r.place)
+        assertEquals("南京东南大学九龙湖校区餐厅", PickupIsland.placeLabel(r.place!!, "麦当劳"))
+        assertEquals("菜鸟驿站东区3号", PickupIsland.placeOf(listOf(l("菜鸟驿站东区3号", 400, 40))))
+        assertEquals("东区菜鸟驿站", PickupIsland.placeOf(listOf(l("东区菜鸟驿站", 400, 40))))
+        // 瑞幸页面上没有门店行：宁缺不错
+        assertNull(PickupIsland.extract(luckinApp)!!.place)
+        assertNull(PickupIsland.placeOf(listOf(l("开发票", 400, 40), l("优惠券商店", 500, 40))))
+    }
+
+    @Test
     fun 深色强调色在黑岛上提亮() {
         val lifted = PickupIsland.islandAccent("#222872")!!
         // 瑞幸深蓝被往白色方向混过，三个通道都变亮
