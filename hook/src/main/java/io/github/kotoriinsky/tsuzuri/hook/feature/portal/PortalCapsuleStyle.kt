@@ -1,5 +1,8 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.portal
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -65,7 +68,21 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         val originalWindow = WindowManager.LayoutParams().apply { copyFrom(bridge.params(owner)) }
         var hasResults = false
         var destroyed = false
+        var loadingAnimated = false
+        var loadingDiameter = 0
+        var loadingPop: ValueAnimator? = null
+        var loadingPulse: ValueAnimator? = null
+        var loadingFadeOut: ValueAnimator? = null
         var insets: PortalCapsuleCompat.InsetsHandle? = null
+
+        fun clearLoadingAnimators() {
+            loadingPop?.let { it.removeAllListeners(); it.cancel() }
+            loadingPop = null
+            loadingPulse?.let { it.removeAllListeners(); it.cancel() }
+            loadingPulse = null
+            loadingFadeOut?.let { it.removeAllListeners(); it.cancel() }
+            loadingFadeOut = null
+        }
     }
 
     override fun install(ctx: HookContext): InstallReport {
@@ -154,6 +171,113 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                 }
             }
         }
+        fun collapseTargetsFor(card: ViewGroup): CapsuleCollapseAnimator.Targets? {
+            val parts = bridge.parts(card) ?: return null
+            if (parts.title == null && parts.description == null && parts.textGroup == null) return null
+            val collapsible = buildList {
+                if (parts.textGroup != null) {
+                    add(parts.textGroup)
+                } else {
+                    if (parts.title != null) add(parts.title)
+                    if (parts.description != null) add(parts.description)
+                }
+            }
+            if (collapsible.isEmpty()) return null
+            return CapsuleCollapseAnimator.Targets(
+                pill = card,
+                anchorIcon = parts.icon,
+                collapsibleViews = collapsible,
+                zeroStartMarginViews = listOfNotNull(parts.textGroup, parts.title),
+            )
+        }
+        fun startLoadingVisuals(session: Session, card: ViewGroup, icon: View, diameter: Int) {
+            if (session.loadingAnimated || !ValueAnimator.areAnimatorsEnabled()) return
+            session.loadingAnimated = true
+            session.loadingDiameter = diameter
+            session.clearLoadingAnimators()
+
+            card.pivotX = diameter.toFloat()
+            card.pivotY = diameter * 0.5f
+            card.alpha = 0f
+            card.scaleX = 0.84f
+            card.scaleY = 0.84f
+            // 不取消原厂 loadingCard.animate()：原厂靠其 onAnimationEnd 回调 inflate 结果卡片
+            val cardRef = WeakReference(card)
+            session.loadingPop = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 175L
+                interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+                addUpdateListener { va ->
+                    val target = cardRef.get() ?: return@addUpdateListener
+                    val p = va.animatedValue as Float
+                    val s = 0.84f + 0.16f * p
+                    target.scaleX = s
+                    target.scaleY = s
+                    target.alpha = (p * 1.25f).coerceIn(0f, 1f)
+                }
+                start()
+            }
+            val iconRef = WeakReference(icon)
+            session.loadingPulse = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 850L
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener { va ->
+                    val target = iconRef.get() ?: return@addUpdateListener
+                    val p = va.animatedValue as Float
+                    val s = 0.93f + 0.10f * p
+                    target.scaleX = s
+                    target.scaleY = s
+                    target.alpha = 0.72f + 0.28f * p
+                }
+                start()
+            }
+        }
+        fun fadeOutLoadingCards(session: Session, loadingCards: List<ViewGroup>) {
+            session.clearLoadingAnimators()
+            if (loadingCards.isEmpty()) return
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                loadingCards.forEach {
+                    it.visibility = View.GONE
+                    it.alpha = 1f
+                    it.scaleX = 1f
+                    it.scaleY = 1f
+                }
+                return
+            }
+            val refs = loadingCards.map { card ->
+                val d = card.height.takeIf { it > 0 } ?: session.loadingDiameter.coerceAtLeast(1)
+                card.pivotX = d.toFloat()
+                card.pivotY = d * 0.5f
+                WeakReference(card) to card.alpha
+            }
+            session.loadingFadeOut = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 70L
+                interpolator = easing
+                addUpdateListener { va ->
+                    val p = va.animatedValue as Float
+                    val s = 1f - 0.14f * p
+                    for ((ref, startAlpha) in refs) {
+                        val c = ref.get() ?: continue
+                        c.scaleX = s
+                        c.scaleY = s
+                        c.alpha = startAlpha * (1f - p)
+                    }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        for ((ref, _) in refs) {
+                            val c = ref.get() ?: continue
+                            c.visibility = View.GONE
+                            c.alpha = 1f
+                            c.scaleX = 1f
+                            c.scaleY = 1f
+                        }
+                    }
+                })
+                start()
+            }
+        }
         fun present(owner: Any, loading: Boolean): Boolean {
             if (bridge.isFinishing(owner)) return true
             val look = style(owner)
@@ -163,39 +287,84 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                 if (loading) parts.title == null else bridge.primaryText(card, parts) != null
             }
             if (ready.isEmpty()) return false
+            val session = sessions.getOrPut(owner) { Session(owner, bridge) }
+            val loadingDiameter = look.iconSize + look.paddingVertical * 2
+            var hadLoading = false
             if (!loading) {
                 bridge.beginResults(owner)
-                bridge.smallCards(owner).filter { bridge.parts(it)?.title == null }.forEach { it.visibility = View.GONE }
+                val visibleLoading = bridge.smallCards(owner).filter {
+                    bridge.parts(it)?.title == null && it.visibility == View.VISIBLE
+                }
+                hadLoading = visibleLoading.isNotEmpty() && !session.hasResults
+                if (hadLoading) {
+                    fadeOutLoadingCards(session, visibleLoading)
+                } else {
+                    session.clearLoadingAnimators()
+                    bridge.smallCards(owner).filter { bridge.parts(it)?.title == null }
+                        .forEach { it.visibility = View.GONE }
+                }
             }
-            val session = sessions.getOrPut(owner) { Session(owner, bridge) }
             anchor(owner, look)
             if (!loading) arrange(owner, look)
             root.alpha = 1f
             root.translationX = 0f
             root.translationY = 0f
             val textWidth = (bridge.params(owner).width - look.paddingHorizontal * 2 - look.iconSize - look.iconGap).coerceAtLeast(look.iconSize)
+            val primaryCard = if (loading) null else bridge.deck(owner).firstOrNull()
             ready.forEachIndexed { index, card ->
+                val cardParts = bridge.parts(card)!!
                 if (!styled.containsKey(card)) {
-                    decorate(card, bridge.parts(card)!!, look, textWidth)
+                    decorate(card, cardParts, look, textWidth, isLoading = loading)
                     selectText(card, bridge)
                     ctx.log(Log.INFO, "传送门胶囊样式 styled=1 kind=${card.javaClass.simpleName}")
                 }
-                if (card.visibility != View.VISIBLE) {
+                if (loading) {
+                    startLoadingVisuals(session, card, cardParts.icon, loadingDiameter)
+                } else if (card.visibility != View.VISIBLE) {
                     card.animate().cancel()
                     card.visibility = View.VISIBLE
-                    card.alpha = 1f
                     card.translationY = 0f
-                    // 布局完成后按实际宽度从右侧入场；不对 Y 做动画。
-                    card.translationX = root.width.toFloat()
-                    val cardReference = WeakReference(card)
-                    card.post { cardReference.get()?.let { target ->
-                        if (active && !bridge.isFinishing(owner)) {
-                            runCatching { bridge.enter(target, look.edge, index * 30L) }.onFailure {
-                                target.animate().translationX(0f).setDuration(200L).setInterpolator(easing).start()
-                                ctx.log(Log.WARN, "传送门入场弹簧降级：${it.javaClass.simpleName}")
+                    val isPrimary = if (primaryCard != null) card === primaryCard else index == 0
+                    if (isPrimary && hadLoading) {
+                        // 主结果胶囊从加载圆标原位直接弹簧撑开，消除「加载消失 → 重新滑入」的割裂感
+                        card.translationX = 0f
+                        card.alpha = 0f
+                        val cardReference = WeakReference(card)
+                        val vto = card.viewTreeObserver
+                        val vtoRef = WeakReference(vto)
+                        val startDiameter = session.loadingDiameter.takeIf { it > 0 } ?: loadingDiameter
+                        vto.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                            override fun onPreDraw(): Boolean {
+                                vtoRef.get()?.let { if (it.isAlive) it.removeOnPreDrawListener(this) }
+                                val target = cardReference.get() ?: return true
+                                target.alpha = 1f
+                                if (!active || bridge.isFinishing(owner)) return true
+                                val morphTargets = collapseTargetsFor(target)
+                                if (morphTargets != null && CapsuleCollapseAnimator.expandFromCircle(morphTargets, startDiameter)) {
+                                    // 跳过宽态首帧绘制，直接以正圆标起播弹簧展开
+                                    return false
+                                }
+                                runCatching { bridge.enter(target, look.edge, 0L) }.onFailure {
+                                    target.translationX = 0f
+                                }
+                                return true
                             }
-                        }
-                    } }
+                        })
+                    } else {
+                        card.alpha = 1f
+                        // 其余推荐卡或异步晚到卡：从右侧弹簧滑入；与主卡原地展开形成轻盈错峰
+                        card.translationX = root.width.toFloat()
+                        val delayMs = if (hadLoading) 55L + (index - 1).coerceAtLeast(0) * 35L else index * 30L
+                        val cardReference = WeakReference(card)
+                        card.post { cardReference.get()?.let { target ->
+                            if (active && !bridge.isFinishing(owner)) {
+                                runCatching { bridge.enter(target, look.edge, delayMs) }.onFailure {
+                                    target.animate().translationX(0f).setDuration(200L).setInterpolator(easing).start()
+                                    ctx.log(Log.WARN, "传送门入场弹簧降级：${it.javaClass.simpleName}")
+                                }
+                            }
+                        } }
+                    }
                 }
             }
             bridge.update(owner)
@@ -317,6 +486,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         track(ctx.module.hook(bridge.destroyMethod).intercept { chain ->
             if (bridge.isSplash(chain.thisObject!!)) sessions.remove(chain.thisObject)?.let { session ->
                 session.destroyed = true
+                session.clearLoadingAnimators()
                 runCatching {
                     val root = bridge.root(chain.thisObject!!)
                     root.animate().setListener(null)
@@ -364,7 +534,13 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         (view as? TextView)?.maxLines, (view as? TextView)?.isSingleLine, (view as? TextView)?.ellipsize,
         (view as? TextView)?.transformationMethod, (view as? LinearLayout)?.showDividers,
         (view as? LinearLayout)?.isBaselineAligned)
-    private fun decorate(card: ViewGroup, parts: PortalCapsuleCompat.Parts, look: PortalCapsuleCompat.Appearance, textWidth: Int) {
+    private fun decorate(
+        card: ViewGroup,
+        parts: PortalCapsuleCompat.Parts,
+        look: PortalCapsuleCompat.Appearance,
+        textWidth: Int,
+        isLoading: Boolean = false,
+    ) {
         val nodes = listOfNotNull(card, parts.icon, parts.textGroup, parts.title, parts.description).distinct().map(::snapshot)
         val background = look.background.constantState?.newDrawable(card.resources)?.mutate() ?: look.background.mutate()
         val reference = WeakReference(card)
@@ -376,6 +552,31 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         card.background = background
         card.outlineProvider = ViewOutlineProvider.BACKGROUND
         card.clipToOutline = true
+        if (isLoading) {
+            // 加载卡对齐为与退让圆标同尺寸的贴边正圆标，后续原地弹簧撑开成完整胶囊
+            val diameter = look.iconSize + look.paddingVertical * 2
+            CapsuleCollapseAnimator.applyEdgeHint(card, 1f)
+            (card as? LinearLayout)?.let { row ->
+                row.gravity = Gravity.CENTER
+                row.isBaselineAligned = false
+            }
+            card.setPaddingRelative(0, 0, 0, 0)
+            card.minimumHeight = 0
+            card.layoutParams = copyParams(card.layoutParams).apply {
+                width = diameter
+                height = diameter
+            }
+            parts.icon.layoutParams = copyParams(parts.icon.layoutParams).apply {
+                width = look.iconSize
+                height = look.iconSize
+                if (this is ViewGroup.MarginLayoutParams) {
+                    marginStart = 0
+                    marginEnd = 0
+                }
+            }
+            card.viewTreeObserver.addOnPreDrawListener(listener)
+            return
+        }
         CapsuleCollapseAnimator.applyEdgeHint(card, 0f)
         (card as? LinearLayout)?.let { row ->
             row.gravity = Gravity.CENTER_VERTICAL
@@ -422,7 +623,10 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
     override fun uninstall() {
         active = false
         val previousSessions = sessions.values.toList()
-        previousSessions.forEach { it.owner.get()?.let(PortalCapsuleTimer::cancel) }
+        previousSessions.forEach {
+            it.destroyed = true
+            it.owner.get()?.let(PortalCapsuleTimer::cancel)
+        }
         sessions.clear()
         val previous = styled.values.toList()
         styled.clear()
@@ -430,6 +634,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         scaffolds.clear()
         super.uninstall()
         main.post {
+            previousSessions.forEach { it.clearLoadingAnimators() }
             previous.forEach { state ->
             state.observer.get()?.let { if (it.isAlive) it.removeOnPreDrawListener(state.listener) }
             }

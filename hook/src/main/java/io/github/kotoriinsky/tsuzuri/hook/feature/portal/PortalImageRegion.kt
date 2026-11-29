@@ -212,8 +212,8 @@ object PortalImageRegion : Feature(Catalog.require(Catalog.SCREEN_IMAGE)) {
      */
     private fun enlarge(view: Any?, ctx: HookContext) {
         if (alignToServiceImage(view, ctx)) return
-        // 原媒体会话以当前图片范围定位，不能再改成全宽横带。
-        if (PortalOriginalMedia.hasSession()) return skip(ctx, "原媒体会话中")
+        // 真正命中原媒体来源（原图/视频/实况）时保留原媒体定位，无规则的普通 ROM 位图会话正常走选区放大。
+        if (PortalOriginalMedia.hasOriginalSource()) return skip(ctx, "原媒体会话中")
         view ?: return skip(ctx, "view=null")
         val field = pickedRectField ?: return
         val rect = field.get(view) as? Rect ?: return skip(ctx, "mPickedRect=null")
@@ -307,8 +307,8 @@ object PortalImageRegion : Feature(Catalog.require(Catalog.SCREEN_IMAGE)) {
      * （截图按导航栏裁过上边），逐边夹取。
      */
     private fun preferScreenshotCrop(view: Any?, ctx: HookContext) {
-        // 已有位图可能含屏幕外长图；截图像素更大不代表内容更完整。
-        if (PortalOriginalMedia.hasSession()) return
+        // 已有原媒体来源时可能含屏幕外长图，不走截图替换；普通 ROM 兜底位图正常做择优与候选图校验。
+        if (PortalOriginalMedia.hasOriginalSource()) return
         view ?: return
         val svc = serviceCls ?: return
         val shot = try {
@@ -411,6 +411,7 @@ object PortalImageRegion : Feature(Catalog.require(Catalog.SCREEN_IMAGE)) {
 
         try {
             svc.getMethod("setBitmap", android.graphics.Bitmap::class.java).invoke(null, crop)
+            PortalOriginalMedia.syncFallbackBitmap(crop)
             val card = recognitionCardField?.get(view)
             if (card != null) {
                 val otherMode = svc.getMethod("isOtherMode").invoke(null) as? Boolean ?: false

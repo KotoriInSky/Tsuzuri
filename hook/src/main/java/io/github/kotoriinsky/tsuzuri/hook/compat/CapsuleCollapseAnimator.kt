@@ -306,6 +306,88 @@ internal object CapsuleCollapseAnimator {
         return true
     }
 
+    /**
+     * 从加载圆标尺寸在原位直接弹簧展开为完整胶囊（用于 Loading → Results 一体化形变）。
+     *
+     * 必须在胶囊已完成首次测量/布局（`pill.width > pill.height + 8`）后调用，
+     * 推荐在 `OnPreDrawListener` 中调用并返回 `false` 使首帧即以圆标态起播，零宽态闪烁。
+     */
+    fun expandFromCircle(targets: Targets, startDiameter: Int = 0, startDelayMs: Long = 0L): Boolean {
+        val pill = targets.pill
+        if (pill.visibility != View.VISIBLE) return false
+        if (targets.anchorIcon.visibility != View.VISIBLE) return false
+        if (states.containsKey(pill)) return false
+
+        val width = pill.width
+        val height = pill.height
+        if (width <= 0 || height <= 0 || width <= height + 8) return false
+
+        val collapsedSize = startDiameter.takeIf { it in (height / 2)..(width - 8) } ?: height
+        val density = pill.resources.displayMetrics.density.coerceAtLeast(1f)
+        val iconLp = targets.anchorIcon.layoutParams as? ViewGroup.MarginLayoutParams
+        val iconLeft = targets.anchorIcon.left
+        val nodes = targets.collapsibleViews.map { view ->
+            val measured = view.width.takeIf { it > 0 } ?: view.measuredWidth.coerceAtLeast(0)
+            CollapsibleNode(
+                viewRef = WeakReference(view),
+                origVisibility = view.visibility,
+                origWidthParam = view.layoutParams?.width ?: ViewGroup.LayoutParams.WRAP_CONTENT,
+                lockedWidth = measured,
+                origTranslationX = view.translationX,
+                iconOnRight = iconLeft > view.left,
+            )
+        }
+        val detach = newDetachCleaner()
+        pill.addOnAttachStateChangeListener(detach)
+        val state = State(
+            pillRef = WeakReference(pill),
+            anchorIconRef = WeakReference(targets.anchorIcon),
+            nodes = nodes,
+            expandedWidth = width,
+            collapsedSize = collapsedSize,
+            density = density,
+            origWidthParam = pill.layoutParams?.width ?: ViewGroup.LayoutParams.WRAP_CONTENT,
+            origClipToOutline = pill.clipToOutline,
+            origPadStart = pill.paddingStart,
+            origPadTop = pill.paddingTop,
+            origPadEnd = pill.paddingEnd,
+            origPadBottom = pill.paddingBottom,
+            origIconMarginStart = iconLp?.marginStart ?: 0,
+            origIconMarginEnd = iconLp?.marginEnd ?: 0,
+            origStartMargins = targets.zeroStartMarginViews.map {
+                WeakReference(it) to ((it.layoutParams as? ViewGroup.MarginLayoutParams)?.marginStart ?: 0)
+            },
+            detachListener = detach,
+            collapsed = true,
+            progress = 1f,
+            velocity = 0f,
+            textAlpha = 0f,
+            textShift = 1f,
+            textStartAlpha = 0f,
+            textStartShift = 1f,
+        )
+        states[pill] = state
+        applyEdgeHint(pill, 1f)
+
+        val iconW = targets.anchorIcon.width.takeIf { it > 0 }
+            ?: targets.anchorIcon.measuredWidth.takeIf { it > 0 }
+            ?: (collapsedSize / 2)
+        val collapsedPad = ((collapsedSize - iconW) / 2).coerceAtLeast(0)
+
+        // 首帧直接定格在圆标态（与刚退隐的加载圆标严丝合缝重合），再立即启动物理弹簧展开
+        if (!pill.clipToOutline) pill.clipToOutline = true
+        lockTextWidthsForTransition(state, revealVisible = true)
+        applyFrame(pill, state, collapsedPad, iconScale = 0.90f)
+        // 图标做极短交叉淡入，与加载圈顺滑接力
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            targets.anchorIcon.alpha = 0.2f
+            targets.anchorIcon.animate().cancel()
+            targets.anchorIcon.animate().alpha(1f).setDuration(90L).start()
+        }
+        animateTo(state, targetCollapsed = false, startDelayMs = startDelayMs)
+        return true
+    }
+
     /** 立即还原单个胶囊状态（用于视图复用、关闭或模块卸载）。 */
     fun restoreImmediate(pill: ViewGroup) {
         val state = states.remove(pill) ?: return
@@ -576,6 +658,8 @@ internal object CapsuleCollapseAnimator {
         pill.setPaddingRelative(state.origPadStart, state.origPadTop, state.origPadEnd, state.origPadBottom)
         val anchorIcon = state.anchorIconRef.get()
         if (anchorIcon != null) {
+            anchorIcon.animate().cancel()
+            anchorIcon.alpha = 1f
             anchorIcon.scaleX = 1f
             anchorIcon.scaleY = 1f
             (anchorIcon.layoutParams as? ViewGroup.MarginLayoutParams)?.let { iconLp ->

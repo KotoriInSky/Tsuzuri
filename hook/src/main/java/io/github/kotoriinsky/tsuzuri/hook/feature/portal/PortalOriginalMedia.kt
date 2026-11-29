@@ -146,6 +146,28 @@ object PortalOriginalMedia {
     }
 
     fun hasSession(): Boolean = state != null
+
+    /**
+     * 当前会话是否命中了真正的原媒体来源（编译规则原图 / 视频 / 实况 / 已下载原文件）。
+     * 纯 ROM 位图兜底会话返回 false，避免阻断 `PortalImageRegion` 的选区放大、截图择优与候选图校验。
+     */
+    fun hasOriginalSource(): Boolean {
+        val active = state ?: return false
+        return active.live || active.source.image != null || active.source.video != null || active.ready?.export != null
+    }
+
+    /**
+     * 当无原媒体来源的普通会话中 `PortalImageRegion` 用更高清截图裁剪替换了服务位图时，
+     * 同步更新兜底 `ready`，避免后续 `beforeShow()` / `refresh()` 用旧缩略图覆写回来。
+     */
+    fun syncFallbackBitmap(bitmap: Bitmap) {
+        val active = state ?: return
+        if (hasOriginalSource() || bitmap.isRecycled) return
+        active.fallback = bitmap
+        if (active.ready != null) {
+            active.ready = Ready(null, null, null, BitmapDrawable(active.context.resources, bitmap), bitmap, false, null)
+        }
+    }
     fun capture(bundle: Bundle, context: Context, ctx: HookContext, host: PortalMediaHostCompat,
         page: PortalMediaHostCompat.Page? = null) {
         clear()
