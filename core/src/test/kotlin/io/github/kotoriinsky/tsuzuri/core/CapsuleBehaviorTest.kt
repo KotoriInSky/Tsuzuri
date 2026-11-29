@@ -111,4 +111,118 @@ class CapsuleBehaviorTest {
         assertEquals(1, CapsuleBehavior.portalHideCount(applied))
         assertFalse(ContentCapabilities.enabledButEmpty(applied, Catalog.RECOGNITION_LOOK))
     }
+
+    @Test
+    fun portalPickPreemptionOnlyFiresWhenWaitingSlotIsOccupied() {
+        assertTrue(
+            CapsuleBehavior.shouldPreemptPortalPick(
+                portalTimeoutEnabled = true,
+                isTaskFinished = false,
+                isMainFloatShowing = false,
+                isKeyboardShowing = false,
+                isControlEvent = false,
+                hasPickPayload = true,
+            ),
+        )
+        // 开关关闭：保持原生
+        assertFalse(
+            CapsuleBehavior.shouldPreemptPortalPick(
+                portalTimeoutEnabled = false,
+                isTaskFinished = false,
+                isMainFloatShowing = false,
+                isKeyboardShowing = false,
+                isControlEvent = false,
+                hasPickPayload = true,
+            ),
+        )
+        // 已无占用任务：无需洗槽
+        assertFalse(
+            CapsuleBehavior.shouldPreemptPortalPick(
+                portalTimeoutEnabled = true,
+                isTaskFinished = true,
+                isMainFloatShowing = false,
+                isKeyboardShowing = false,
+                isControlEvent = false,
+                hasPickPayload = true,
+            ),
+        )
+        // 大卡片已经展开：绝不误洗
+        assertFalse(
+            CapsuleBehavior.shouldPreemptPortalPick(
+                portalTimeoutEnabled = true,
+                isTaskFinished = false,
+                isMainFloatShowing = true,
+                isKeyboardShowing = false,
+                isControlEvent = false,
+                hasPickPayload = true,
+            ),
+        )
+        // 控制事件（back/move）或无识别载荷或键盘显示：不洗槽
+        assertFalse(
+            CapsuleBehavior.shouldPreemptPortalPick(
+                portalTimeoutEnabled = true,
+                isTaskFinished = false,
+                isMainFloatShowing = false,
+                isKeyboardShowing = false,
+                isControlEvent = true,
+                hasPickPayload = true,
+            ),
+        )
+        assertFalse(
+            CapsuleBehavior.shouldPreemptPortalPick(
+                portalTimeoutEnabled = true,
+                isTaskFinished = false,
+                isMainFloatShowing = false,
+                isKeyboardShowing = false,
+                isControlEvent = false,
+                hasPickPayload = false,
+            ),
+        )
+        assertFalse(
+            CapsuleBehavior.shouldPreemptPortalPick(
+                portalTimeoutEnabled = true,
+                isTaskFinished = false,
+                isMainFloatShowing = false,
+                isKeyboardShowing = true,
+                isControlEvent = false,
+                hasPickPayload = true,
+            ),
+        )
+    }
+
+    @Test
+    fun portalClipboardPreemptionRespectsMainFloatAndToggle() {
+        assertTrue(
+            CapsuleBehavior.shouldPreemptPortalClipboard(
+                portalTimeoutEnabled = true,
+                isTaskFinished = false,
+                isClipboardShowing = false,
+                isMainFloatShowing = false,
+            ),
+        )
+        assertTrue(
+            CapsuleBehavior.shouldPreemptPortalClipboard(
+                portalTimeoutEnabled = true,
+                isTaskFinished = true,
+                isClipboardShowing = true,
+                isMainFloatShowing = false,
+            ),
+        )
+        assertFalse(
+            CapsuleBehavior.shouldPreemptPortalClipboard(
+                portalTimeoutEnabled = true,
+                isTaskFinished = false,
+                isClipboardShowing = true,
+                isMainFloatShowing = true,
+            ),
+        )
+        assertFalse(
+            CapsuleBehavior.shouldPreemptPortalClipboard(
+                portalTimeoutEnabled = false,
+                isTaskFinished = false,
+                isClipboardShowing = true,
+                isMainFloatShowing = false,
+            ),
+        )
+    }
 }

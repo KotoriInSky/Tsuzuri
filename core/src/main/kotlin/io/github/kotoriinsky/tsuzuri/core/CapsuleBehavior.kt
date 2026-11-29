@@ -67,6 +67,42 @@ object CapsuleBehavior {
     fun shouldCollapseOnOutsideTap(prefs: Prefs): Boolean =
         outsideAction(prefs) == OUTSIDE_COLLAPSE_ICON
 
+    /**
+     * 传送门收到新一轮文字/图片识别触发时，是否应先洗掉上一个仍占用的预备槽。
+     *
+     * 仅在开启传送门胶囊托管、旧任务尚未结束且大卡片未展开（仍停留在胶囊/圆标预备槽）、
+     * 键盘未弹出、非控制事件（返回/滑动）、且确实携带文字或图片识别载荷时触发。
+     */
+    fun shouldPreemptPortalPick(
+        portalTimeoutEnabled: Boolean,
+        isTaskFinished: Boolean,
+        isMainFloatShowing: Boolean,
+        isKeyboardShowing: Boolean,
+        isControlEvent: Boolean,
+        hasPickPayload: Boolean,
+    ): Boolean =
+        portalTimeoutEnabled &&
+            !isTaskFinished &&
+            !isMainFloatShowing &&
+            !isKeyboardShowing &&
+            !isControlEvent &&
+            hasPickPayload
+
+    /**
+     * 传送门收到新一轮剪贴板胶囊触发时，是否应先洗掉上一个仍占用的预备槽。
+     *
+     * 仅在开启传送门胶囊托管、大卡片未展开且旧预备槽（识别胶囊或旧剪贴板胶囊）仍在占用时触发。
+     */
+    fun shouldPreemptPortalClipboard(
+        portalTimeoutEnabled: Boolean,
+        isTaskFinished: Boolean,
+        isClipboardShowing: Boolean,
+        isMainFloatShowing: Boolean,
+    ): Boolean =
+        portalTimeoutEnabled &&
+            !isMainFloatShowing &&
+            (!isTaskFinished || isClipboardShowing)
+
     /** 小爱建议胶囊实际生效停留时长；未启用统一管理时回退 [fallbackMs]。 */
     fun effectiveAiTimeoutMs(prefs: Prefs, fallbackMs: Long = DEFAULT_TIMEOUT_MS): Long {
         if (!isAiTimeoutExitEnabled(prefs)) return fallbackMs
