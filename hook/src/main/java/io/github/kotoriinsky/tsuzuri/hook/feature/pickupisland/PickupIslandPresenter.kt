@@ -67,6 +67,8 @@ internal object PickupIslandPresenter {
     data class Source(val taskId: Int, val pkg: String, val brand: String, val icon: Bitmap?)
 
     private val sources = java.util.concurrent.ConcurrentHashMap<Int, Source>()
+    /** 每个岛的点卡片 PendingIntent，[PickupIslandClick] 靠它认出「这是我们的岛」。 */
+    private val openIntents = java.util.concurrent.ConcurrentHashMap<Int, PendingIntent>()
 
     var hookCtx: HookContext? = null
 
@@ -88,6 +90,7 @@ internal object PickupIslandPresenter {
             Intent(ACTION_OPEN).setPackage(context.packageName).putExtra(EXTRA_ID, id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        openIntents[id] = openPi
         val doneIntent = Intent(ACTION_DONE).setPackage(context.packageName).putExtra(EXTRA_ID, id)
         val donePi = PendingIntent.getBroadcast(
             context, id + 1, doneIntent,
@@ -146,8 +149,12 @@ internal object PickupIslandPresenter {
     /** 这条通知是不是我们挂着的取码岛（[PickupIslandClick] 只接管自己的岛）。 */
     fun owns(id: Int): Boolean = sources.containsKey(id)
 
+    /** PendingIntent 按目标 binder 比较，系统反序列化出来的副本也认得。 */
+    fun ownsIntent(pi: PendingIntent?): Boolean = pi != null && openIntents.values.any { it == pi }
+
     fun done(context: Context, id: Int) {
         sources.remove(id)
+        openIntents.remove(id)
         context.getSystemService(NotificationManager::class.java).cancel(id)
         hookCtx?.log(Log.INFO, "[$TAG] 已取：id=$id")
     }
@@ -156,6 +163,7 @@ internal object PickupIslandPresenter {
         val nm = context?.getSystemService(NotificationManager::class.java)
         for (id in sources.keys) runCatching { nm?.cancel(id) }
         sources.clear()
+        openIntents.clear()
     }
 
     private fun startFromRecents(context: Context, s: Source): Boolean {
