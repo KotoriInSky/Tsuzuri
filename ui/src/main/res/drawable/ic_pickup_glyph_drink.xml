@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 取码岛品类图标·饮品：带盖外带杯（自绘，24dp 单色线条） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineJoin="round" android:strokeLineCap="round"
+        android:pathData="M6.5,9h11l-1.4,11h-8.2zM5,6.5h14v2.5H5zM9,6.5l0.8,-2.5h4.4l0.8,2.5M7.3,13.5h9.4"/>
+</vector>

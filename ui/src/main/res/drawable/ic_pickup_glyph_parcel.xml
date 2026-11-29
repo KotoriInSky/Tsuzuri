@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 取码岛品类图标·快递：立体包裹（自绘，24dp 单色线条） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineJoin="round" android:strokeLineCap="round"
+        android:pathData="M4,7.5l8,-4l8,4v9l-8,4l-8,-4zM4,7.5l8,4l8,-4M12,11.5v9M8,5.5l8,4"/>
+</vector>
