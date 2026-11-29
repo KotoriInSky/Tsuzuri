@@ -10,6 +10,7 @@ import android.graphics.fonts.FontFamily
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewPropertyAnimator
 import android.view.WindowManager
 import android.view.ViewTreeObserver
 import android.widget.ImageView
@@ -18,6 +19,8 @@ import android.widget.TextView
 import io.github.kotoriinsky.tsuzuri.core.CopyDirect
 import java.io.File
 import java.lang.ref.WeakReference
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.WeakHashMap
 
@@ -49,12 +52,149 @@ class PortalCapsuleCompat(loader: ClassLoader) {
     private val rootField = field("mMainView")
     private val paramsField = field("wmParams")
     private val serviceField = field("mService")
+    private val windowManagerField = field("mWindowManager")
+    private val showingField = field("mIsShowing")
     private val finishingField = field("mIsFinishing")
     private val loadingField = field("mIsLoading", splash)
     private val clipboardField = field("mIsClipboardView", splash)
+    private val sessionListenerField: Field? = runCatching {
+        Class.forName("com.miui.contentextension.view.SessionRelativeLayout", false, loader)
+            .getDeclaredField("mListener").apply { isAccessible = true }
+    }.getOrNull()
     private val update = base.getMethod("updateViewLayout")
     private val cancel = Class.forName("com.miui.contentextension.services.TextContentExtensionService", false, loader)
         .getMethod("cancelTask")
+    private val pendingAnimatorsField: Field? = runCatching {
+        splash.getDeclaredField("mPeddingAnimator").apply { isAccessible = true }
+    }.getOrNull()
+
+    /**
+     * 传送门预备槽抢占（洗槽）反射桥：单独降级解析，不影响超时退出与图标退让基础能力。
+     * 对应 5.1.5 的 `TextContentExtensionService$1.onContentReceived` 与 `lambda$onStartCommand$0`。
+     */
+    class SlotPreempt internal constructor(
+        val onContentReceivedMethod: Method,
+        val startClipboardMethod: Method?,
+        private val callbackOuterField: Field,
+        private val isTaskFinishedField: Field,
+        private val isMainFloatShowingField: Field,
+        private val isClipboardShowingField: Field,
+        private val isKeyboardShowingField: Field,
+        private val splashFloatField: Field,
+        private val cancelTaskMethod: Method,
+        private val getPropertyMapMethod: Method,
+        private val getParamsMethod: Method,
+    ) {
+        fun serviceOf(callback: Any): Any? = callbackOuterField.get(callback)
+        fun isTaskFinished(): Boolean = isTaskFinishedField.getBoolean(null)
+        fun isMainFloatShowing(): Boolean = isMainFloatShowingField.getBoolean(null)
+        fun isClipboardShowing(): Boolean = isClipboardShowingField.getBoolean(null)
+        fun isKeyboardShowing(): Boolean = isKeyboardShowingField.getBoolean(null)
+        fun splashFloatOf(service: Any): Any? = splashFloatField.get(service)
+        fun cancelTask(service: Any) {
+            cancelTaskMethod.invoke(service)
+        }
+        fun isControlEvent(result: Any): Boolean {
+            val map = getPropertyMapMethod.invoke(result) as? Map<*, *> ?: return false
+            return map.containsKey("observe_control_event")
+        }
+        fun hasPickPayload(result: Any): Boolean =
+            getParamsMethod.invoke(result, "text_pick") != null ||
+                getParamsMethod.invoke(result, "image_pick") != null
+    }
+
+    val slotPreempt: SlotPreempt? = runCatching {
+        val serviceCls = Class.forName("com.miui.contentextension.services.TextContentExtensionService", false, loader)
+        val resultCls = Class.forName("miui.contentcatcher.sdk.ClientCatcherResult", false, loader)
+        val callbackCls = (1..6).firstNotNullOfOrNull { idx ->
+            runCatching {
+                val cls = Class.forName("com.miui.contentextension.services.TextContentExtensionService\$$idx", false, loader)
+                cls.getDeclaredMethod("onContentReceived", resultCls)
+                cls
+            }.getOrNull()
+        } ?: error("找不到 onContentReceived 回调类")
+        val onContentReceived = callbackCls.getDeclaredMethod("onContentReceived", resultCls).apply { isAccessible = true }
+        val startClipboard = serviceCls.declaredMethods.firstOrNull {
+            it.name == "lambda\$onStartCommand\$0" &&
+                it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == String::class.java
+        }?.apply { isAccessible = true }
+        SlotPreempt(
+            onContentReceivedMethod = onContentReceived,
+            startClipboardMethod = startClipboard,
+            callbackOuterField = callbackCls.getDeclaredField("this\$0").apply { isAccessible = true },
+            isTaskFinishedField = serviceCls.getDeclaredField("sIsTaskFinished").apply { isAccessible = true },
+            isMainFloatShowingField = serviceCls.getDeclaredField("sIsMainFloatViewShowing").apply { isAccessible = true },
+            isClipboardShowingField = serviceCls.getDeclaredField("sIsClipboardViewShowing").apply { isAccessible = true },
+            isKeyboardShowingField = serviceCls.getDeclaredField("sKeyboardIsShowing").apply { isAccessible = true },
+            splashFloatField = serviceCls.getDeclaredField("mSplashFloatView").apply { isAccessible = true },
+            cancelTaskMethod = cancel,
+            getPropertyMapMethod = resultCls.getMethod("getPropertyMap"),
+            getParamsMethod = resultCls.getMethod("getParams", String::class.java),
+        )
+    }.getOrNull()
+
+    class GhostWindow(
+        val windowManager: WindowManager,
+        val mainView: ViewGroup,
+        val visibleCards: List<ViewGroup>,
+    )
+
+    /**
+     * 将旧预备槽浮窗从宿主生命周期中安全剥离为纯视觉「幽灵退场图层」：
+     * - 清掉 `SessionRelativeLayout` 监听与 `OnTouchListener`，并将窗口标志改为完全穿透（不可触摸、不可聚焦）；
+     * - 将宿主 `mIsShowing` 置 `false`，使紧随其后的 `cancelTask() -> onDestroy()` 完整清理服务/数据/监听，
+     *   但把 `windowManager.removeView(mainView)` 的时机移交给幽灵退场动画结束时执行。
+     */
+    fun detachWindowForGhost(owner: Any): GhostWindow? {
+        if (!showingField.getBoolean(owner)) return null
+        val wm = windowManagerField.get(owner) as? WindowManager ?: return null
+        val view = runCatching { root(owner) }.getOrNull() ?: return null
+        if (!view.isAttachedToWindow || view.visibility != View.VISIBLE || view.alpha <= 0.05f) return null
+        val cards = smallCards(owner).filter { it.visibility == View.VISIBLE && it.alpha > 0.05f }
+        if (cards.isEmpty()) return null
+
+        runCatching { sessionListenerField?.set(view, null) }
+        view.setOnTouchListener(null)
+        val ghostParams = WindowManager.LayoutParams().apply {
+            copyFrom(params(owner))
+            flags = (flags or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
+        }
+        runCatching { wm.updateViewLayout(view, ghostParams) }
+        showingField.setBoolean(owner, false)
+        return GhostWindow(wm, view, cards)
+    }
+
+    /**
+     * 彻底取消旧浮窗正在执行的原生/自定义退场动画与监听器，防止旧动画 200ms 后触发
+     * `onAnimationEnd -> mService.cancelTask()` 误杀刚刚启动的新一轮识别任务。
+     */
+    fun cancelSplashAnimators(owner: Any) {
+        runCatching {
+            val view = root(owner)
+            view.animate().setListener(null)
+            view.animate().cancel()
+        }
+        runCatching {
+            val list = pendingAnimatorsField?.get(owner) as? List<*> ?: return@runCatching
+            for (item in list) {
+                (item as? ViewPropertyAnimator)?.let {
+                    it.setListener(null)
+                    it.cancel()
+                }
+            }
+        }
+        runCatching {
+            smallCards(owner).forEach { card ->
+                card.animate().setListener(null)
+                card.animate().cancel()
+                runCatching { cancelAnimation(card) }
+            }
+        }
+    }
     private val folme = Class.forName("miuix.animation.Folme", false, loader)
     private val use = folme.getMethod("use", View::class.java)
     private val clean = folme.getMethod("clean", View::class.java)

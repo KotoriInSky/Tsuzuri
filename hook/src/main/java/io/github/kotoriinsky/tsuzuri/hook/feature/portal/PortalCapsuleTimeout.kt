@@ -1,12 +1,17 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.portal
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.PathInterpolator
 import io.github.kotoriinsky.tsuzuri.core.CapsuleBehavior
+import io.github.kotoriinsky.tsuzuri.core.CapsuleCollapseMotion
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Prefs
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
@@ -17,7 +22,10 @@ import io.github.kotoriinsky.tsuzuri.hook.InstallReport
 import io.github.kotoriinsky.tsuzuri.hook.compat.CapsuleCollapseAnimator
 import io.github.kotoriinsky.tsuzuri.hook.compat.PortalCapsuleCompat
 import java.lang.ref.WeakReference
+import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * 传送门胶囊超时退出与图标退让接管（对原生小卡与单行胶囊均生效）：
@@ -40,6 +48,118 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
 
     private val main = Handler(Looper.getMainLooper())
     private val pendingExpandTouch = WeakHashMap<Any, WeakReference<ViewGroup>>()
+    private val ghostOwners: MutableSet<Any> = Collections.newSetFromMap(WeakHashMap())
+    private val activeGhosts = ArrayList<ActiveGhost>()
+
+    /** 洗槽柔和向上轻浮退散参数：与右侧入场正交错开，柔和舒展且零重叠。 */
+    private const val GHOST_EXIT_DURATION_MS = 220L
+    private const val GHOST_EXIT_LIFT_DP = 18f
+    private const val GHOST_EXIT_END_SCALE = 0.94f
+    private val ghostEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
+    private class ActiveGhost(
+        val window: PortalCapsuleCompat.GhostWindow,
+        var animator: ValueAnimator? = null,
+        var fallbackRemove: Runnable? = null,
+        var removed: Boolean = false,
+    )
+
+    private class GhostCardMotion(
+        val card: ViewGroup,
+        val baseTy: Float,
+        val baseAlpha: Float,
+        val liftPx: Float,
+    )
+
+    private fun disposeGhost(ghost: ActiveGhost) {
+        if (ghost.removed) return
+        ghost.removed = true
+        ghost.fallbackRemove?.let(main::removeCallbacks)
+        ghost.fallbackRemove = null
+        ghost.animator?.let {
+            it.removeAllListeners()
+            it.cancel()
+        }
+        ghost.animator = null
+        activeGhosts.remove(ghost)
+        runCatching {
+            if (ghost.window.mainView.isAttachedToWindow) {
+                ghost.window.windowManager.removeViewImmediate(ghost.window.mainView)
+            }
+        }
+    }
+
+    private fun clearAllGhosts() {
+        activeGhosts.toList().forEach(::disposeGhost)
+        activeGhosts.clear()
+        ghostOwners.clear()
+    }
+
+    private fun playSoftFloatUpGhostExit(window: PortalCapsuleCompat.GhostWindow) {
+        // 全屏最多保留一个退场残影，连按触发时先清理前一个残影
+        activeGhosts.toList().forEach(::disposeGhost)
+
+        val ghost = ActiveGhost(window)
+        activeGhosts.add(ghost)
+
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            disposeGhost(ghost)
+            return
+        }
+
+        val density = window.mainView.resources.displayMetrics.density.coerceAtLeast(1f)
+        val desiredLiftPx = GHOST_EXIT_LIFT_DP * density
+        val cards = window.visibleCards.map { card ->
+            card.pivotX = card.width.toFloat().coerceAtLeast(1f)
+            card.pivotY = card.height * 0.5f
+            val topRoom = run {
+                val cardLoc = IntArray(2)
+                val rootLoc = IntArray(2)
+                card.getLocationInWindow(cardLoc)
+                window.mainView.getLocationInWindow(rootLoc)
+                (cardLoc[1] - rootLoc[1]).toFloat()
+            }
+            val liftPx = if (topRoom >= desiredLiftPx) {
+                desiredLiftPx
+            } else {
+                topRoom.coerceAtLeast(6f * density)
+            }
+            GhostCardMotion(card, card.translationY, card.alpha, liftPx)
+        }
+
+        val fallback = Runnable { disposeGhost(ghost) }
+        ghost.fallbackRemove = fallback
+        main.postDelayed(fallback, GHOST_EXIT_DURATION_MS + 120L)
+
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = GHOST_EXIT_DURATION_MS
+            interpolator = ghostEase
+            addUpdateListener { va ->
+                if (ghost.removed) return@addUpdateListener
+                val p = va.animatedValue as Float
+                val scale = 1f - (1f - GHOST_EXIT_END_SCALE) * p
+                // 透明度比位移稍早柔化淡净，尾段无硬边界残留
+                val alphaFactor = (1f - p * 1.06f).coerceIn(0f, 1f)
+                for (item in cards) {
+                    item.card.translationY = item.baseTy - item.liftPx * p
+                    item.card.scaleX = scale
+                    item.card.scaleY = scale
+                    item.card.alpha = item.baseAlpha * alphaFactor
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    disposeGhost(ghost)
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    disposeGhost(ghost)
+                }
+            })
+        }
+        ghost.animator = anim
+        anim.start()
+    }
 
     override fun install(ctx: HookContext): InstallReport {
         if (installedHooks > 0) return InstallReport(installedHooks)
@@ -83,7 +203,7 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
                 pill = card,
                 anchorIcon = parts.icon,
                 collapsibleViews = collapsible,
-                zeroStartMarginViews = listOfNotNull(parts.textGroup),
+                zeroStartMarginViews = listOfNotNull(parts.textGroup, parts.title),
             )
         }
 
@@ -119,7 +239,13 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
                                 var collapsed = 0
                                 for (card in bridge.smallCards(owner)) {
                                     val targets = collapseTargetsFor(card) ?: continue
-                                    if (CapsuleCollapseAnimator.collapse(targets)) collapsed++
+                                    if (CapsuleCollapseAnimator.collapse(
+                                            targets,
+                                            collapsed * CapsuleCollapseMotion.STAGGER_STEP_MS,
+                                        )
+                                    ) {
+                                        collapsed++
+                                    }
                                 }
                                 if (collapsed > 0) {
                                     ctx.log(Log.INFO, "传送门胶囊点击外部退让为图标 count=$collapsed")
@@ -150,7 +276,13 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
                             runCatching {
                                 var expanded = 0
                                 for (card in bridge.smallCards(owner)) {
-                                    if (CapsuleCollapseAnimator.expand(card)) expanded++
+                                    if (CapsuleCollapseAnimator.expand(
+                                            card,
+                                            expanded * CapsuleCollapseMotion.STAGGER_STEP_MS,
+                                        )
+                                    ) {
+                                        expanded++
+                                    }
                                 }
                                 if (expanded > 0) {
                                     ctx.log(Log.INFO, "传送门图标点击重新展开 count=$expanded")
@@ -199,20 +331,123 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
             val owner = chain.thisObject
             if (owner != null && bridge.isSplash(owner)) {
                 pendingExpandTouch.remove(owner)
-                restoreCardsOf(owner)
+                // 已移交幽灵退场托管的旧浮窗不还原形态，保留圆标/胶囊当前外观柔和上浮淡出
+                if (!ghostOwners.remove(owner)) {
+                    restoreCardsOf(owner)
+                }
                 PortalCapsuleTimer.cancel(owner)
             }
             chain.proceed()
         })
 
-        ctx.log(Log.INFO, "传送门胶囊超时与图标退让接入 hooked=$installedHooks")
-        return InstallReport(installedHooks, notes = listOf("contentextension=5.1.5"))
+        // 预备槽抢占（洗槽）：旧胶囊/退让圆标仍在停留时再次触发文字/图片识别或剪贴板胶囊，
+        // 0ms 重置服务槽位并让旧浮窗脱离交互、柔和向上轻浮退散，新胶囊从右侧正交切入。
+        val preempt = bridge.slotPreempt
+        var preemptHooks = 0
+        if (preempt != null) {
+            fun runOnMainSync(action: () -> Unit) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    action()
+                    return
+                }
+                val latch = CountDownLatch(1)
+                main.post {
+                    try {
+                        action()
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                latch.await(400L, TimeUnit.MILLISECONDS)
+            }
+
+            fun preemptPreviousSlot(service: Any, source: String) {
+                runOnMainSync {
+                    runCatching {
+                        var ghostWindow: PortalCapsuleCompat.GhostWindow? = null
+                        preempt.splashFloatOf(service)?.let { oldSplash ->
+                            pendingExpandTouch.remove(oldSplash)
+                            PortalCapsuleTimer.cancel(oldSplash)
+                            bridge.cancelSplashAnimators(oldSplash)
+                            ghostWindow = runCatching { bridge.detachWindowForGhost(oldSplash) }.getOrNull()
+                            if (ghostWindow != null) {
+                                ghostOwners.add(oldSplash)
+                                bridge.smallCards(oldSplash).forEach { CapsuleCollapseAnimator.freezeForGhostExit(it) }
+                            } else {
+                                restoreCardsOf(oldSplash)
+                            }
+                        }
+                        try {
+                            preempt.cancelTask(service)
+                        } finally {
+                            ghostWindow?.let { playSoftFloatUpGhostExit(it) }
+                        }
+                        ctx.log(Log.INFO, "传送门洗掉旧预备槽 source=$source ghost=${ghostWindow != null}")
+                    }.onFailure {
+                        ctx.log(Log.WARN, "传送门洗槽降级 source=$source err=${it.javaClass.simpleName}")
+                    }
+                }
+            }
+
+            track(ctx.module.hook(preempt.onContentReceivedMethod).intercept { chain ->
+                val callback = chain.thisObject
+                val result = chain.args.firstOrNull()
+                if (active && callback != null && result != null) {
+                    val shouldPreempt = runCatching {
+                        CapsuleBehavior.shouldPreemptPortalPick(
+                            portalTimeoutEnabled = CapsuleBehavior.isPortalTimeoutExitEnabled(HookRegistry.prefs()),
+                            isTaskFinished = preempt.isTaskFinished(),
+                            isMainFloatShowing = preempt.isMainFloatShowing(),
+                            isKeyboardShowing = preempt.isKeyboardShowing(),
+                            isControlEvent = preempt.isControlEvent(result),
+                            hasPickPayload = preempt.hasPickPayload(result),
+                        )
+                    }.getOrDefault(false)
+                    if (shouldPreempt) {
+                        runCatching { preempt.serviceOf(callback) }.getOrNull()?.let { service ->
+                            preemptPreviousSlot(service, "pick")
+                        }
+                    }
+                }
+                chain.proceed()
+            })
+            preemptHooks++
+
+            preempt.startClipboardMethod?.let { clipMethod ->
+                track(ctx.module.hook(clipMethod).intercept { chain ->
+                    val service = chain.thisObject
+                    if (active && service != null) {
+                        val shouldPreempt = runCatching {
+                            CapsuleBehavior.shouldPreemptPortalClipboard(
+                                portalTimeoutEnabled = CapsuleBehavior.isPortalTimeoutExitEnabled(HookRegistry.prefs()),
+                                isTaskFinished = preempt.isTaskFinished(),
+                                isClipboardShowing = preempt.isClipboardShowing(),
+                                isMainFloatShowing = preempt.isMainFloatShowing(),
+                            )
+                        }.getOrDefault(false)
+                        if (shouldPreempt) {
+                            preemptPreviousSlot(service, "clipboard")
+                        }
+                    }
+                    chain.proceed()
+                })
+                preemptHooks++
+            }
+        } else {
+            ctx.log(Log.WARN, "传送门预备槽洗槽符号降级，保持基础超时与退让能力")
+        }
+
+        ctx.log(Log.INFO, "传送门胶囊超时、图标退让与洗槽接入 hooked=$installedHooks preempt=$preemptHooks")
+        return InstallReport(installedHooks, notes = listOf("contentextension=5.1.5", "preempt=$preemptHooks"))
     }
 
     override fun uninstall() {
         active = false
         pendingExpandTouch.clear()
-        main.post { runCatching { CapsuleCollapseAnimator.restoreAllImmediate() } }
+        main.post {
+            runCatching { clearAllGhosts() }
+            runCatching { CapsuleCollapseAnimator.restoreAllImmediate() }
+        }
         super.uninstall()
     }
 }

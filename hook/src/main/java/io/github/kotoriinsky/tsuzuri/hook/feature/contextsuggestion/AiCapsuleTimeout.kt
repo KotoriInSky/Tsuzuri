@@ -6,6 +6,7 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.ViewGroup
 import io.github.kotoriinsky.tsuzuri.core.CapsuleBehavior
+import io.github.kotoriinsky.tsuzuri.core.CapsuleCollapseMotion
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Prefs
 import io.github.kotoriinsky.tsuzuri.hook.Feature
@@ -62,7 +63,9 @@ object AiCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE)) {
                     var collapsed = 0
                     for (bubble in compat.bubbleViewsOf(container)) {
                         val targets = compat.collapseTargetsOf(bubble) ?: continue
-                        if (CapsuleCollapseAnimator.collapse(targets)) collapsed++
+                        if (CapsuleCollapseAnimator.collapse(targets, collapsed * CapsuleCollapseMotion.STAGGER_STEP_MS)) {
+                            collapsed++
+                        }
                     }
                     if (collapsed > 0) {
                         ctx.log(Log.INFO, "小爱胶囊点击外部退让为图标 count=$collapsed")

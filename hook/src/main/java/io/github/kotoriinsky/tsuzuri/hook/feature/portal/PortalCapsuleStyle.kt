@@ -64,6 +64,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         val owner = WeakReference(owner)
         val originalWindow = WindowManager.LayoutParams().apply { copyFrom(bridge.params(owner)) }
         var hasResults = false
+        var destroyed = false
         var insets: PortalCapsuleCompat.InsetsHandle? = null
     }
 
@@ -288,7 +289,10 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                 bridge.smallCards(owner).forEach { runCatching { bridge.cancelAnimation(it) } }
                 root.animate().alpha(0f).translationX((root.width + style(owner).edge).toFloat()).setDuration(200L)
                     .setInterpolator(AccelerateDecelerateInterpolator()).withEndAction {
-                        runCatching { bridge.finish(owner, cancelTask) }
+                        // 旧浮窗若已被新一轮识别洗槽销毁，绝不再回调 finish -> cancelTask 误杀新任务
+                        if (!session.destroyed) {
+                            runCatching { bridge.finish(owner, cancelTask) }
+                        }
                     }.start()
             }
             null
@@ -312,6 +316,12 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         })
         track(ctx.module.hook(bridge.destroyMethod).intercept { chain ->
             if (bridge.isSplash(chain.thisObject!!)) sessions.remove(chain.thisObject)?.let { session ->
+                session.destroyed = true
+                runCatching {
+                    val root = bridge.root(chain.thisObject!!)
+                    root.animate().setListener(null)
+                    root.animate().cancel()
+                }
                 PortalCapsuleTimer.cancel(chain.thisObject!!)
                 session.insets?.let { runCatching { bridge.restoreTouches(it) } }
             }
