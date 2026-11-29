@@ -49,8 +49,16 @@ internal object PickupIslandPresenter {
     private const val DONE_ACTION_KEY = "miui.focus.action_pickup_done"
 
     private const val ID_BASE = 0x5A1C_0000
-    private const val ISLAND_TIMEOUT_S = 3600
-    private const val NOTIFICATION_TIMEOUT_MS = 2 * 60 * 60 * 1000L
+    /** 岛只在点「已取」时消失；这里只是系统要求的上限，给足 24 小时。 */
+    private const val ISLAND_TIMEOUT_S = 24 * 3600
+
+    /**
+     * 焦点插件按 `miui.targetPkg` 判断岛属于哪个 App，那个 App 进前台时岛会切到「应用态」藏起来
+     * （`AppEventCoordinator` / `getSbnTargetPkg`，2026-11-29 实测：不给时记成 SystemUI，点磁贴那一下就被藏了）。
+     * 填来源 App 又会在用户回到瑞幸 / 微信时藏岛 —— 所以填模块自己，只有打开 Tsuzuri 时才让位。
+     */
+    private const val EXTRA_TARGET_PKG = "miui.targetPkg"
+    private const val MODULE_PACKAGE = "io.github.kotoriinsky.tsuzuri"
     private const val DEFAULT_ACCENT = "#3482FF"
 
     /** 前台来源：发起识别那一刻记下的 Task。 */
@@ -68,8 +76,8 @@ internal object PickupIslandPresenter {
 
         val icon = source.icon ?: glyphBitmap(PickupIsland.brandName(source.brand).take(1).ifEmpty { "码" }, Color.DKGRAY)
         val accent = accentOf(icon)
+        val islandAccent = PickupIsland.islandAccent(accent) ?: DEFAULT_ACCENT
         val ready = result.status == PickupIsland.Status.READY
-        val label = result.kind.label
         val status = PickupIsland.statusLabel(result.kind, result.status)
         val brand = PickupIsland.brandName(source.brand)
 
@@ -87,13 +95,14 @@ internal object PickupIslandPresenter {
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(Icon.createWithBitmap(icon))
             .setLargeIcon(icon)
-            .setContentTitle("$label ${result.code}")
-            .setContentText("$brand · $status")
+            .setContentTitle(result.code)
+            .setContentText(brand)
             .setContentIntent(openPi)
-            .setOnlyAlertOnce(false)
+            .setOngoing(true)
+            .setAutoCancel(false)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_STATUS)
-            .setTimeoutAfter(NOTIFICATION_TIMEOUT_MS)
+        builder.extras.putCharSequence(EXTRA_TARGET_PKG, MODULE_PACKAGE)
         builder.extras.putBundle(
             EXTRA_FOCUS_PICS,
             Bundle().apply {
@@ -107,7 +116,7 @@ internal object PickupIslandPresenter {
         )
         builder.extras.putString(
             EXTRA_FOCUS_PARAM,
-            focusParam(result.code, label, brand, status, ready, accent, doneIntent),
+            focusParam(result.code, brand, status, ready, accent, islandAccent, doneIntent),
         )
         val notification = builder.build()
         runCatching {
@@ -167,11 +176,11 @@ internal object PickupIslandPresenter {
 
     private fun focusParam(
         code: String,
-        label: String,
         brand: String,
         status: String,
         ready: Boolean,
         accent: String,
+        islandAccent: String,
         doneIntent: Intent,
     ): String {
         val iconPic = JSONObject().put("type", 1).put("pic", KEY_ICON).put("picDark", KEY_ICON)
@@ -179,7 +188,8 @@ internal object PickupIslandPresenter {
             .put("islandProperty", 2)
             .put("islandPriority", 1)
             .put("islandTimeout", ISLAND_TIMEOUT_S)
-            .put("highlightColor", accent)
+            .put("dismissIsland", false)
+            .put("highlightColor", islandAccent)
             .put(
                 "bigIslandArea",
                 JSONObject()
@@ -193,7 +203,6 @@ internal object PickupIslandPresenter {
                     ),
             )
             .put("smallIslandArea", JSONObject().put("picInfo", iconPic))
-            .put("shareData", JSONObject().put("title", label).put("content", code).put("shareContent", code))
         val v2 = JSONObject()
             .put("protocol", 1)
             .put("business", "tsuzuri_pickup")
@@ -201,10 +210,9 @@ internal object PickupIslandPresenter {
             .put("enableFloat", true)
             .put("islandFirstFloat", true)
             .put("isShowNotification", true)
-            .put("ticker", "$label $code")
+            .put("ticker", code)
             .put("tickerPic", KEY_ICON)
-            .put("tickerPicDark", KEY_ICON)
-            .put("aodTitle", "$label $code")
+            .put("aodTitle", code)
             .put("aodPic", KEY_ICON)
             .put("param_island", island)
             // ── 展开态：模版 11 ──
@@ -212,7 +220,6 @@ internal object PickupIslandPresenter {
                 "highlightInfo",
                 JSONObject()
                     .put("title", code)
-                    .put("content", label)
                     .put("picFunction", KEY_GLYPH)
                     .put("picFunctionDark", KEY_GLYPH),
             )
