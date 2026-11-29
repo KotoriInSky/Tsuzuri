@@ -21,4 +21,14 @@
             android:targetPackage="io.github.kotoriinsky.tsuzuri"
             android:targetClass="io.github.kotoriinsky.tsuzuri.ui.tile.AggPaymentShortcutActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="pickup_island"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_pickup_island"
+        android:shortcutShortLabel="@string/pickup_island_shortcut">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.kotoriinsky.tsuzuri"
+            android:targetClass="io.github.kotoriinsky.tsuzuri.ui.tile.PickupIslandShortcutActivity" />
+    </shortcut>
 </shortcuts>
