@@ -32,6 +32,9 @@ object PickupIsland {
     const val EXTRA_GLYPH = "glyph"
     const val EXTRA_PLACE = "place"
 
+    /** [ACTION_CAPTURE]：自动识别时带上 taskId，传送门改用这个 Task 的系统快照，不截整屏。 */
+    const val EXTRA_TASK = "task"
+
     const val COLLAPSE_WAIT_MS = 450L
     const val INSTANT_WAIT_MS = 120L
 
