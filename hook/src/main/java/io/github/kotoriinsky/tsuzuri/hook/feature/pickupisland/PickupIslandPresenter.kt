@@ -69,14 +69,17 @@ internal object PickupIslandPresenter {
     private val sources = java.util.concurrent.ConcurrentHashMap<Int, Source>()
     /** 每个岛的点卡片 PendingIntent，[PickupIslandClick] 靠它认出「这是我们的岛」。 */
     private val openIntents = java.util.concurrent.ConcurrentHashMap<Int, PendingIntent>()
+    /** 每个岛现在显示的结果：自动识别靠它判断「没变就不动」，点「已取」时记下码。 */
+    private val results = java.util.concurrent.ConcurrentHashMap<Int, PickupIsland.Result>()
 
     var hookCtx: HookContext? = null
 
     fun post(context: Context, source: Source, result: PickupIsland.Result) {
         ensureChannel(context)
         val nm = context.getSystemService(NotificationManager::class.java)
-        val id = ID_BASE + (source.taskId and 0xFFFF)
+        val id = idOf(source.taskId)
         sources[id] = source
+        results[id] = result
 
         val icon = source.icon ?: glyphBitmap(PickupIsland.brandName(source.brand).take(1).ifEmpty { "码" }, Color.DKGRAY)
         val accent = accentOf(icon)
@@ -149,12 +152,27 @@ internal object PickupIslandPresenter {
     /** 这条通知是不是我们挂着的取码岛（[PickupIslandClick] 只接管自己的岛）。 */
     fun owns(id: Int): Boolean = sources.containsKey(id)
 
+    /** 通知 id 由 taskId 生成：同一个 Task 再识别会原地更新同一个岛。 */
+    fun idOf(taskId: Int): Int = ID_BASE + (taskId and 0xFFFF)
+
+    /** 这个 Task 当前挂着的岛显示的（码, 状态）；没有岛返回 null。 */
+    fun current(taskId: Int): Pair<String, PickupIsland.Status>? =
+        results[idOf(taskId)]?.let { it.code to it.status }
+
+    /** 岛的来源与码（点「已取」前取，用来记「当天已取」）。 */
+    fun entryOf(id: Int): Pair<Source, String>? {
+        val s = sources[id] ?: return null
+        val r = results[id] ?: return null
+        return s to r.code
+    }
+
     /** PendingIntent 按目标 binder 比较，系统反序列化出来的副本也认得。 */
     fun ownsIntent(pi: PendingIntent?): Boolean = pi != null && openIntents.values.any { it == pi }
 
     fun done(context: Context, id: Int) {
         sources.remove(id)
         openIntents.remove(id)
+        results.remove(id)
         context.getSystemService(NotificationManager::class.java).cancel(id)
         hookCtx?.log(Log.INFO, "[$TAG] 已取：id=$id")
     }
@@ -164,6 +182,7 @@ internal object PickupIslandPresenter {
         for (id in sources.keys) runCatching { nm?.cancel(id) }
         sources.clear()
         openIntents.clear()
+        results.clear()
     }
 
     private fun startFromRecents(context: Context, s: Source): Boolean {

@@ -15,6 +15,8 @@ import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import io.github.kotoriinsky.tsuzuri.core.Catalog
+import io.github.kotoriinsky.tsuzuri.core.Keys
+import io.github.kotoriinsky.tsuzuri.core.PickupAuto
 import io.github.kotoriinsky.tsuzuri.core.PickupIsland
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
 import io.github.kotoriinsky.tsuzuri.hook.Feature
@@ -29,7 +31,9 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.SystemUiEnv
  *  1. 受理磁贴 / 快捷方式（[PickupIsland.ACTION_TRIGGER]，只认本模块 uid）；
  *  2. 收起控制中心后记下主屏最上层可见 Task（taskId、包名、标题、图标）—— 这就是「原页」；
  *  3. 叫醒传送门截屏识别，等 [PickupIsland.ACTION_RESULT]（只认传送门 uid）；
- *  4. 交给 [PickupIslandPresenter] 上岛，并受理岛上「点卡片 / 已取」两个动作。
+ *  4. 交给 [PickupIslandPresenter] 上岛，并受理岛上「点卡片 / 已取」两个动作；
+ *  5. 自动识别（子开关，docs/104）：[PickupIslandAuto] 报告「离开了某个 Task」→ 白名单品牌就让传送门读它的快照，
+ *     结果过 [PickupAuto.Ledger]（订单页确认、当天已取、没变不动）再上岛；认不出不提示。
  *
  * 另由 [PickupIslandClick] hook 岛插件的点卡片，免得岛被藏进应用态；卸载时全部注销并撤掉挂着的岛。
  */
@@ -48,7 +52,15 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
     private var hookCtx: HookContext? = null
 
     private var seq = 0
-    private val pending = HashMap<Int, PickupIslandPresenter.Source>()
+
+    /** [auto]：自动识别发起的，认不出 / 超时都不提示。 */
+    private data class Pending(val source: PickupIslandPresenter.Source, val auto: Boolean)
+
+    private val pending = HashMap<Int, Pending>()
+    private val ledger = PickupAuto.Ledger()
+
+    /** 离开 Task 后等系统存好快照再读（切换动画约 300–450ms）。 */
+    private const val SNAPSHOT_WAIT_MS = 700L
 
     override fun install(ctx: HookContext): InstallReport {
         val context = SystemUiEnv.context() ?: return InstallReport(0, notes = listOf("no_context"))
@@ -73,29 +85,37 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
                 return@guarded
             }
             val req = intent.getIntExtra(PickupIsland.EXTRA_REQUEST, 0)
-            val source = pending.remove(req) ?: return@guarded
+            val (source, auto) = pending.remove(req) ?: return@guarded
             val code = intent.getStringExtra(PickupIsland.EXTRA_CODE)
             if (code.isNullOrBlank()) {
-                toast(c, "没找到码")
+                if (!auto) toast(c, "没找到码")
                 return@guarded
             }
-            PickupIslandPresenter.post(
-                c,
-                source,
-                PickupIsland.Result(
-                    code,
-                    PickupIsland.Kind.of(intent.getStringExtra(PickupIsland.EXTRA_KIND)),
-                    PickupIsland.Status.of(intent.getStringExtra(PickupIsland.EXTRA_STATUS)),
-                    PickupIsland.Glyph.of(intent.getStringExtra(PickupIsland.EXTRA_GLYPH)),
-                    intent.getStringExtra(PickupIsland.EXTRA_PLACE)?.takeIf { it.isNotBlank() },
-                ),
+            val result = PickupIsland.Result(
+                code,
+                PickupIsland.Kind.of(intent.getStringExtra(PickupIsland.EXTRA_KIND)),
+                PickupIsland.Status.of(intent.getStringExtra(PickupIsland.EXTRA_STATUS)),
+                PickupIsland.Glyph.of(intent.getStringExtra(PickupIsland.EXTRA_GLYPH)),
+                intent.getStringExtra(PickupIsland.EXTRA_PLACE)?.takeIf { it.isNotBlank() },
             )
+            if (auto) {
+                val decision = ledger.decide(source.brand, result, today(), PickupIslandPresenter.current(source.taskId))
+                ctx.log(Log.INFO, "[$TAG] 自动识别：task=${source.taskId} ${result.kind.id}/${result.status.id} → $decision")
+                if (decision != PickupAuto.Decision.POST) return@guarded
+            }
+            PickupIslandPresenter.post(c, source, result)
         }
         val actions = guarded { c, intent, _ ->
             val id = intent.getIntExtra(PickupIslandPresenter.EXTRA_ID, 0)
             when (intent.action) {
                 PickupIslandPresenter.ACTION_OPEN -> PickupIslandPresenter.open(c, id)
-                PickupIslandPresenter.ACTION_DONE -> PickupIslandPresenter.done(c, id)
+                PickupIslandPresenter.ACTION_DONE -> {
+                    PickupIslandPresenter.entryOf(id)?.let { (source, code) ->
+                        ledger.markTaken(source.brand, code, today())
+                        ledger.forget(source.taskId)
+                    }
+                    PickupIslandPresenter.done(c, id)
+                }
             }
         }
         return try {
@@ -111,6 +131,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             receivers += actions
             ctx.log(Log.INFO, "[$TAG] SystemUI 侧已挂上：moduleUid=$moduleUid portalUid=$portalUid")
             PickupIslandClick.install(ctx)
+            PickupIslandAuto.start(ctx, context) { left, _ -> onLeave(context, left) }
             InstallReport(hooked = receivers.size)
         } catch (t: Throwable) {
             ctx.log(Log.WARN, "[$TAG] 注册接收器失败", t)
@@ -138,49 +159,85 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             toast(context, "没找到码")
             return
         }
-        val req = ++seq
-        pending[req] = task
+        request(context, task, auto = false)
+    }
+
+    /** 离开了 [taskId]：自动识别开着、是白名单品牌、10 秒内没识别过，就等快照存好后去读。 */
+    private fun onLeave(context: Context, taskId: Int) {
+        if (!HookRegistry.prefs().isEnabled(key) || !autoEnabled()) return
         main.postDelayed({
-            if (pending.remove(req) != null) toast(context, "识别超时")
+            try {
+                val task = taskById(context, taskId) ?: return@postDelayed
+                val (label, appLabel) = labelsOf(context, task)
+                if (PickupAuto.brandOf(label, appLabel) == null) return@postDelayed
+                if (!ledger.shouldScan(taskId, android.os.SystemClock.uptimeMillis())) return@postDelayed
+                request(context, sourceOf(context, task), auto = true)
+            } catch (t: Throwable) {
+                hookCtx?.log(Log.WARN, "[$TAG] 自动识别：准备请求失败 task=$taskId", t)
+            }
+        }, SNAPSHOT_WAIT_MS)
+    }
+
+    private fun autoEnabled(): Boolean =
+        hookCtx?.prefs?.rawBoolean(Keys.pref(Catalog.PICKUP_ISLAND, PickupAuto.PREF), false) ?: false
+
+    private fun today(): Long {
+        val now = System.currentTimeMillis()
+        return PickupAuto.dayOf(now, java.util.TimeZone.getDefault().getOffset(now))
+    }
+
+    private fun request(context: Context, task: PickupIslandPresenter.Source, auto: Boolean) {
+        val req = ++seq
+        pending[req] = Pending(task, auto)
+        main.postDelayed({
+            if (pending.remove(req) != null && !auto) toast(context, "识别超时")
         }, PickupIsland.RESULT_TIMEOUT_MS)
         try {
             val options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
-            context.sendBroadcast(
-                Intent(PickupIsland.ACTION_CAPTURE)
-                    .setComponent(ComponentName(ScopeTarget.CONTENT_EXTENSION.packageName, GlobalRecognitionTrigger.RECEIVER_CLS))
-                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-                    .putExtra(PickupIsland.EXTRA_REQUEST, req),
-                null,
-                options,
-            )
-            hookCtx?.log(Log.INFO, "[$TAG] 已叫醒传送门：req=$req task=${task.taskId} pkg=${task.pkg}")
+            val intent = Intent(PickupIsland.ACTION_CAPTURE)
+                .setComponent(ComponentName(ScopeTarget.CONTENT_EXTENSION.packageName, GlobalRecognitionTrigger.RECEIVER_CLS))
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                .putExtra(PickupIsland.EXTRA_REQUEST, req)
+            if (auto) intent.putExtra(PickupIsland.EXTRA_TASK, task.taskId)
+            context.sendBroadcast(intent, null, options)
+            hookCtx?.log(Log.INFO, "[$TAG] 已叫醒传送门：req=$req task=${task.taskId} pkg=${task.pkg} auto=$auto")
         } catch (t: Throwable) {
             pending.remove(req)
             hookCtx?.log(Log.WARN, "[$TAG] 叫醒传送门失败", t)
         }
     }
 
+    /** 后台 Task 也在 getRunningTasks 里（SystemUI 持有 REAL_GET_TASKS）。 */
+    private fun taskById(context: Context, taskId: Int): ActivityManager.RunningTaskInfo? = runCatching {
+        @Suppress("DEPRECATION")
+        context.getSystemService(ActivityManager::class.java).getRunningTasks(32).firstOrNull { it.taskId == taskId }
+    }.getOrNull()
+
     /** 主屏上最上层可见 Task。SystemUI 持有 REAL_GET_TASKS；背屏（displayId≠0）跳过。 */
     private fun topTask(context: Context): PickupIslandPresenter.Source? = try {
         val am = context.getSystemService(ActivityManager::class.java)
         @Suppress("DEPRECATION")
         val t = am.getRunningTasks(8).firstOrNull { it.isVisible && displayOf(it) == 0 }
-        val top = t?.topActivity
-        if (t == null || top == null) {
-            null
-        } else {
-            val pkg = top.packageName
-            val td = t.taskDescription
-            val appLabel = runCatching {
-                context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString()
-            }.getOrDefault(pkg)
-            val label = td?.label?.toString()?.takeIf { it.isNotBlank() } ?: appLabel
-            val icon = taskIcon(td, t) ?: appIcon(context, pkg)
-            PickupIslandPresenter.Source(t.taskId, pkg, label, icon)
-        }
+        if (t?.topActivity == null) null else sourceOf(context, t)
     } catch (t: Throwable) {
         hookCtx?.log(Log.WARN, "[$TAG] 查前台 Task 失败", t)
         null
+    }
+
+    /** (Task 标题, 应用名)：小程序的标题就是小程序名。 */
+    private fun labelsOf(context: Context, t: ActivityManager.RunningTaskInfo): Pair<String?, String> {
+        val pkg = (t.topActivity ?: t.baseActivity)?.packageName.orEmpty()
+        val appLabel = runCatching {
+            context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString()
+        }.getOrDefault(pkg)
+        return t.taskDescription?.label?.toString()?.takeIf { it.isNotBlank() } to appLabel
+    }
+
+    private fun sourceOf(context: Context, t: ActivityManager.RunningTaskInfo): PickupIslandPresenter.Source {
+        val pkg = (t.topActivity ?: t.baseActivity)?.packageName.orEmpty()
+        val (label, appLabel) = labelsOf(context, t)
+        val icon = taskIcon(t.taskDescription, t) ?: appIcon(context, pkg)
+        return PickupIslandPresenter.Source(t.taskId, pkg, label ?: appLabel, icon)
     }
 
     /**
@@ -232,6 +289,8 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
         main.removeCallbacksAndMessages(null)
         val context = SystemUiEnv.context()
         PickupIslandClick.uninstall()
+        PickupIslandAuto.stop(hookCtx)
+        ledger.clear()
         unregisterAll(context)
         pending.clear()
         PickupIslandPresenter.clear(context)

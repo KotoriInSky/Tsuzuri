@@ -22,7 +22,8 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.portal.OnnxOcrClient
 import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalOcrSelect
 
 /**
- * 取码上岛的传送门一半：截整屏 → 端侧 OCR → [PickupIsland.extract] → 把结果广播回 SystemUI。
+ * 取码上岛的传送门一半：截整屏（手动）或取 Task 快照（自动，[PickupIsland.EXTRA_TASK]）→ 端侧 OCR →
+ * [PickupIsland.extract] → 把结果广播回 SystemUI。
  *
  * 与全局识别共用同一个入口 `ContentCatcherReceiver.onReceive`（清单里 exported，显式广播能把进程拉起来），
  * 只截 [PickupIsland.ACTION_CAPTURE] 且发送方是 SystemUI 的那条，其余原样放行 ——
@@ -74,7 +75,11 @@ internal object PickupIslandHost : Feature(Catalog.require(Catalog.PICKUP_ISLAND
                     when {
                         sender != sysui -> ctx.log(Log.WARN, "[$TAG] 拒绝来源 uid=$sender")
                         !HookRegistry.prefs().isEnabled(key) -> Unit
-                        else -> start(context.applicationContext ?: context, intent.getIntExtra(PickupIsland.EXTRA_REQUEST, 0))
+                        else -> start(
+                            context.applicationContext ?: context,
+                            intent.getIntExtra(PickupIsland.EXTRA_REQUEST, 0),
+                            intent.getIntExtra(PickupIsland.EXTRA_TASK, -1),
+                        )
                     }
                 } catch (t: Throwable) {
                     ctx.log(Log.WARN, "[$TAG] 处理截屏请求失败", t)
@@ -86,26 +91,35 @@ internal object PickupIslandHost : Feature(Catalog.require(Catalog.PICKUP_ISLAND
         return InstallReport(hooked = installedHooks)
     }
 
-    private fun start(context: Context, request: Int) {
+    /** [taskId] ≥ 0 = 自动识别：用这个 Task 的系统快照；否则截整屏（手动）。 */
+    private fun start(context: Context, request: Int, taskId: Int) {
         val w = worker ?: return
         w.post {
             val t0 = SystemClock.uptimeMillis()
             var shot: Bitmap? = null
+            val fromSnapshot = taskId >= 0
             val result = try {
-                shot = (capture?.invoke(null, context) as? Bitmap)?.let { raw ->
-                    if (raw.config == Bitmap.Config.HARDWARE) raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() } else raw
+                shot = if (fromSnapshot) {
+                    TaskSnapshots.bitmap(taskId) { msg, t -> hookCtx?.log(Log.WARN, "[$TAG] $msg", t) }
+                } else {
+                    (capture?.invoke(null, context) as? Bitmap)?.let { raw ->
+                        if (raw.config == Bitmap.Config.HARDWARE) raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() } else raw
+                    }
                 }
                 val bmp = shot
                 if (bmp == null) {
-                    hookCtx?.log(Log.WARN, "[$TAG] 截屏失败")
+                    hookCtx?.log(Log.WARN, "[$TAG] ${if (fromSnapshot) "取快照失败 task=$taskId" else "截屏失败"}")
                     null
                 } else {
                     val glyphs = recognize(context, bmp)
                     val lines = toLines(glyphs.orEmpty())
-                    val r = PickupIsland.extract(lines, topInset = statusBarHeight(context) * 1.6f)
+                    // 快照不含状态栏和岛，不用跳过顶部
+                    val inset = if (fromSnapshot) 0f else statusBarHeight(context) * 1.6f
+                    val r = PickupIsland.extract(lines, topInset = inset)
                     hookCtx?.log(
                         Log.INFO,
-                        "[$TAG] 整屏 ${bmp.width}x${bmp.height}：${lines.size} 行，结果=${r?.let { "${it.kind.id}/${it.status.id}" } ?: "无"}，" +
+                        "[$TAG] ${if (fromSnapshot) "快照 task=$taskId" else "整屏"} ${bmp.width}x${bmp.height}：" +
+                            "${lines.size} 行，结果=${r?.let { "${it.kind.id}/${it.status.id}" } ?: "无"}，" +
                             "${SystemClock.uptimeMillis() - t0}ms",
                     )
                     r
