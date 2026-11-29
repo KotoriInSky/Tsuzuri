@@ -47,6 +47,7 @@ internal object PickupIslandPresenter {
     private const val EXTRA_FOCUS_ACTIONS = "miui.focus.actions"
     private const val KEY_ICON = "miui.focus.pic_pickup_brand"
     private const val KEY_GLYPH = "miui.focus.pic_pickup_glyph"
+    private const val KEY_GLYPH_DARK = "miui.focus.pic_pickup_glyph_dark"
     private const val DONE_ACTION_KEY = "miui.focus.action_pickup_done"
 
     private const val ID_BASE = 0x5A1C_0000
@@ -108,7 +109,8 @@ internal object PickupIslandPresenter {
             EXTRA_FOCUS_PICS,
             Bundle().apply {
                 putParcelable(KEY_ICON, Icon.createWithBitmap(icon))
-                putParcelable(KEY_GLYPH, Icon.createWithBitmap(categoryBitmap(context, result.glyph)))
+                putParcelable(KEY_GLYPH, Icon.createWithBitmap(categoryBitmap(context, result.glyph, GLYPH_LIGHT)))
+                putParcelable(KEY_GLYPH_DARK, Icon.createWithBitmap(categoryBitmap(context, result.glyph, Color.WHITE)))
             },
         )
         builder.extras.putBundle(
@@ -224,7 +226,7 @@ internal object PickupIslandPresenter {
                     .put("title", code)
                     .apply { if (place != null) put("content", place) }
                     .put("picFunction", KEY_GLYPH)
-                    .put("picFunctionDark", KEY_GLYPH),
+                    .put("picFunctionDark", KEY_GLYPH_DARK),
             )
             .put("picInfo", iconPic)
             .put(
@@ -250,10 +252,11 @@ internal object PickupIslandPresenter {
     }
 
     /**
-     * 品类图标：深灰圆角底 + 模块自绘的白色线条图（`ic_pickup_glyph_*`，按名字从模块 APK 取，
-     * 与聚合支付取快捷方式图标同法）。深灰底保证浅色通知栏里也看得见。取不到资源时退回单字。
+     * 品类图标：模块自绘的线条图（`ic_pickup_glyph_*`，按名字从模块 APK 取，与聚合支付取快捷方式图标同法），
+     * 透明底、铺满图标位 —— 2026-11-29 真机：加了深灰底块再内缩一圈后线条只剩六成大，用户嫌小。
+     * 深浅两套（插件深色读 `picFunctionDark`，浅色读 `picFunction`），各自着色。取不到资源时退回单字。
      */
-    private fun categoryBitmap(context: Context, glyph: PickupIsland.Glyph): Bitmap {
+    private fun categoryBitmap(context: Context, glyph: PickupIsland.Glyph, tint: Int): Bitmap {
         val side = 96
         val drawable = runCatching {
             val res = context.packageManager.getResourcesForApplication(MODULE_PACKAGE)
@@ -269,16 +272,16 @@ internal object PickupIslandPresenter {
             TILE_COLOR,
         )
         val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = TILE_COLOR }
-        c.drawRoundRect(RectF(0f, 0f, side.toFloat(), side.toFloat()), side / 4f, side / 4f, p)
-        val inset = side / 5
-        drawable.setBounds(inset, inset, side - inset, side - inset)
-        drawable.draw(c)
+        drawable.mutate().setTint(tint)
+        // 矢量图自己四周留了约 15% 空白（线条在 24 格里的 3.5～20.5），往外扩把它裁掉，线条撑满图标位
+        val bleed = (side * 0.15f).toInt()
+        drawable.setBounds(-bleed, -bleed, side + bleed, side + bleed)
+        drawable.draw(Canvas(bmp))
         return bmp
     }
 
     private const val TILE_COLOR = 0xFF2C2C2A.toInt()
+    private const val GLYPH_LIGHT = 0xFF1F1F1F.toInt()
 
     /** 单字图标：深色圆角底 + 白色单字，用作无图兜底。 */
     private fun glyphBitmap(text: String, bg: Int): Bitmap {
