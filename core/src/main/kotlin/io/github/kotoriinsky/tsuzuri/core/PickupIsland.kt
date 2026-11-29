@@ -174,6 +174,36 @@ object PickupIsland {
         return if (head.all { it.code < 0x80 }) t.substring(firstCjk).trim() else t
     }
 
+    /**
+     * 黑底岛上的码号颜色：从品牌图标取到的主色常常很深（真机：瑞幸取到 `#222872`，在黑岛上看不清），
+     * 相对亮度低于 [MIN_ISLAND_LUMINANCE] 时按比例向白色混，直到够亮。解析不了返回 null。
+     */
+    fun islandAccent(hex: String): String? {
+        val c = hex.removePrefix("#").takeIf { it.length == 6 }?.toLongOrNull(16)?.toInt() ?: return null
+        var r = (c shr 16 and 0xFF).toDouble()
+        var g = (c shr 8 and 0xFF).toDouble()
+        var b = (c and 0xFF).toDouble()
+        var step = 0
+        while (luminance(r, g, b) < MIN_ISLAND_LUMINANCE && step < 20) {
+            r += (255 - r) * 0.15
+            g += (255 - g) * 0.15
+            b += (255 - b) * 0.15
+            step++
+        }
+        return "#%02X%02X%02X".format(r.toInt(), g.toInt(), b.toInt())
+    }
+
+    /** 黑底上可读的最低相对亮度（WCAG 定义）。 */
+    private const val MIN_ISLAND_LUMINANCE = 0.3
+
+    private fun luminance(r: Double, g: Double, b: Double): Double {
+        fun ch(v: Double): Double {
+            val s = v / 255.0
+            return if (s <= 0.03928) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+    }
+
     internal fun anchorOf(text: String): Kind? {
         val t = normalize(text)
         return ANCHORS.firstOrNull { it.first in t }?.second

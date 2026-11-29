@@ -137,6 +137,17 @@ class PickupIslandTest {
     }
 
     @Test
+    fun 深色强调色在黑岛上提亮() {
+        val lifted = PickupIsland.islandAccent("#222872")!!
+        // 瑞幸深蓝被往白色方向混过，三个通道都变亮
+        val v = lifted.removePrefix("#").toInt(16)
+        assert((v shr 16 and 0xFF) > 0x22 && (v and 0xFF) > 0x72) { lifted }
+        // 本来就够亮的颜色不动
+        assertEquals("#FFC72C", PickupIsland.islandAccent("#FFC72C"))
+        assertNull(PickupIsland.islandAccent("blue"))
+    }
+
+    @Test
     fun 状态词文案() {
         assertEquals("请取餐", PickupIsland.statusLabel(Kind.MEAL, Status.READY))
         assertEquals("制作中", PickupIsland.statusLabel(Kind.ORDER, Status.PREPARING))
