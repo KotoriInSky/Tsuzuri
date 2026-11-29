@@ -79,6 +79,7 @@ internal object PickupIslandHost : Feature(Catalog.require(Catalog.PICKUP_ISLAND
                             context.applicationContext ?: context,
                             intent.getIntExtra(PickupIsland.EXTRA_REQUEST, 0),
                             intent.getIntExtra(PickupIsland.EXTRA_TASK, -1),
+                            intent.extras?.getBinder(TaskSnapshots.EXTRA_SNAPSHOTS),
                         )
                     }
                 } catch (t: Throwable) {
@@ -92,7 +93,7 @@ internal object PickupIslandHost : Feature(Catalog.require(Catalog.PICKUP_ISLAND
     }
 
     /** [taskId] ≥ 0 = 自动识别：用这个 Task 的系统快照；否则截整屏（手动）。 */
-    private fun start(context: Context, request: Int, taskId: Int) {
+    private fun start(context: Context, request: Int, taskId: Int, snapshots: android.os.IBinder?) {
         val w = worker ?: return
         w.post {
             val t0 = SystemClock.uptimeMillis()
@@ -100,7 +101,7 @@ internal object PickupIslandHost : Feature(Catalog.require(Catalog.PICKUP_ISLAND
             val fromSnapshot = taskId >= 0
             val result = try {
                 shot = if (fromSnapshot) {
-                    TaskSnapshots.bitmap(taskId) { msg, t -> hookCtx?.log(Log.WARN, "[$TAG] $msg", t) }
+                    TaskSnapshots.bitmap(taskId, snapshots) { msg, t -> hookCtx?.log(Log.WARN, "[$TAG] $msg", t) }
                 } else {
                     (capture?.invoke(null, context) as? Bitmap)?.let { raw ->
                         if (raw.config == Bitmap.Config.HARDWARE) raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() } else raw
@@ -118,7 +119,7 @@ internal object PickupIslandHost : Feature(Catalog.require(Catalog.PICKUP_ISLAND
                     val r = PickupIsland.extract(lines, topInset = inset)
                     hookCtx?.log(
                         Log.INFO,
-                        "[$TAG] ${if (fromSnapshot) "快照 task=$taskId" else "整屏"} ${bmp.width}x${bmp.height}：" +
+                        "[$TAG] ${if (fromSnapshot) "快照 task=$taskId via=${TaskSnapshots.route}" else "整屏"} ${bmp.width}x${bmp.height}：" +
                             "${lines.size} 行，结果=${r?.let { "${it.kind.id}/${it.status.id}" } ?: "无"}，" +
                             "${SystemClock.uptimeMillis() - t0}ms",
                     )

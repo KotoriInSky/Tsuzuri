@@ -198,7 +198,13 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
                 .setComponent(ComponentName(ScopeTarget.CONTENT_EXTENSION.packageName, GlobalRecognitionTrigger.RECEIVER_CLS))
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                 .putExtra(PickupIsland.EXTRA_REQUEST, req)
-            if (auto) intent.putExtra(PickupIsland.EXTRA_TASK, task.taskId)
+            if (auto) {
+                intent.putExtra(PickupIsland.EXTRA_TASK, task.taskId)
+                // 传送门没有 MANAGE_ACTIVITY_TASKS，拿不到快照服务：由 SystemUI 转交 Binder
+                TaskSnapshots.managerBinder()?.let { b ->
+                    intent.putExtras(android.os.Bundle().apply { putBinder(TaskSnapshots.EXTRA_SNAPSHOTS, b) })
+                } ?: hookCtx?.log(Log.WARN, "[$TAG] 自动识别：SystemUI 也拿不到快照服务")
+            }
             context.sendBroadcast(intent, null, options)
             hookCtx?.log(Log.INFO, "[$TAG] 已叫醒传送门：req=$req task=${task.taskId} pkg=${task.pkg} auto=$auto")
         } catch (t: Throwable) {
