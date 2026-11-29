@@ -129,6 +129,14 @@ class PickupIslandTest {
     }
 
     @Test
+    fun 小程序标题去掉英文前缀() {
+        assertEquals("瑞幸咖啡", PickupIsland.brandName("luckincoffee瑞幸咖啡"))
+        assertEquals("肯德基自助点餐", PickupIsland.brandName("肯德基自助点餐"))
+        assertEquals("McDonald's", PickupIsland.brandName("McDonald's"))
+        assertEquals("肯德基", PickupIsland.brandName("KFC 肯德基"))
+    }
+
+    @Test
     fun 状态词文案() {
         assertEquals("请取餐", PickupIsland.statusLabel(Kind.MEAL, Status.READY))
         assertEquals("制作中", PickupIsland.statusLabel(Kind.ORDER, Status.PREPARING))

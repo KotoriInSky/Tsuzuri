@@ -162,6 +162,18 @@ object PickupIsland {
         }
     }
 
+    /**
+     * 小程序 Task 标题常是「拼音/英文 + 中文名」（真机：`luckincoffee瑞幸咖啡`），只留中文部分；
+     * 纯英文或本就以中文开头的原样返回。
+     */
+    fun brandName(label: String): String {
+        val t = label.trim()
+        val firstCjk = t.indexOfFirst { it.code in 0x4E00..0x9FFF }
+        if (firstCjk <= 0) return t
+        val head = t.substring(0, firstCjk)
+        return if (head.all { it.code < 0x80 }) t.substring(firstCjk).trim() else t
+    }
+
     internal fun anchorOf(text: String): Kind? {
         val t = normalize(text)
         return ANCHORS.firstOrNull { it.first in t }?.second
