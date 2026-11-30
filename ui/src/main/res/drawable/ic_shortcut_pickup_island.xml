@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 快捷方式图标：橙底圆 + 两侧带缺口的票券与三格码位（自绘） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#FFFF8A00" android:pathData="M24,0a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z"/>
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M13,17h22v4.5a2.5,2.5 0,0 0,0 5V31H13v-4.5a2.5,2.5 0,0 0,0 -5zM18.5,22.75h2.5v2.5h-2.5zM22.75,22.75h2.5v2.5h-2.5zM27,22.75h2.5v2.5H27z"/>
+</vector>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 取码岛品类图标·排队号 / 券：两侧带缺口的票券（自绘，24dp 单色线条） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineJoin="round" android:strokeLineCap="round"
+        android:pathData="M3.5,6.5h17v3.5a2,2 0,0 0,0 4v3.5h-17v-3.5a2,2 0,0 0,0 -4zM14,6.5v11"/>
+</vector>

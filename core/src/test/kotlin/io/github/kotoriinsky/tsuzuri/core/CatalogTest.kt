@@ -21,9 +21,10 @@ class CatalogTest {
     @Test
     fun recognitionIsThreeFeaturesInOneGroup() {
         // 2026-10-25 重组：传送门 + 超级小爱按用户任务收成三类（文字 / 图片 / 样式）
-        // 全局识别、多语种端侧 OCR 是另起的扩展能力，不是三类的子项：热装卸生效
+        // 全局识别、取码上岛、多语种端侧 OCR 是另起的扩展能力，不是三类的子项：热装卸生效
+        val extensions = setOf(Catalog.GLOBAL_RECOGNITION, Catalog.PICKUP_ISLAND, Catalog.ONNX_OCR)
         val keys = Catalog.features.filter { it.group == FeatureGroup.SCREEN_RECOGNITION }.map { it.key }
-            .filter { it != Catalog.GLOBAL_RECOGNITION && it != Catalog.ONNX_OCR }
+            .filter { it !in extensions }
         assertEquals(listOf(Catalog.SCREEN_TEXT, Catalog.SCREEN_IMAGE, Catalog.RECOGNITION_LOOK), keys)
         assertEquals(RestartPolicy.HOT, Catalog.require(Catalog.GLOBAL_RECOGNITION).restart)
         assertEquals(RestartPolicy.HOT, Catalog.require(Catalog.ONNX_OCR).restart)

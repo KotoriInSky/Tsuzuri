@@ -983,6 +983,10 @@
     <string name="feature_onnx_ocr_summary">基于 PaddleOCRv6 识别 50 语种</string>
     <string name="global_recognition_tile">全局识别</string>
     <string name="global_recognition_shortcut">全局识别</string>
+    <string name="feature_pickup_island_title">取码上岛</string>
+    <string name="feature_pickup_island_summary">一键识别屏幕取餐码并上岛</string>
+    <string name="pickup_island_tile">取码上岛</string>
+    <string name="pickup_island_shortcut">取码上岛</string>
     <string name="agg_payment_shortcut">聚合支付</string>
     <string name="feature_recognition_look_title">识屏样式</string>
     <string name="feature_recognition_look_summary">结果页布局与复制提醒样式</string>

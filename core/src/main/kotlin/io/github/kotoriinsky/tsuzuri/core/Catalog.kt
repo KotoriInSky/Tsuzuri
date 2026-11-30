@@ -134,6 +134,9 @@ object Catalog {
     /** 全局识别：控制中心磁贴一键识别整屏文字与图片。 */
     const val GLOBAL_RECOGNITION = "global_recognition"
 
+    /** 取码上岛：磁贴 / 快捷方式识别当前屏幕上的取餐码、取件码、排队号，按展开态模版 11 上岛。 */
+    const val PICKUP_ISLAND = "pickup_island"
+
     /** 多语种端侧 OCR（PP-OCRv6 ONNX）：独立可选推理组件 + Tiny/Small/Medium 三档按需加速下载。 */
     const val ONNX_OCR = "onnx_ocr"
 
@@ -1447,6 +1450,14 @@ object Catalog {
                     ),
                 ),
             ),
+        ),
+        FeatureSpec(
+            key = PICKUP_ISLAND,
+            group = FeatureGroup.SCREEN_RECOGNITION,
+            // SystemUI：受理触发、记下前台 Task、代发岛通知；传送门：截屏 + 端侧 OCR + 取码。两边都只注册接收器
+            scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.CONTENT_EXTENSION),
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
         ),
         FeatureSpec(
             key = ONNX_OCR,

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 快捷开关图标：两侧带缺口的票券 + 中间三格码位（自绘，24dp 单色） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M3,6h18v4a2,2 0,0 0,0 4v4H3v-4a2,2 0,0 0,0 -4zM7,11h2v2H7zM11,11h2v2h-2zM15,11h2v2h-2z"/>
+</vector>

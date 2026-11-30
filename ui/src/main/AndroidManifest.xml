@@ -208,6 +208,15 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
 
+        <!-- 取码上岛快捷方式的跳板：不显示界面，发完请求就结束，见 tile/PickupIslandShortcutActivity.kt -->
+        <activity
+            android:name="io.github.kotoriinsky.tsuzuri.ui.tile.PickupIslandShortcutActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <!-- 聚合支付快捷方式的跳板：不显示界面，发完请求就结束，见 tile/AggPaymentShortcutActivity.kt -->
         <activity
             android:name="io.github.kotoriinsky.tsuzuri.ui.tile.AggPaymentShortcutActivity"
@@ -235,6 +244,18 @@
             android:exported="true"
             android:icon="@drawable/ic_tile_global_recognition"
             android:label="@string/global_recognition_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- 取码上岛快捷开关：给 SystemUI 发广播，由它收起控制中心后记下前台 Task、叫醒传送门识别，见 tile/PickupIslandTile.kt -->
+        <service
+            android:name="io.github.kotoriinsky.tsuzuri.ui.tile.PickupIslandTile"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_pickup_island"
+            android:label="@string/pickup_island_tile"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
