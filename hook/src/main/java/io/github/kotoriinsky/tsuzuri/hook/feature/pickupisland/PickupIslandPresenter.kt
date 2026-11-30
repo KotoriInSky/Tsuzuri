@@ -174,9 +174,32 @@ internal object PickupIslandPresenter {
         hookCtx?.log(Log.INFO, "[$TAG] 原 Task 已不在 task=${s.taskId}")
         replayOnServer(context, s) { ok ->
             if (ok) return@replayOnServer
-            if (PickupProof.show(context, id, actionLabel(context, s)) { openSource(context, s) }) return@replayOnServer
-            openSource(context, s)
+            val shown = PickupProof.show(
+                context, id, cardOf(context, id, s),
+                onAction = { openSource(context, s) },
+                // 「已取」与岛上的按钮走同一条广播：记当天已取、撤岛
+                onDone = { context.sendBroadcast(Intent(ACTION_DONE).setPackage(context.packageName).putExtra(EXTRA_ID, id)) },
+            )
+            if (!shown) openSource(context, s)
         }
+    }
+
+    /** 凭证卡的内容：品牌、「状态 · 门店」、码号与码的种类、主按钮文字。 */
+    private fun cardOf(context: Context, id: Int, s: Source): PickupProof.Card {
+        val r = results[id]
+        val brand = PickupIsland.brandName(s.brand)
+        val summary = listOfNotNull(
+            r?.let { PickupIsland.statusLabel(it.kind, it.status) },
+            r?.place?.let { PickupIsland.placeLabel(it, brand) }?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+        return PickupProof.Card(
+            icon = s.icon,
+            brand = brand,
+            summary = summary,
+            code = r?.code.orEmpty(),
+            codeLabel = (r?.kind ?: PickupIsland.Kind.MEAL).label,
+            action = actionLabel(context, s),
+        )
     }
 
     /**
@@ -217,7 +240,7 @@ internal object PickupIslandPresenter {
         if (alipayIds.containsKey(s.taskId)) return "打开小程序"
         val app = runCatching {
             context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(s.pkg, 0)).toString()
-        }.getOrNull()?.takeIf { it.isNotBlank() && it.length <= 6 }
+        }.getOrNull()?.takeIf { it.isNotBlank() && it.length <= 8 }
         return if (app != null) "打开$app" else "打开应用"
     }
 
