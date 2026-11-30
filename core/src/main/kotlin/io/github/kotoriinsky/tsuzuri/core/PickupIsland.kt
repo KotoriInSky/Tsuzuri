@@ -35,6 +35,9 @@ object PickupIsland {
     /** [ACTION_CAPTURE]：自动识别时带上 taskId，传送门改用这个 Task 的系统快照，不截整屏。 */
     const val EXTRA_TASK = "task"
 
+    /** [ACTION_CAPTURE]：只叫醒传送门进程，不识别（进入白名单品牌时预热，离开时省掉冷启动）。 */
+    const val EXTRA_WARM = "warm"
+
     const val COLLAPSE_WAIT_MS = 450L
     const val INSTANT_WAIT_MS = 120L
 
