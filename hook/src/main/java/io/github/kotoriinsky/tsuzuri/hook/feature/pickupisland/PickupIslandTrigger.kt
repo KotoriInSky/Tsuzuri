@@ -185,7 +185,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             PickupIslandAuto.front().takeIf { it >= 0 }?.let { id ->
                 main.post { taskById(context, id)?.let { onEnter(context, it) } }
             }
-            InstallReport(hooked = receivers.size)
+            InstallReport(hooked = receivers.size, notes = listOf("rules=${io.github.kotoriinsky.tsuzuri.core.PickupRules.summary}"))
         } catch (t: Throwable) {
             ctx.log(Log.WARN, "[$TAG] 注册接收器失败", t)
             unregisterAll(context)
