@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -18,6 +19,7 @@ import android.os.Bundle
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.CoverAccent
 import io.github.kotoriinsky.tsuzuri.core.PickupIsland
+import io.github.kotoriinsky.tsuzuri.core.PickupReturn
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanShortcuts
 import org.json.JSONObject
@@ -31,7 +33,8 @@ import org.json.JSONObject
  *  - `picInfo` type 1：右上品牌图标（小程序取 Task 图标，原生 App 取应用图标）；
  *  - `hintInfo` type 2：底栏「品牌 · 状态」+ 唯一按钮「已取」。
  * 摘要态：小岛只放品牌图标；大岛 A 区品牌图标、B 区码号（窄字体，超长取尾段）。
- * 点卡片 = 用小窗拉起记下的原 Task（回到取码页），拉不起来再打开 App。
+ * 点卡片 = 用小窗拉起记下的原 Task（回到取码页）；拉不起来就展示上岛时留下的现场凭证（[PickupProof]），
+ * 凭证页底部按钮打开来源（支付宝小程序按 appId 回小程序）；连凭证都没有才直接打开 App。
  */
 internal object PickupIslandPresenter {
 
@@ -71,6 +74,8 @@ internal object PickupIslandPresenter {
     private val openIntents = java.util.concurrent.ConcurrentHashMap<Int, PendingIntent>()
     /** 每个岛现在显示的结果：自动识别靠它判断「没变就不动」，点「已取」时记下码。 */
     private val results = java.util.concurrent.ConcurrentHashMap<Int, PickupIsland.Result>()
+    /** taskId → 支付宝小程序 appId（页面结构里认出来的，[PageTextReader.Hints]）。 */
+    private val alipayIds = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
     var hookCtx: HookContext? = null
 
@@ -134,6 +139,14 @@ internal object PickupIslandPresenter {
         }
         nm.notify(id, notification)
         hookCtx?.log(Log.INFO, "[$TAG] 上岛：task=${source.taskId} pkg=${source.pkg} kind=${result.kind.id} status=${result.status.id}")
+        // 认出码的这一刻页面就是订单页：留一张凭证。Task 还在前台就现拍（没监听时只有手动触发，也在前台）
+        val front = PickupIslandAuto.front()
+        PickupProof.capture(id, source.taskId, fresh = front < 0 || front == source.taskId) { owns(it) }
+    }
+
+    /** 页面结构里认出了支付宝小程序 appId：Task 没了也能回到小程序。 */
+    fun noteAlipayAppId(taskId: Int, appId: String) {
+        if (alipayIds.put(taskId, appId) != appId) hookCtx?.log(Log.INFO, "[$TAG] 回源：task=$taskId 支付宝小程序 appId=$appId")
     }
 
     /** 点卡片：小窗拉起原 Task；失败再打开 App。 */
@@ -141,11 +154,40 @@ internal object PickupIslandPresenter {
         val s = sources[id] ?: return
         collapse(context)
         if (startFromRecents(context, s)) return
+        hookCtx?.log(Log.INFO, "[$TAG] 原 Task 已不在 task=${s.taskId}")
+        if (PickupProof.show(context, id, actionLabel(context, s)) { openSource(context, s) }) return
+        openSource(context, s)
+    }
+
+    /** 凭证页按钮的字：能回小程序就说「打开小程序」，否则「打开 + 应用名」。 */
+    private fun actionLabel(context: Context, s: Source): String {
+        if (alipayIds.containsKey(s.taskId)) return "打开小程序"
+        val app = runCatching {
+            context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(s.pkg, 0)).toString()
+        }.getOrNull()?.takeIf { it.isNotBlank() && it.length <= 6 }
+        return if (app != null) "打开$app" else "打开应用"
+    }
+
+    /** 回到来源：支付宝小程序走 Scheme，其余打开 App 首页。 */
+    private fun openSource(context: Context, s: Source) {
+        alipayIds[s.taskId]?.let { appId ->
+            val ok = runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(PickupReturn.alipayUri(appId)))
+                        .setPackage(PickupReturn.ALIPAY_PACKAGE)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 回源：拉起支付宝小程序失败 appId=$appId", it) }.isSuccess
+            if (ok) {
+                hookCtx?.log(Log.INFO, "[$TAG] 回源：支付宝小程序 appId=$appId")
+                return
+            }
+        }
         runCatching {
             context.packageManager.getLaunchIntentForPackage(s.pkg)
                 ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ?.let(context::startActivity)
-            hookCtx?.log(Log.INFO, "[$TAG] 原 Task 已不在，打开 ${s.pkg}")
+            hookCtx?.log(Log.INFO, "[$TAG] 回源：打开 ${s.pkg}")
         }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 打开 ${s.pkg} 失败", it) }
     }
 
@@ -211,7 +253,11 @@ internal object PickupIslandPresenter {
     fun ownsIntent(pi: PendingIntent?): Boolean = pi != null && openIntents.values.any { it == pi }
 
     fun done(context: Context, id: Int) {
-        sources[id]?.let { fromIsland.remove(it.taskId) }
+        sources[id]?.let {
+            fromIsland.remove(it.taskId)
+            alipayIds.remove(it.taskId)
+        }
+        PickupProof.forget(id)
         sources.remove(id)
         openIntents.remove(id)
         results.remove(id)
@@ -226,6 +272,8 @@ internal object PickupIslandPresenter {
         fromIsland.clear()
         openIntents.clear()
         results.clear()
+        alipayIds.clear()
+        PickupProof.clear()
     }
 
     private fun startFromRecents(context: Context, s: Source): Boolean {

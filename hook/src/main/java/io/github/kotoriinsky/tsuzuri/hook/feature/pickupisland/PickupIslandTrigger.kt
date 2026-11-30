@@ -92,6 +92,9 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
     /** 本次停留里文字通道已经读出过结论（含终态被拒）的 Task：离开时 OCR 也只会得出同样的结论，不必再跑。 */
     private val textHit = HashSet<Int>()
 
+    /** 已经记过回源线索日志的 Task。 */
+    private val hintsLogged = HashSet<Int>()
+
     /** 文字通道上次的结论（只在变化时打日志，免得每 1.5s 一行）。 */
     private var watchLast: String? = null
 
@@ -99,6 +102,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
         val context = SystemUiEnv.context() ?: return InstallReport(0, notes = listOf("no_context"))
         hookCtx = ctx
         PickupIslandPresenter.hookCtx = ctx
+        PickupProof.hookCtx = ctx
         val pm = context.packageManager
         val moduleUid = runCatching { pm.getPackageUid(MODULE_PACKAGE, 0) }.getOrDefault(-1)
         val portalUid = runCatching { pm.getPackageUid(ScopeTarget.CONTENT_EXTENSION.packageName, 0) }.getOrDefault(-1)
@@ -169,6 +173,8 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             ctx.log(Log.INFO, "[$TAG] SystemUI 侧已挂上：moduleUid=$moduleUid portalUid=$portalUid")
             PickupIslandClick.install(ctx)
             PickupIslandAuto.start(ctx, context) { left, front ->
+                // 凭证页盖在一切之上：任何 Task 切换（回桌面、打开别的 App）都收起
+                PickupProof.dismiss()
                 onLeave(context, left)
                 onEnter(context, front)
             }
@@ -222,6 +228,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
         // 先试前台文字通道（几十毫秒）；读不到（瑞幸 App 这类自绘界面）再截屏 OCR
         PageTextReader.read(task.taskId, { msg, t -> hookCtx?.log(Log.WARN, "[$TAG] 文字通道：$msg", t) }) { page ->
             main.post {
+                page?.let { noteHints(task.taskId, it) }
                 val r = page?.let { PickupIsland.extract(it.lines) }
                 if (r != null) {
                     hookCtx?.log(Log.INFO, "[$TAG] 手动：文字通道认出 ${r.kind.id}/${r.status.id} ${page.elapsedMs}ms")
@@ -332,6 +339,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
     }
 
     private fun onPage(context: Context, taskId: Int, page: PageTextReader.Page?) {
+        page?.let { noteHints(taskId, it) }
         val result = page?.let { PickupIsland.extract(it.lines) }
         val decision = result?.let { r ->
             val task = taskById(context, taskId) ?: return
@@ -353,6 +361,12 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             watchLast = summary
             hookCtx?.log(Log.INFO, "[$TAG] 文字通道：task=$taskId $summary ${page?.elapsedMs ?: -1}ms")
         }
+    }
+
+    /** 每个 Task 的回源线索只记一次日志；认出支付宝小程序 appId 就交给 Presenter，Task 没了也能回去。 */
+    private fun noteHints(taskId: Int, page: PageTextReader.Page) {
+        if (hintsLogged.add(taskId)) hookCtx?.log(Log.INFO, "[$TAG] 回源线索：task=$taskId ${page.hints.summary}")
+        page.hints.alipayAppId?.let { PickupIslandPresenter.noteAlipayAppId(taskId, it) }
     }
 
     private fun autoEnabled(): Boolean =
@@ -475,12 +489,14 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
         PickupIslandAuto.stop(hookCtx)
         stopWatch()
         textHit.clear()
+        hintsLogged.clear()
         PageTextReader.stop()
         ledger.clear()
         unregisterAll(context)
         pending.clear()
         PickupIslandPresenter.clear(context)
         PickupIslandPresenter.hookCtx = null
+        PickupProof.hookCtx = null
         hookCtx = null
         super.uninstall()
     }

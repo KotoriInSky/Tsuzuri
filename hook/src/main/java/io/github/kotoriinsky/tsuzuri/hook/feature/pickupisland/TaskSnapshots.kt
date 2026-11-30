@@ -59,15 +59,58 @@ internal object TaskSnapshots {
         } else {
             viaSnapshotManager(atm, taskId, warn) ?: viaLegacy(atm, taskId, warn) ?: return null
         }
-        return try {
-            toBitmap(snap) ?: null.also { warn("快照里没有图 task=$taskId", null) }
-        } catch (t: Throwable) {
-            warn("快照转位图失败 task=$taskId", t)
-            null
-        } finally {
-            // 跨进程传来的快照各自持有一份 HardwareBuffer 引用，用完放掉
-            runCatching { snap.javaClass.getMethod("closeBuffer").invoke(snap) }
+        return use(snap, taskId, warn)
+    }
+
+    /**
+     * SystemUI 侧：给取码岛留凭证用（docs/103 §10）。前台 Task 没有缓存快照，现拍一张
+     * （`takeTaskSnapshot(taskId, updateCache = false)`，A17 在快照服务上，旧版在 `IActivityTaskManager` 上）；
+     * 拍不到退回缓存里那张（离开时 WMS 存的）。[fresh] = false（Task 已在后台）时直接用缓存：
+     * 后台 Task 的界面已经不画了，现拍可能是黑的。**会阻塞，别在主线程调。**
+     */
+    fun forProof(taskId: Int, fresh: Boolean, warn: (String, Throwable?) -> Unit): Bitmap? {
+        val atm = runCatching {
+            Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
+        }.getOrNull()
+        val mgr = atm?.let { runCatching { it.javaClass.getMethod("getTaskSnapshotManager").invoke(it) }.getOrNull() }
+        for ((target, how) in listOf(mgr to "ITaskSnapshotManager", atm to "IActivityTaskManager")) {
+            if (!fresh) break
+            target ?: continue
+            val snap = take(target, taskId, how, warn) ?: continue
+            use(snap, taskId, warn)?.let { return it }
         }
+        return bitmap(taskId, managerBinder(), warn)
+    }
+
+    private fun take(target: Any, taskId: Int, how: String, warn: (String, Throwable?) -> Unit): Any? {
+        val m = target.javaClass.methods
+            .filter { it.name == "takeTaskSnapshot" && it.parameterTypes.firstOrNull() == Int::class.javaPrimitiveType }
+            .minByOrNull { it.parameterTypes.size } ?: return null
+        return try {
+            val args = m.parameterTypes.mapIndexed<Class<*>, Any?> { i, t ->
+                when {
+                    i == 0 -> taskId
+                    t == Boolean::class.javaPrimitiveType -> false
+                    t == Int::class.javaPrimitiveType -> 0
+                    t == Long::class.javaPrimitiveType -> 0L
+                    else -> null
+                }
+            }
+            m.invoke(target, *args.toTypedArray())?.also { route = "$how.takeTaskSnapshot" }
+        } catch (t: Throwable) {
+            warn("$how.takeTaskSnapshot 失败 task=$taskId", t)
+            null
+        }
+    }
+
+    private fun use(snap: Any, taskId: Int, warn: (String, Throwable?) -> Unit): Bitmap? = try {
+        toBitmap(snap) ?: null.also { warn("快照里没有图 task=$taskId", null) }
+    } catch (t: Throwable) {
+        warn("快照转位图失败 task=$taskId", t)
+        null
+    } finally {
+        // 跨进程传来的快照各自持有一份 HardwareBuffer 引用，用完放掉
+        runCatching { snap.javaClass.getMethod("closeBuffer").invoke(snap) }
     }
 
     private fun fromManager(mgr: Any, taskId: Int, how: String, warn: (String, Throwable?) -> Unit): Any? = try {

@@ -1,5 +1,6 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland
 
+import android.app.assist.AssistContent
 import android.app.assist.AssistStructure
 import android.os.Binder
 import android.os.Bundle
@@ -10,6 +11,7 @@ import android.os.Parcel
 import android.os.SystemClock
 import android.view.View
 import io.github.kotoriinsky.tsuzuri.core.PickupIsland
+import io.github.kotoriinsky.tsuzuri.core.PickupReturn
 
 /**
  * 前台页面文字通道（docs/105）：不截图、不 OCR，直接向 App 要它自己的页面结构。
@@ -25,6 +27,8 @@ import io.github.kotoriinsky.tsuzuri.core.PickupIsland
  *  - 小程序会把整个页面栈（首页、列表、详情…）都交出来，**当前页是深度优先的最后一个 WebView**，只看它。
  *
  * 读到的页面内容只在内存里转成 [PickupIsland.Line]，不落盘、不进日志。
+ * 顺带带回「回源线索」[Hints]：当前 WebView 的域名、`AssistContent` 的链接和 Intent 里的字符串参数名，
+ * 用来认出支付宝小程序的 appId（docs/103 §10）。只记域名和参数名，不记页面内容。
  */
 internal object PageTextReader {
 
@@ -33,7 +37,19 @@ internal object PageTextReader {
     private const val RECEIVER = "android.app.IAssistDataReceiver"
     private const val TX_ASSIST_DATA = IBinder.FIRST_CALL_TRANSACTION
 
-    class Page(val lines: List<PickupIsland.Line>, val nodes: Int, val webViews: Int, val elapsedMs: Long)
+    class Page(
+        val lines: List<PickupIsland.Line>,
+        val nodes: Int,
+        val webViews: Int,
+        val elapsedMs: Long,
+        val hints: Hints,
+    )
+
+    /**
+     * 回源线索。[alipayAppId] 认得出就能用 Scheme 回到支付宝小程序；[wechatAppId] 只用于诊断（拉起要备案）。
+     * [summary] 进日志：域名、链接主机、Intent 参数名，不含任何参数值。
+     */
+    class Hints(val alipayAppId: String?, val wechatAppId: String?, val summary: String)
 
     private var thread: HandlerThread? = null
     private var worker: Handler? = null
@@ -120,9 +136,11 @@ internal object PageTextReader {
             }
         }
         val lines = ArrayList<PickupIsland.Line>()
+        var domain: String? = null
         if (webViews.isNotEmpty()) {
             val (root, pos) = webViews.last()
             collect(root, pos, lines)
+            domain = webDomainOf(root)
         } else {
             for (i in 0 until structure.windowNodeCount) {
                 val win = structure.getWindowNodeAt(i)
@@ -131,7 +149,46 @@ internal object PageTextReader {
             }
         }
         if (lines.isEmpty()) return null
-        return Page(lines, nodes, webViews.size, SystemClock.uptimeMillis() - t0)
+        return Page(lines, nodes, webViews.size, SystemClock.uptimeMillis() - t0, hintsOf(bundle, domain))
+    }
+
+    /** WebView 子树里第一个带域名的节点（Chromium 把域名放在虚拟结构的根上，不一定是 WebView 节点本身）。 */
+    private fun webDomainOf(node: AssistStructure.ViewNode): String? {
+        node.webDomain?.takeIf { it.isNotBlank() }?.let { return it }
+        for (i in 0 until node.childCount) webDomainOf(node.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    /**
+     * App 交来的 `AssistContent`：系统给的默认 Intent 已经去掉了自定义类型的参数（`removeUnsafeExtras`），
+     * 剩下的字符串参数里可能有小程序 appId。解析失败就当没有。
+     */
+    private fun hintsOf(bundle: Bundle, domain: String?): Hints {
+        var alipay = PickupReturn.alipayAppId(domain)
+        var wechat = PickupReturn.wechatAppId(domain)
+        val keys = ArrayList<String>()
+        var uriHost: String? = null
+        runCatching {
+            bundle.classLoader = AssistContent::class.java.classLoader
+            @Suppress("DEPRECATION")
+            val content = bundle.getParcelable<AssistContent>("content") ?: return@runCatching
+            content.webUri?.let { uri ->
+                uriHost = uri.host
+                alipay = alipay ?: PickupReturn.alipayAppId(uri.host)
+                wechat = wechat ?: PickupReturn.wechatAppId(uri.toString())
+            }
+            val extras = content.intent?.extras ?: return@runCatching
+            for (k in extras.keySet()) {
+                keys += k
+                @Suppress("DEPRECATION")
+                val v = extras.get(k) as? String ?: continue
+                alipay = alipay ?: PickupReturn.alipayAppId(v).takeIf { k.contains("appid", ignoreCase = true) }
+                wechat = wechat ?: PickupReturn.wechatAppId(v)
+            }
+        }
+        val summary = "domain=${domain ?: "-"} uri=${uriHost ?: "-"} extras=${keys.sorted().take(12)}" +
+            " alipay=${alipay ?: "-"} wechat=${wechat ?: "-"}"
+        return Hints(alipay, wechat, summary)
     }
 
     /** 节点左上角在屏幕上的位置（父节点位置 + 自己的偏移 − 父节点滚动）。 */
