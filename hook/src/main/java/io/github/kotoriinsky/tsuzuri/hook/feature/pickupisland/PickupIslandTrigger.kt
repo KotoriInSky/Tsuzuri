@@ -108,6 +108,10 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
                 ctx.log(Log.WARN, "[$TAG] 拒绝触发来源 uid=$sender")
                 return@guarded
             }
+            intent.getStringExtra(PickupIsland.EXTRA_CODE)?.takeIf { it.isNotBlank() }?.let { code ->
+                debugPost(c, code, intent)
+                return@guarded
+            }
             val instant = intent.getBooleanExtra(PickupIsland.EXTRA_INSTANT, false)
             if (!instant) collapse(c)
             main.postDelayed({ capture(c) }, if (instant) PickupIsland.INSTANT_WAIT_MS else PickupIsland.COLLAPSE_WAIT_MS)
@@ -192,6 +196,21 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
                 hookCtx?.log(Log.WARN, "[$TAG] 处理 ${intent.action} 失败", t)
             }
         }
+    }
+
+    /**
+     * 调试上岛：不识别，按给定的码直接挂到给定 Task（没给就用前台 Task）上，用来测点卡片 / 下拉 / 已取。
+     * 只经本模块的跳板 Activity 进来（不导出，root / 系统才能带参数拉起），走的是手动上岛的路子：不过 Ledger。
+     */
+    private fun debugPost(context: Context, code: String, intent: Intent) {
+        val taskId = intent.getIntExtra(PickupIsland.EXTRA_TASK, -1)
+        val source = (if (taskId >= 0) taskById(context, taskId)?.let { sourceOf(context, it) } else topTask(context))
+            ?: return toast(context, "没找到 Task")
+        val status = intent.getStringExtra(PickupIsland.EXTRA_STATUS)
+            ?.let { PickupIsland.Status.of(it) } ?: PickupIsland.Status.READY
+        val kind = PickupIsland.Kind.of(intent.getStringExtra(PickupIsland.EXTRA_KIND))
+        hookCtx?.log(Log.INFO, "[$TAG] 调试上岛：task=${source.taskId} pkg=${source.pkg} ${kind.id}/${status.id}")
+        PickupIslandPresenter.post(context, source, PickupIsland.Result(code, kind, status))
     }
 
     private fun capture(context: Context) {
