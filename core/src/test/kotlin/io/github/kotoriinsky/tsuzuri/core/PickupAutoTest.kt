@@ -45,6 +45,13 @@ class PickupAutoTest {
     }
 
     @Test
+    fun `已完成和已取消的旧单不上岛`() {
+        assertFalse(PickupAuto.accept(Result("326", Kind.MEAL, Status.DONE)))
+        assertFalse(PickupAuto.accept(Result("326", Kind.MEAL, Status.CANCELLED)))
+        assertFalse(PickupAuto.accept(Result("35371", Kind.ORDER, Status.DONE)))
+    }
+
+    @Test
     fun `同一个 Task 十秒内不重复识别`() {
         val ledger = PickupAuto.Ledger()
         assertTrue(ledger.shouldScan(8443, 1_000))

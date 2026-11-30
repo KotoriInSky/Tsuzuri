@@ -60,8 +60,16 @@ object PickupIsland {
     enum class Status(val id: String) {
         PREPARING("preparing"),
         READY("ready"),
+
+        /** 终态：已取 / 已完成。自动识别不上岛（旧订单详情页也是这个样子）。 */
+        DONE("done"),
+
+        /** 终态：已取消 / 已退款。 */
+        CANCELLED("cancelled"),
         UNKNOWN("unknown"),
         ;
+
+        val isFinal: Boolean get() = this == DONE || this == CANCELLED
 
         companion object {
             fun of(id: String?): Status = entries.firstOrNull { it.id == id } ?: UNKNOWN
@@ -110,8 +118,15 @@ object PickupIsland {
     )
 
     private val READY_WORDS = listOf(
-        "请取餐", "待取餐", "可取餐", "已出餐", "制作完成", "已完成", "待取件", "已到站", "待自提", "请就餐", "请入座",
+        "请取餐", "待取餐", "可取餐", "已出餐", "制作完成", "待取件", "已到站", "待自提", "请就餐", "请入座",
     )
+
+    /**
+     * 终态词。「已完成」以前算在可取里，结果 11-28 的瑞幸旧单（页首大字「已完成」）
+     * 在 11-30 被当成「请取餐」自动上了岛。支付结果页的「支付已完成」不算。
+     */
+    private val DONE_WORDS = listOf("已完成", "已取餐", "取餐成功", "已核销", "已签收", "已取件", "订单完成")
+    private val CANCELLED_WORDS = listOf("已取消", "已退款", "退款中", "退款成功", "已关闭", "已退单")
     private val PREPARING_WORDS = listOf(
         "制作中", "配餐中", "备餐中", "准备中", "出餐中", "排队中", "等待制作", "已接单", "确认中",
     )
@@ -162,6 +177,8 @@ object PickupIsland {
         for (line in lines) {
             val t = normalize(line.text)
             val s = when {
+                CANCELLED_WORDS.any { it in t } -> Status.CANCELLED
+                "支付" !in t && DONE_WORDS.any { it in t } -> Status.DONE
                 PREPARING_WORDS.any { it in t } -> Status.PREPARING
                 READY_WORDS.any { it in t } -> Status.READY
                 else -> continue
@@ -228,6 +245,8 @@ object PickupIsland {
         else -> when (status) {
             Status.READY -> "请取餐"
             Status.PREPARING -> "制作中"
+            Status.DONE -> "已完成"
+            Status.CANCELLED -> "已取消"
             Status.UNKNOWN -> "待取餐"
         }
     }

@@ -53,9 +53,16 @@ object PickupAuto {
     /**
      * 自动识别比手动更严（手动是用户自己说「这页有码」）：
      *  - 券码不收：优惠券页不是取餐；
-     *  - 只认出「订单号」时，必须同时认出状态词（制作中 / 请取餐…），否则多半是订单列表或支付结果页。
+     *  - 只认出「订单号」时，必须同时认出状态词（制作中 / 请取餐…），否则多半是订单列表或支付结果页；
+     *  - 页首状态是已完成 / 已取消的不收：那是翻出来的旧单。
      */
-    fun accept(result: PickupIsland.Result): Boolean = when (result.kind) {
+    fun accept(result: PickupIsland.Result): Boolean = when {
+        // 已完成 / 已取消的旧单详情页：页面上也有码，但没什么可取的
+        result.status.isFinal -> false
+        else -> acceptKind(result)
+    }
+
+    private fun acceptKind(result: PickupIsland.Result): Boolean = when (result.kind) {
         PickupIsland.Kind.VOUCHER -> false
         PickupIsland.Kind.ORDER -> result.status != PickupIsland.Status.UNKNOWN
         else -> true
