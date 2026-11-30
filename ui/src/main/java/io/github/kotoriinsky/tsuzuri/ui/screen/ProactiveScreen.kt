@@ -47,7 +47,7 @@ fun ProactiveScreen(padding: PaddingValues, navigate: (Dest) -> Unit) {
     val lookSpec = Catalog.require(Catalog.RECOGNITION_LOOK)
     val sceneFeatures = Catalog.settingsFeatures.filter {
         it.group == FeatureGroup.CLIPBOARD &&
-            it.key != Catalog.PASSCODE_ISLAND &&
+            it.key !in PROACTIVE_TOP_KEYS &&
             it.key != Catalog.SUGGESTION_CAPSULE
     }
 

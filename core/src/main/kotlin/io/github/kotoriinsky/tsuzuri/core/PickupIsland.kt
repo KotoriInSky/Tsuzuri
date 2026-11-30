@@ -105,35 +105,8 @@ object PickupIsland {
         val place: String? = null,
     )
 
-    /**
-     * 锚点词 → 码类型。顺序即优先级：同一屏既有「取餐码」又有「订单号」时，订单号只当兜底锚点。
-     */
-    private val ANCHORS: List<Pair<String, Kind>> = listOf(
-        "取餐码" to Kind.MEAL, "取餐号" to Kind.MEAL, "取单码" to Kind.MEAL, "取单号" to Kind.MEAL,
-        "取茶号" to Kind.MEAL, "取杯号" to Kind.MEAL, "取餐编号" to Kind.MEAL,
-        "取件码" to Kind.PARCEL, "取货码" to Kind.PARCEL, "提货码" to Kind.PARCEL, "取件号" to Kind.PARCEL,
-        "排队号" to Kind.QUEUE, "排号" to Kind.QUEUE, "叫号" to Kind.QUEUE, "等位号" to Kind.QUEUE, "排队码" to Kind.QUEUE,
-        "核销码" to Kind.VOUCHER, "券码" to Kind.VOUCHER,
-        "订单号" to Kind.ORDER,
-    )
-
-    private val READY_WORDS = listOf(
-        "请取餐", "待取餐", "可取餐", "已出餐", "制作完成", "待取件", "已到站", "待自提", "请就餐", "请入座",
-    )
-
-    /**
-     * 终态词。「已完成」以前算在可取里，结果 11-28 的瑞幸旧单（页首大字「已完成」）
-     * 在 11-30 被当成「请取餐」自动上了岛。支付结果页的「支付已完成」不算。
-     */
-    // 「准备完毕」：麦当劳 App 与支付宝小程序的完成态是一句话「订单已准备完毕，喜欢您再来」（2026-11-30 真机）
-    private val DONE_WORDS = listOf("已完成", "已取餐", "取餐成功", "已核销", "已签收", "已取件", "订单完成", "准备完毕")
-    private val CANCELLED_WORDS = listOf("已取消", "已退款", "退款中", "退款成功", "已关闭", "已退单")
-    private val PREPARING_WORDS = listOf(
-        "制作中", "配餐中", "备餐中", "准备中", "出餐中", "排队中", "等待制作", "已接单", "确认中",
-    )
-
-    private val PARCEL_CODE = Regex("""^\d{1,3}-\d{1,3}-\d{2,6}$""")
-    private val PLAIN_CODE = Regex("""^[A-Z]{0,2}\d{2,8}$""")
+    /** 词表、码形来自 `pickup_rules.json`（docs/107）；读不到时为空规则，什么都认不出但不崩。 */
+    private val rules: PickupRules.Rules get() = PickupRules.builtin
 
     /** 码比锚点高出的倍数上限（以两者较高的那个字高为单位）。真机：瑞幸 1.1、麦当劳 1.4。 */
     private const val MAX_GAP_RATIO = 3.5f
@@ -178,19 +151,16 @@ object PickupIsland {
         for (line in lines) {
             val t = normalize(line.text)
             val s = when {
-                CANCELLED_WORDS.any { it in t } -> Status.CANCELLED
-                "支付" !in t && DONE_WORDS.any { it in t } -> Status.DONE
-                PREPARING_WORDS.any { it in t } -> Status.PREPARING
-                READY_WORDS.any { it in t } -> Status.READY
+                rules.statusWords(Status.CANCELLED).any { it in t } -> Status.CANCELLED
+                "支付" !in t && rules.statusWords(Status.DONE).any { it in t } -> Status.DONE
+                rules.statusWords(Status.PREPARING).any { it in t } -> Status.PREPARING
+                rules.statusWords(Status.READY).any { it in t } -> Status.READY
                 else -> continue
             }
             if (best == null || line.height > best.second) best = s to line.height
         }
         return best?.first ?: if (kind == Kind.PARCEL) Status.READY else Status.UNKNOWN
     }
-
-    private val FOOD_WORDS = listOf("堡", "鸡", "薯条", "饭", "面", "套餐", "派", "披萨", "粉", "饺", "粥", "便当")
-    private val DRINK_WORDS = listOf("咖啡", "拿铁", "美式", "奶茶", "茶饮", "果茶", "柠檬茶", "饮品", "奶昔", "冰沙")
 
     /** 品类：取件 → 包裹，排队 / 券 → 票券；取餐看页面上的商品，有吃的就算餐食，只有喝的才算饮品。 */
     fun glyphOf(kind: Kind, lines: List<Line>): Glyph = when (kind) {
@@ -199,17 +169,12 @@ object PickupIsland {
         Kind.MEAL, Kind.ORDER -> {
             val all = lines.joinToString("") { normalize(it.text) }
             when {
-                FOOD_WORDS.any { it in all } -> Glyph.FOOD
-                DRINK_WORDS.any { it in all } -> Glyph.DRINK
+                rules.foodWords.any { it in all } -> Glyph.FOOD
+                rules.drinkWords.any { it in all } -> Glyph.DRINK
                 else -> Glyph.FOOD
             }
         }
     }
-
-    private val PLACE_SUFFIX = listOf("餐厅", "门店", "驿站", "快递柜", "自提柜", "自提点", "服务站", "代收点", "取件点", "店")
-    /** 驿站 / 柜机名常以门牌号结尾（「菜鸟驿站东区3号」），出现在任何位置都算。 */
-    private val PLACE_ANYWHERE = listOf("驿站", "快递柜", "自提柜", "丰巢")
-    private val PLACE_EXCLUDE =listOf("订单", "时间", "优惠", "券", "电话", "下单", "领取", "评价", "发票", "商店")
 
     /**
      * 地点：以「餐厅 / 店 / 驿站 / 快递柜…」结尾的一行（去掉行尾的 `>` 箭头），取最靠上的那个。
@@ -219,8 +184,8 @@ object PickupIsland {
         val t = normalize(line.text).trimEnd('>', '›', '〉', '）').trimEnd()
         t.takeIf { s ->
             s.length in 4..30 &&
-                (PLACE_SUFFIX.any { s.endsWith(it) } || PLACE_ANYWHERE.any { it in s }) &&
-                PLACE_EXCLUDE.none { it in s }
+                (rules.placeSuffix.any { s.endsWith(it) } || rules.placeAnywhere.any { it in s }) &&
+                rules.placeExclude.none { it in s }
         }
     }
 
@@ -300,27 +265,28 @@ object PickupIsland {
      */
     fun diagnose(lines: List<Line>): String {
         val texts = lines.map { normalize(it.text) }
-        val anchors = ANCHORS.map { it.first }.filter { w -> texts.any { w in it } }
-        val status = (CANCELLED_WORDS + DONE_WORDS + PREPARING_WORDS + READY_WORDS).filter { w -> texts.any { w in it } }
+        val anchors = rules.anchors.map { it.first }.filter { w -> texts.any { w in it } }
+        val status = listOf(Status.CANCELLED, Status.DONE, Status.PREPARING, Status.READY)
+            .flatMap { rules.statusWords(it) }.filter { w -> texts.any { w in it } }
         val codes = lines.count { codeOf(it.text) != null }
         return "锚点=$anchors 状态=$status 像码=$codes"
     }
 
     internal fun anchorOf(text: String): Kind? {
         val t = normalize(text)
-        return ANCHORS.firstOrNull { it.first in t }?.second
+        return rules.anchors.firstOrNull { it.first in t }?.second
     }
 
     /** 整行就是一个码时返回它；带星号遮挡、价格、时间、日期一律不是码。 */
     internal fun codeOf(text: String): String? {
         val t = normalize(text)
         if ('*' in t) return null
-        return t.takeIf { PARCEL_CODE.matches(it) || PLAIN_CODE.matches(it) }
+        return t.takeIf { c -> rules.shapes.any { it.matches(c) } }
     }
 
     private fun inlineCode(text: String): String? {
         val t = normalize(text)
-        val anchor = ANCHORS.firstOrNull { it.first in t }?.first ?: return null
+        val anchor = rules.anchors.firstOrNull { it.first in t }?.first ?: return null
         val tail = t.substringAfter(anchor).trimStart(':', '：', '是', '为')
         return codeOf(tail)
     }

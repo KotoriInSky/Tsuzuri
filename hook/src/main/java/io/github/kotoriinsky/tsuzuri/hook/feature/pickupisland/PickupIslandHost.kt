@@ -91,7 +91,7 @@ internal object PickupIslandHost : Feature(Catalog.require(Catalog.PICKUP_ISLAND
             },
         )
         ctx.log(Log.INFO, "[$TAG] 传送门侧已挂上 hooked=$installedHooks")
-        return InstallReport(hooked = installedHooks)
+        return InstallReport(hooked = installedHooks, notes = listOf("rules=${io.github.kotoriinsky.tsuzuri.core.PickupRules.summary}"))
     }
 
     /** [taskId] ≥ 0 = 自动识别：用这个 Task 的系统快照；否则截整屏（手动）。 */

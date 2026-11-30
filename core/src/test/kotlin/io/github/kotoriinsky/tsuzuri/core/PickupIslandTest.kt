@@ -8,82 +8,19 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
- * 样本是 2026-11-29 真机快照的 OCR 结果（1220×2656，PP-OCR 行框；x 只取大致位置）。
- * 见 docs/102 §2.7.2。
+ * 抽码算法的单元测试。真机整页样本（2026-11-29，1220×2656，PP-OCR 行框）在 pickup_samples.json，
+ * 见 docs/102 §2.7.2、docs/107 §9。
  */
 class PickupIslandTest {
 
     private fun l(text: String, top: Int, h: Int, left: Int = 100, w: Int = 300) =
         Line(text, left.toFloat(), top.toFloat(), (left + w).toFloat(), (top + h).toFloat())
 
-    /** 瑞幸 App：订单详情 + 取餐码弹窗，「326」在锚点**上方**，顶部还有一个「取餐码」按钮。 */
-    private val luckinApp = listOf(
-        l("开启", 315, 44, 1000, 100),
-        l("×打开系统通知权限，及时获取取餐信息", 320, 34, 60, 700),
-        l("已完成", 439, 61, 60, 150),
-        l("取餐码", 464, 45, 960, 140),
-        l("感谢您的光临GoodLuck！", 536, 33, 60, 450),
-        l("326", 782, 92, 520, 150),
-        l("取餐码", 907, 53, 525, 130),
-        l(".9", 968, 52, 1080, 40),
-        l("某某先生，请扫码取餐", 1778, 42, 360, 480),
-        l("自提订单：****", 2288, 41, 60, 300),
-        l("**928", 2290, 34, 380, 120),
-        l("下单时间：2026-11-2818:49", 2373, 34, 60, 480),
-        l("再来一单", 2523, 52, 520, 200),
-    )
-
-    /** 麦当劳 App：「订单号」在码**上方**，进度条三个状态词同时出现。 */
-    private val mcdApp = listOf(
-        l("配餐中..", 332, 83, 110, 300),
-        l("?餐厅配餐中，冰淇淋在取餐时现", 445, 41, 110, 620),
-        l("订单号", 680, 53, 110, 110),
-        l("35371", 780, 83, 110, 260),
-        l("待取餐", 818, 53, 950, 110),
-        l("确认中", 821, 44, 430, 110),
-        l("配餐中", 821, 44, 690, 110),
-        l("首次人群得13.9元购辣堡中可券", 1178, 42, 300, 520),
-        l("1份", 2135, 72, 340, 60),
-        l("￥58", 2149, 53, 990, 80),
-        l("我已取餐", 2531, 53, 600, 200),
-    )
-
-    /** 瑞幸小程序（前台截屏，含状态栏里小爱岛的「已完成 326」）。 */
-    private val luckinMini = listOf(
-        l("已完成", 52, 53, 420, 120),
-        l("326", 52, 53, 560, 80),
-        l("已完成", 320, 75, 60, 200),
-        l("取餐码", 381, 45, 960, 140),
-        l("326", 592, 83, 520, 150),
-        l("取餐码", 702, 53, 525, 130),
-        l("￥12.9", 1712, 53, 1000, 120),
-        l("实付￥12.9~", 2180, 61, 800, 280),
-        l("**928", 2393, 33, 380, 120),
-    )
-
-    @Test
-    fun 瑞幸App取到326且已完成() {
-        val r = PickupIsland.extract(luckinApp)!!
-        assertEquals("326", r.code)
-        assertEquals(Kind.MEAL, r.kind)
-        // 页首大字「已完成」是终态，不是「请取餐」（11-30 旧单误上岛）
-        assertEquals(Status.DONE, r.status)
-    }
-
-    @Test
-    fun 麦当劳App取订单号且状态是页首大字配餐中() {
-        val r = PickupIsland.extract(mcdApp)!!
-        assertEquals("35371", r.code)
-        assertEquals(Kind.ORDER, r.kind)
-        assertEquals(Status.PREPARING, r.status)
-    }
-
-    @Test
-    fun 瑞幸小程序忽略状态栏岛区域() {
-        val r = PickupIsland.extract(luckinMini, topInset = 150f)!!
-        assertEquals("326", r.code)
-        assertEquals(Status.DONE, r.status)
-    }
+    // 三张真机页面放在测试资源 pickup_samples.json，整页期望由 PickupSamplesTest 逐条核对；
+    // 这里只拿来叠加几行做局部断言
+    private val luckinApp get() = PickupSamples.lines("luckin-app-done")
+    private val mcdApp get() = PickupSamples.lines("mcd-app-preparing")
+    private val luckinMini get() = PickupSamples.lines("luckin-mini-done")
 
     @Test
     fun 同行写法取餐码冒号A108() {

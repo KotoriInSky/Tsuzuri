@@ -23,6 +23,7 @@ import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.CoverAccent
 import io.github.kotoriinsky.tsuzuri.core.PickupIsland
 import io.github.kotoriinsky.tsuzuri.core.PickupReturn
+import io.github.kotoriinsky.tsuzuri.core.PickupText
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanShortcuts
 import org.json.JSONObject
@@ -87,10 +88,47 @@ internal object PickupIslandPresenter {
 
     private val main = Handler(Looper.getMainLooper())
 
+    /** 短信 / 通知来源的岛没有原 Task。 */
+    private const val NO_TASK = -1
+    private const val TEXT_ID_BASE = 0x5A1D_0000
+
+    /** 短信来源的岛 → 同一条短信里的其余码（岛上的「+N」）。在这张表里的岛点开只弹凭证卡、不能下拉。 */
+    private val textMore = java.util.concurrent.ConcurrentHashMap<Int, List<String>>()
+
     fun post(context: Context, source: Source, result: PickupIsland.Result) {
+        val id = idOf(source.taskId)
+        show(context, id, source, result, extra = 0)
+        hookCtx?.log(Log.INFO, "[$TAG] 上岛：task=${source.taskId} pkg=${source.pkg} kind=${result.kind.id} status=${result.status.id}")
+        // 认出码的这一刻页面就是订单页：留一张凭证。Task 还在前台就现拍（没监听时只有手动触发，也在前台）
+        val front = PickupIslandAuto.front()
+        PickupProof.capture(id, source.taskId, fresh = front < 0 || front == source.taskId) { owns(it) }
+        // 同时让 system_server 记下原页的完整 Intent（原 Task 没了时靠它回去）
+        tellServer(context, PickupReturn.ACTION_RECORD, source.taskId)
+    }
+
+    /**
+     * 短信来源上岛（docs/107）：显示第一个码，其余算「+N」；点岛只弹凭证卡（没有原页可回，§12 第 2 条）。
+     * 同一来源、同一首码的短信再来一次（通知更新）原地更新同一个岛。
+     */
+    fun postText(context: Context, hit: PickupText.Hit) {
+        val id = TEXT_ID_BASE + ((hit.sourceId + "|" + hit.codes.first()).hashCode() and 0xFFFF)
+        val status = if (hit.kind == PickupIsland.Kind.PARCEL) PickupIsland.Status.READY else PickupIsland.Status.UNKNOWN
+        textMore[id] = hit.codes.drop(1)
+        show(
+            context, id,
+            Source(NO_TASK, MODULE_PACKAGE, hit.name, null),
+            PickupIsland.Result(hit.codes.first(), hit.kind, status, hit.glyph, hit.place),
+            extra = hit.codes.size - 1,
+        )
+        hookCtx?.log(Log.INFO, "[$TAG] 短信上岛：source=${hit.sourceId} codes=${hit.codes.size} place=${hit.place != null}")
+    }
+
+    /** 这个岛是不是短信来源的（没有原 Task）。 */
+    fun isText(id: Int): Boolean = textMore.containsKey(id)
+
+    private fun show(context: Context, id: Int, source: Source, result: PickupIsland.Result, extra: Int) {
         ensureChannel(context)
         val nm = context.getSystemService(NotificationManager::class.java)
-        val id = idOf(source.taskId)
         sources[id] = source
         results[id] = result
 
@@ -138,7 +176,7 @@ internal object PickupIslandPresenter {
         )
         builder.extras.putString(
             EXTRA_FOCUS_PARAM,
-            focusParam(result.code, result.place?.let { PickupIsland.placeLabel(it, brand) }, brand, status, ready, accent, islandAccent, doneIntent),
+            focusParam(result.code, result.place?.let { PickupIsland.placeLabel(it, brand) }, brand, status, ready, accent, islandAccent, doneIntent, extra),
         )
         val notification = builder.build()
         runCatching {
@@ -146,12 +184,6 @@ internal object PickupIslandPresenter {
                 .invoke(notification, true)
         }
         nm.notify(id, notification)
-        hookCtx?.log(Log.INFO, "[$TAG] 上岛：task=${source.taskId} pkg=${source.pkg} kind=${result.kind.id} status=${result.status.id}")
-        // 认出码的这一刻页面就是订单页：留一张凭证。Task 还在前台就现拍（没监听时只有手动触发，也在前台）
-        val front = PickupIslandAuto.front()
-        PickupProof.capture(id, source.taskId, fresh = front < 0 || front == source.taskId) { owns(it) }
-        // 同时让 system_server 记下原页的完整 Intent（原 Task 没了时靠它回去）
-        tellServer(context, PickupReturn.ACTION_RECORD, source.taskId)
     }
 
     /** 发给 system_server 的回源广播（[PickupReturnServer] 只收持签名权限的发送方，SystemUI 有）。 */
@@ -170,6 +202,15 @@ internal object PickupIslandPresenter {
     fun open(context: Context, id: Int) {
         val s = sources[id] ?: return
         collapse(context)
+        // 短信来源：没有原页，直接弹凭证卡（码 + 其余码 + 地点，只有「已取」）
+        if (isText(id)) {
+            PickupProof.show(
+                context, id, cardOf(context, id, s),
+                onAction = {},
+                onDone = { context.sendBroadcast(Intent(ACTION_DONE).setPackage(context.packageName).putExtra(EXTRA_ID, id)) },
+            )
+            return
+        }
         if (startFromRecents(context, s)) return
         hookCtx?.log(Log.INFO, "[$TAG] 原 Task 已不在 task=${s.taskId}")
         replayOnServer(context, s) { ok ->
@@ -198,7 +239,8 @@ internal object PickupIslandPresenter {
             summary = summary,
             code = r?.code.orEmpty(),
             codeLabel = (r?.kind ?: PickupIsland.Kind.MEAL).label,
-            action = actionLabel(context, s),
+            action = if (isText(id)) null else actionLabel(context, s),
+            more = textMore[id].orEmpty(),
         )
     }
 
@@ -328,12 +370,17 @@ internal object PickupIslandPresenter {
     /** PendingIntent 按目标 binder 比较，系统反序列化出来的副本也认得。 */
     fun ownsIntent(pi: PendingIntent?): Boolean = pi != null && openIntents.values.any { it == pi }
 
+    /** 能下拉开小窗的岛：有原 Task 的。短信来源的岛没有可开的窗口，下拉条不给。 */
+    fun slidesIntent(pi: PendingIntent?): Boolean =
+        pi != null && openIntents.entries.any { (id, p) -> p == pi && !isText(id) }
+
     fun done(context: Context, id: Int) {
-        sources[id]?.let {
+        sources[id]?.takeIf { it.taskId != NO_TASK }?.let {
             fromIsland.remove(it.taskId)
             alipayIds.remove(it.taskId)
             tellServer(context, PickupReturn.ACTION_FORGET, it.taskId)
         }
+        textMore.remove(id)
         PickupProof.forget(id)
         sources.remove(id)
         openIntents.remove(id)
@@ -345,8 +392,9 @@ internal object PickupIslandPresenter {
     fun clear(context: Context?) {
         val nm = context?.getSystemService(NotificationManager::class.java)
         for (id in sources.keys) runCatching { nm?.cancel(id) }
-        if (context != null) for (s in sources.values) tellServer(context, PickupReturn.ACTION_FORGET, s.taskId)
+        if (context != null) for (s in sources.values) if (s.taskId != NO_TASK) tellServer(context, PickupReturn.ACTION_FORGET, s.taskId)
         sources.clear()
+        textMore.clear()
         fromIsland.clear()
         openIntents.clear()
         results.clear()
@@ -385,7 +433,10 @@ internal object PickupIslandPresenter {
         accent: String,
         islandAccent: String,
         doneIntent: Intent,
+        /** 同一条短信里其余码的个数：岛上写成「+N」。 */
+        extra: Int = 0,
     ): String {
+        val plus = if (extra > 0) "+$extra" else ""
         val iconPic = JSONObject().put("type", 1).put("pic", KEY_ICON).put("picDark", KEY_ICON)
         val island = JSONObject()
             .put("islandProperty", 2)
@@ -400,7 +451,7 @@ internal object PickupIslandPresenter {
                     .put(
                         "textInfo",
                         JSONObject()
-                            .put("title", PickupIsland.islandCode(code))
+                            .put("title", PickupIsland.islandCode(code) + plus)
                             .put("narrowFont", true)
                             .put("showHighlightColor", ready),
                     ),
@@ -413,16 +464,16 @@ internal object PickupIslandPresenter {
             .put("enableFloat", true)
             .put("islandFirstFloat", true)
             .put("isShowNotification", true)
-            .put("ticker", code)
+            .put("ticker", code + plus)
             .put("tickerPic", KEY_ICON)
-            .put("aodTitle", code)
+            .put("aodTitle", code + plus)
             .put("aodPic", KEY_ICON)
             .put("param_island", island)
             // ── 展开态：模版 11 ──
             .put(
                 "highlightInfo",
                 JSONObject()
-                    .put("title", code)
+                    .put("title", if (extra > 0) "$code $plus" else code)
                     .apply { if (place != null) put("content", place) }
                     .put("picFunction", KEY_GLYPH)
                     .put("picFunctionDark", KEY_GLYPH_DARK),

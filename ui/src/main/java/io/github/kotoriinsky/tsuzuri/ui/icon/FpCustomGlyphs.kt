@@ -197,6 +197,42 @@ object FpCustomGlyphs {
             }
         }.build()
     }
+
+    /**
+     * 取码上岛：两侧带缺口的票券 + 中间三格码位，与控制中心磁贴 `ic_tile_pickup_island` 同一个图形，
+     * 首页和磁贴看到的是同一个东西。码位用偶奇规则挖空。
+     */
+    val PickupTicket: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Fp.PickupTicket",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                fill = SolidColor(Color.Black),
+                pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd,
+            ) {
+                moveTo(3f, 6f)
+                lineTo(21f, 6f)
+                lineTo(21f, 10f)
+                arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, dx1 = 0f, dy1 = 4f)
+                lineTo(21f, 18f)
+                lineTo(3f, 18f)
+                lineTo(3f, 14f)
+                arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, dx1 = 0f, dy1 = -4f)
+                close()
+                for (x in listOf(7f, 11f, 15f)) {
+                    moveTo(x, 11f)
+                    lineTo(x + 2f, 11f)
+                    lineTo(x + 2f, 13f)
+                    lineTo(x, 13f)
+                    close()
+                }
+            }
+        }.build()
+    }
 }
 
 private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float) {

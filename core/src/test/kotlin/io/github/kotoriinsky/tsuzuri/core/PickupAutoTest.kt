@@ -21,6 +21,9 @@ class PickupAutoTest {
         assertEquals("肯德基", PickupAuto.brandOf("肯德基自助点餐", null))
         assertEquals("麦当劳", PickupAuto.brandOf(null, "麦当劳"))
         assertEquals("COCO", PickupAuto.brandOf("CoCo都可", null))
+        // 别名归到品牌名：「已取」账本按品牌名记，App 与小程序标题一中一英也能互认
+        assertEquals("星巴克", PickupAuto.brandOf("STARBUCKS", null))
+        assertEquals("肯德基", PickupAuto.brandOf(null, "KFC"))
     }
 
     @Test

@@ -55,12 +55,14 @@ internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
     Catalog.RECOGNITION_LOOK -> FpIcon(FpGlyphs.ToggleOn, PlateColors.Green)
     Catalog.GLOBAL_RECOGNITION -> FpIcon(FpGlyphs.CropFree, PlateColors.Blue)
     Catalog.ONNX_OCR -> FpIcon(FpGlyphs.TextFields, PlateColors.Purple)
-    // 主动智能：胶囊退出 / 新应用 / 音乐 / 常亮 / 复制直达，各一图一色
+    // 主动智能：胶囊退出 / 新应用 / 音乐 / 常亮 / 复制直达 / 取码上岛，各一图一色
     Catalog.SUGGESTION_CAPSULE -> FpIcon(FpGlyphs.TipsAndUpdates, PlateColors.Teal)
     Catalog.CONTEXT_INSTALL -> FpIcon(FpGlyphs.InstallMobile, PlateColors.Green)
     Catalog.CONTEXT_MUSIC -> FpIcon(FpGlyphs.Headphones, PlateColors.Red)
     Catalog.CONTEXT_SCREEN_ON -> FpIcon(FpGlyphs.LightMode, PlateColors.Orange)
     Catalog.PASSCODE_ISLAND -> FpIcon(FpGlyphs.ContentCopy, PlateColors.Blue)
+    // 首页主动智能卡里夹在复制直达（蓝）与场景建议（紫）之间：取橙，图形与控制中心磁贴一致
+    Catalog.PICKUP_ISLAND -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.PickupTicket, PlateColors.Orange)
     // 状态栏（聚合页内三行三色，互不撞色）与杂项
     Catalog.AGG_PAYMENT -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.FingerprintQuick, PlateColors.Orange)
     Catalog.CLEAN_STATUSBAR -> FpIcon(FpGlyphs.SignalCellularAlt, PlateColors.Indigo)

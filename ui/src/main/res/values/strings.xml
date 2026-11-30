@@ -989,6 +989,8 @@
     <string name="pickup_island_shortcut">取码上岛</string>
     <string name="pref_pickup_island_auto">自动识别</string>
     <string name="pref_pickup_island_auto_hint">离开订单页时自动上岛</string>
+    <string name="pref_pickup_island_sms">短信识别</string>
+    <string name="pref_pickup_island_sms_hint">收到取件短信时上岛</string>
     <string name="agg_payment_shortcut">聚合支付</string>
     <string name="feature_recognition_look_title">识屏样式</string>
     <string name="feature_recognition_look_summary">结果页布局与复制提醒样式</string>
