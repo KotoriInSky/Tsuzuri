@@ -11,7 +11,9 @@ import android.os.Bundle
 class PickupIslandShortcutActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        PickupIslandRequest.send(this, instant = true)
+        // 带 code 时是调试上岛（不识别，直接按给定的码挂到给定 Task 上），用来测岛的交互：
+        // su -c am start -n io.github.kotoriinsky.tsuzuri/io.github.kotoriinsky.tsuzuri.ui.tile.PickupIslandShortcutActivity         //   --es code 1234 --ei task <taskId> [--es status ready|preparing|done] [--es kind meal|parcel|order]
+        PickupIslandRequest.send(this, instant = true, debug = intent)
         finish()
     }
 }
