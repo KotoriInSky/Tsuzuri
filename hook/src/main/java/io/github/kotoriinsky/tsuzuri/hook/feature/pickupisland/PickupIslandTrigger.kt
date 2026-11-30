@@ -34,6 +34,8 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.SystemUiEnv
  *  4. 交给 [PickupIslandPresenter] 上岛，并受理岛上「点卡片 / 已取」两个动作；
  *  5. 自动识别（子开关，docs/104）：[PickupIslandAuto] 报告「离开了某个 Task」→ 白名单品牌就让传送门读它的快照，
  *     结果过 [PickupAuto.Ledger]（订单页确认、当天已取、没变不动）再上岛；认不出不提示。
+ *  6. 前台文字通道（docs/105）：白名单 Task 在前台时，每 [WATCH_POLL_MS] 用 [PageTextReader] 读一次页面文字，
+ *     认出来就上岛（不截图、不 OCR）；这一趟认出过，离开时就不再跑快照 OCR。手动触发也先试它。
  *
  * 另由 [PickupIslandClick] hook 岛插件的点卡片，免得岛被藏进应用态；卸载时全部注销并撤掉挂着的岛。
  */
@@ -69,6 +71,23 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
     private const val WARM_GAP_MS = 30_000L
     private var warmedTask = -1
     private var warmedAt = 0L
+
+    /** 进页面后先等一下再读（新页面第一帧常常还在加载，docs/105 §5.4）。 */
+    private const val WATCH_FIRST_MS = 600L
+    private const val WATCH_POLL_MS = 1_500L
+
+    /** 一次停留最多看这么久：之后只靠离开时的快照 OCR。 */
+    private const val WATCH_MAX_MS = 90_000L
+
+    private var watchTask = -1
+    private var watchStart = 0L
+    private var watchSeq = 0
+
+    /** 本次停留里文字通道已经认出过码的 Task：离开时不必再 OCR。 */
+    private val textHit = HashSet<Int>()
+
+    /** 文字通道上次的结论（只在变化时打日志，免得每 1.5s 一行）。 */
+    private var watchLast: String? = null
 
     override fun install(ctx: HookContext): InstallReport {
         val context = SystemUiEnv.context() ?: return InstallReport(0, notes = listOf("no_context"))
@@ -170,12 +189,28 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             toast(context, "没找到码")
             return
         }
-        request(context, task, auto = false)
+        // 先试前台文字通道（几十毫秒）；读不到（瑞幸 App 这类自绘界面）再截屏 OCR
+        PageTextReader.read(task.taskId, { msg, t -> hookCtx?.log(Log.WARN, "[$TAG] 文字通道：$msg", t) }) { page ->
+            main.post {
+                val r = page?.let { PickupIsland.extract(it.lines) }
+                if (r != null) {
+                    hookCtx?.log(Log.INFO, "[$TAG] 手动：文字通道认出 ${r.kind.id}/${r.status.id} ${page.elapsedMs}ms")
+                    PickupIslandPresenter.post(context, task, r)
+                } else {
+                    request(context, task, auto = false)
+                }
+            }
+        }
     }
 
     /** 离开了 [taskId]：自动识别开着、是白名单品牌、10 秒内没识别过，就等快照存好后去读。 */
     private fun onLeave(context: Context, taskId: Int) {
+        if (watchTask == taskId) stopWatch()
         if (!HookRegistry.prefs().isEnabled(key) || !autoEnabled()) return
+        if (textHit.remove(taskId)) {
+            hookCtx?.log(Log.INFO, "[$TAG] 自动识别：task=$taskId 已由文字通道认出，离开时不再 OCR")
+            return
+        }
         main.postDelayed({
             try {
                 val task = taskById(context, taskId) ?: return@postDelayed
@@ -196,10 +231,11 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
     private fun onEnter(context: Context, task: ActivityManager.RunningTaskInfo) {
         if (!HookRegistry.prefs().isEnabled(key) || !autoEnabled()) return
         val now = android.os.SystemClock.uptimeMillis()
-        if (task.taskId == warmedTask && now - warmedAt in 0 until WARM_GAP_MS) return
         try {
             val (label, appLabel) = labelsOf(context, task)
             if (PickupAuto.brandOf(label, appLabel) == null) return
+            startWatch(context, task.taskId)
+            if (task.taskId == warmedTask && now - warmedAt in 0 until WARM_GAP_MS) return
             warmedTask = task.taskId
             warmedAt = now
             val intent = Intent(PickupIsland.ACTION_CAPTURE)
@@ -208,6 +244,62 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             context.sendBroadcast(intent, null, BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle())
         } catch (t: Throwable) {
             hookCtx?.log(Log.WARN, "[$TAG] 自动识别：预热传送门失败", t)
+        }
+    }
+
+    private fun startWatch(context: Context, taskId: Int) {
+        watchTask = taskId
+        watchStart = android.os.SystemClock.uptimeMillis()
+        watchLast = null
+        textHit.remove(taskId)
+        val my = ++watchSeq
+        main.postDelayed({ pollPage(context, taskId, my) }, WATCH_FIRST_MS)
+    }
+
+    private fun stopWatch() {
+        watchTask = -1
+        watchSeq++
+    }
+
+    /** 白名单 Task 还在前台就读一次页面；认出来按自动识别的规矩（订单页确认、当天已取、没变不动）上岛。 */
+    private fun pollPage(context: Context, taskId: Int, my: Int) {
+        if (my != watchSeq || watchTask != taskId) return
+        if (!HookRegistry.prefs().isEnabled(key) || !autoEnabled()) return stopWatch()
+        // 用户已经离开（回桌面也会报 onTaskMovedToFront）：被盖住的页面结构还能读到，但不能再用（docs/105 §5.3）
+        if (PickupIslandAuto.front() != taskId) return stopWatch()
+        if (android.os.SystemClock.uptimeMillis() - watchStart > WATCH_MAX_MS) return stopWatch()
+        PageTextReader.read(taskId, { msg, t -> hookCtx?.log(Log.WARN, "[$TAG] 文字通道：$msg", t) }) { page ->
+            main.post {
+                if (my != watchSeq) return@post
+                try {
+                    onPage(context, taskId, page)
+                } catch (t: Throwable) {
+                    hookCtx?.log(Log.WARN, "[$TAG] 文字通道：处理失败 task=$taskId", t)
+                }
+                main.postDelayed({ pollPage(context, taskId, my) }, WATCH_POLL_MS)
+            }
+        }
+    }
+
+    private fun onPage(context: Context, taskId: Int, page: PageTextReader.Page?) {
+        val result = page?.let { PickupIsland.extract(it.lines) }
+        val decision = result?.let { r ->
+            val task = taskById(context, taskId) ?: return
+            val source = sourceOf(context, task)
+            ledger.decide(source.brand, r, today(), PickupIslandPresenter.current(taskId)).also { d ->
+                if (d == PickupAuto.Decision.POST) PickupIslandPresenter.post(context, source, r)
+                // 认出过订单页（含「没变」「当天已取」）就算数，离开时不必再 OCR；终态 / 非订单页不算
+                if (d != PickupAuto.Decision.REJECTED) textHit += taskId
+            }
+        }
+        val summary = when {
+            page == null -> "读不到页面"
+            result == null -> "nodes=${page.nodes} web=${page.webViews} lines=${page.lines.size}：没有码"
+            else -> "nodes=${page.nodes} web=${page.webViews} lines=${page.lines.size}：${result.kind.id}/${result.status.id} → $decision"
+        }
+        if (summary != watchLast) {
+            watchLast = summary
+            hookCtx?.log(Log.INFO, "[$TAG] 文字通道：task=$taskId $summary ${page?.elapsedMs ?: -1}ms")
         }
     }
 
@@ -329,6 +421,9 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
         val context = SystemUiEnv.context()
         PickupIslandClick.uninstall()
         PickupIslandAuto.stop(hookCtx)
+        stopWatch()
+        textHit.clear()
+        PageTextReader.stop()
         ledger.clear()
         unregisterAll(context)
         pending.clear()

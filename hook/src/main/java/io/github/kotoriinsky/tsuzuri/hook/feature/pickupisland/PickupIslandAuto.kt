@@ -25,6 +25,9 @@ internal object PickupIslandAuto {
     private var instance: Any? = null
     private var lastFront: Int = -1
 
+    /** 当前在前台的 taskId（以 `onTaskMovedToFront` 为准，回桌面也会更新）；没注册时 -1。 */
+    fun front(): Int = lastFront
+
     /** [onLeave]：(离开的 taskId, 新到前台的 Task)。 */
     fun start(ctx: HookContext, context: Context, onLeave: (Int, ActivityManager.RunningTaskInfo) -> Unit) {
         if (proxy != null) return
