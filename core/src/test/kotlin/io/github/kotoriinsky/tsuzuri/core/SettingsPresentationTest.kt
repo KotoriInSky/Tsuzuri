@@ -71,7 +71,11 @@ class SettingsPresentationTest {
             grouped.getValue(FeatureGroup.GESTURE).map { it.key }.toSet(),
         )
         assertEquals(
-            setOf(Catalog.PASSCODE_ISLAND, Catalog.SUGGESTION_CAPSULE, Catalog.CONTEXT_INSTALL, Catalog.CONTEXT_MUSIC, Catalog.CONTEXT_SCREEN_ON),
+            // 取码上岛 2026-11-30 从识屏移来：码主动挂到岛上，与复制直达同为首页单列一行
+            setOf(
+                Catalog.PASSCODE_ISLAND, Catalog.PICKUP_ISLAND, Catalog.SUGGESTION_CAPSULE,
+                Catalog.CONTEXT_INSTALL, Catalog.CONTEXT_MUSIC, Catalog.CONTEXT_SCREEN_ON,
+            ),
             grouped.getValue(FeatureGroup.CLIPBOARD).map { it.key }.toSet(),
         )
         assertEquals(

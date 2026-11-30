@@ -97,10 +97,12 @@ fun HomeScreen(padding: PaddingValues, navigate: (Dest) -> Unit) {
             val features = groups[group] ?: continue
             kit.SectionHeader(title = fpString(group.titleI18n))
             if (group == FeatureGroup.CLIPBOARD) {
-                // 主动智能独立分区：核心「复制直达」单列一行，其余三项收进「场景建议」二级页
+                // 主动智能独立分区：核心「复制直达」「取码上岛」各单列一行，其余三项收进「场景建议」二级页
                 kit.Card {
-                    features.firstOrNull { it.key == Catalog.PASSCODE_ISLAND }?.let { copy ->
-                        ScopedFeatureRow(copy, prefs) { navigate(Dest.FeatureDetail(copy.key)) }
+                    for (key in PROACTIVE_TOP_KEYS) {
+                        features.firstOrNull { it.key == key }?.let { spec ->
+                            ScopedFeatureRow(spec, prefs) { navigate(Dest.FeatureDetail(spec.key)) }
+                        }
                     }
                     AggregatedEntryRow(
                         title = fpString("proactive_scenes_title"),
@@ -142,6 +144,9 @@ fun HomeScreen(padding: PaddingValues, navigate: (Dest) -> Unit) {
         kit.VSpace(FpSpace.huge)
     }
 }
+
+/** 主动智能分区里直接列在首页、不收进「场景建议」的特性（按展示顺序）。 */
+internal val PROACTIVE_TOP_KEYS: List<String> = listOf(Catalog.PASSCODE_ISLAND, Catalog.PICKUP_ISLAND)
 
 /** 归入「完美小部件」聚合页的特性键（第一位用作首页占位锚点）。 */
 internal val WIDGET_FEATURE_KEYS: List<String> = listOf(
