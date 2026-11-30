@@ -75,6 +75,25 @@ class PickupReturnTest {
     }
 
     @Test
+    fun `凭证预览以二维码为中心向上带出码号`() {
+        // 二维码 400×400，左右各扩 1/4，向上扩 0.9 倍（码号通常在二维码上方），向下扩 0.2 倍
+        assertEquals(listOf(300, 440, 900, 1280), PickupReturn.proofCrop(400, 800, 800, 1200, 1220, 2656)?.toList())
+    }
+
+    @Test
+    fun `凭证预览裁剪不出图`() {
+        assertEquals(listOf(0, 0, 245, 292), PickupReturn.proofCrop(20, 100, 200, 260, 1220, 2656)?.toList())
+        assertEquals(listOf(1050, 0, 1220, 2656), PickupReturn.proofCrop(1100, 200, 1300, 2700, 1220, 2656)?.toList())
+    }
+
+    @Test
+    fun `二维码太小或框不合法就不裁`() {
+        assertNull(PickupReturn.proofCrop(100, 100, 130, 130, 1220, 2656))
+        assertNull(PickupReturn.proofCrop(500, 500, 400, 900, 1220, 2656))
+        assertNull(PickupReturn.proofCrop(0, 0, 100, 100, 0, 0))
+    }
+
+    @Test
     fun `截取时间按本地时区显示到分`() {
         // 2026-11-30 06:32:10 UTC = 14:32 北京时间
         val utc = 1_796_020_330_000L

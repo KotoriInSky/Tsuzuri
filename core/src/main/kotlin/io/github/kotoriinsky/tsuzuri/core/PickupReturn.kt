@@ -79,6 +79,23 @@ object PickupReturn {
     /** 支付宝小程序拉起链接。只带 appId：落到小程序首页，页面路径拿不到。 */
     fun alipayUri(appId: String): String = "alipays://platformapi/startapp?appId=$appId"
 
+    /**
+     * 凭证页预览的裁剪框（`[left, top, right, bottom]`，图片像素）：以二维码为中心，左右各扩 1/4、
+     * 向上扩 0.9 倍（取餐码号通常印在二维码上方）、向下扩 0.2 倍，再截到图内。
+     * 二维码边长不到图宽 5%（多半是页面角落的小码）或框不合法时返回 null，调用方就整页显示。
+     */
+    fun proofCrop(qrLeft: Int, qrTop: Int, qrRight: Int, qrBottom: Int, width: Int, height: Int): IntArray? {
+        val w = qrRight - qrLeft
+        val h = qrBottom - qrTop
+        if (width <= 0 || height <= 0 || w <= 0 || h <= 0 || w < width / 20) return null
+        return intArrayOf(
+            (qrLeft - w / 4).coerceIn(0, width),
+            (qrTop - h * 9 / 10).coerceIn(0, height),
+            (qrRight + w / 4).coerceIn(0, width),
+            (qrBottom + h / 5).coerceIn(0, height),
+        )
+    }
+
     /** 凭证页角标：截图是什么时候的（状态可能已经变了）。[offsetMs] 是本地时区偏移。 */
     fun proofTime(epochMs: Long, offsetMs: Int): String {
         val minuteOfDay = Math.floorMod((epochMs + offsetMs) / 60_000L, 1_440L).toInt()
