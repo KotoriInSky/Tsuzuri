@@ -59,8 +59,16 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
     private val pending = HashMap<Int, Pending>()
     private val ledger = PickupAuto.Ledger()
 
-    /** 离开 Task 后等系统存好快照再读（切换动画约 300–450ms）。 */
-    private const val SNAPSHOT_WAIT_MS = 700L
+    /**
+     * 离开 Task 后稍等再读快照。快照在切换动画开始时就截好了，只是要等它进缓存；
+     * 万一还没进，传送门会隔 600ms 自动重试一次（[TaskSnapshots]），所以这里不用等满动画。
+     */
+    private const val SNAPSHOT_WAIT_MS = 150L
+
+    /** 预热节流：同一个 Task 来回切，30 秒内只叫醒一次传送门。 */
+    private const val WARM_GAP_MS = 30_000L
+    private var warmedTask = -1
+    private var warmedAt = 0L
 
     override fun install(ctx: HookContext): InstallReport {
         val context = SystemUiEnv.context() ?: return InstallReport(0, notes = listOf("no_context"))
@@ -131,7 +139,10 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             receivers += actions
             ctx.log(Log.INFO, "[$TAG] SystemUI 侧已挂上：moduleUid=$moduleUid portalUid=$portalUid")
             PickupIslandClick.install(ctx)
-            PickupIslandAuto.start(ctx, context) { left, _ -> onLeave(context, left) }
+            PickupIslandAuto.start(ctx, context) { left, front ->
+                onLeave(context, left)
+                onEnter(context, front)
+            }
             InstallReport(hooked = receivers.size)
         } catch (t: Throwable) {
             ctx.log(Log.WARN, "[$TAG] 注册接收器失败", t)
@@ -176,6 +187,28 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
                 hookCtx?.log(Log.WARN, "[$TAG] 自动识别：准备请求失败 task=$taskId", t)
             }
         }, SNAPSHOT_WAIT_MS)
+    }
+
+    /**
+     * 进了白名单品牌的 Task：先把传送门进程叫醒，离开时就省掉约 0.5s 冷启动
+     * （2026-11-30 实测：叫醒 → 传送门挂好 hook 约 0.45s）。只是预热，进程被回收了也不影响正确性。
+     */
+    private fun onEnter(context: Context, task: ActivityManager.RunningTaskInfo) {
+        if (!HookRegistry.prefs().isEnabled(key) || !autoEnabled()) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (task.taskId == warmedTask && now - warmedAt in 0 until WARM_GAP_MS) return
+        try {
+            val (label, appLabel) = labelsOf(context, task)
+            if (PickupAuto.brandOf(label, appLabel) == null) return
+            warmedTask = task.taskId
+            warmedAt = now
+            val intent = Intent(PickupIsland.ACTION_CAPTURE)
+                .setComponent(ComponentName(ScopeTarget.CONTENT_EXTENSION.packageName, GlobalRecognitionTrigger.RECEIVER_CLS))
+                .putExtra(PickupIsland.EXTRA_WARM, true)
+            context.sendBroadcast(intent, null, BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle())
+        } catch (t: Throwable) {
+            hookCtx?.log(Log.WARN, "[$TAG] 自动识别：预热传送门失败", t)
+        }
     }
 
     private fun autoEnabled(): Boolean =

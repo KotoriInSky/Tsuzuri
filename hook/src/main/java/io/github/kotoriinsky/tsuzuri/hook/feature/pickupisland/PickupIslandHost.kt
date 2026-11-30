@@ -75,6 +75,8 @@ internal object PickupIslandHost : Feature(Catalog.require(Catalog.PICKUP_ISLAND
                     when {
                         sender != sysui -> ctx.log(Log.WARN, "[$TAG] 拒绝来源 uid=$sender")
                         !HookRegistry.prefs().isEnabled(key) -> Unit
+                        // 预热：进程已经起来了，hook 也已挂好，什么都不用做
+                        intent.getBooleanExtra(PickupIsland.EXTRA_WARM, false) -> Unit
                         else -> start(
                             context.applicationContext ?: context,
                             intent.getIntExtra(PickupIsland.EXTRA_REQUEST, 0),
