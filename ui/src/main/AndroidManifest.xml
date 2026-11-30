@@ -217,6 +217,18 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
 
+        <!-- 取码岛凭证卡的返回手势代理：透明、不可触摸，垫在 SystemUI 凭证卡下面接返回手势；
+             只有持 STATUS_BAR_SERVICE 的（SystemUI / 系统）能拉起，见 tile/PickupProofBackActivity.kt -->
+        <activity
+            android:name="io.github.kotoriinsky.tsuzuri.ui.tile.PickupProofBackActivity"
+            android:exported="true"
+            android:permission="android.permission.STATUS_BAR_SERVICE"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="io.github.kotoriinsky.tsuzuri.pickup_proof_back"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- 聚合支付快捷方式的跳板：不显示界面，发完请求就结束，见 tile/AggPaymentShortcutActivity.kt -->
         <activity
             android:name="io.github.kotoriinsky.tsuzuri.ui.tile.AggPaymentShortcutActivity"
