@@ -38,6 +38,11 @@ import java.lang.reflect.Method
  * `DynamicIslandAnimationRunner.toRemoteTransition.startAnimation` 只收 `baseActivity` 包名 == `runner.packageName`
  * 的 change；runner 的包名是岛所属包（模块），拉起的却是原 Task（支付宝 / 微信）→ 一个都不收 → 走失败弹回、小窗跳出。
  * → 拉起前把这次 runner 的 `packageName` 换成原 Task 的包名（runner 每次开小窗新建，用完即弃，不用改回）。
+ *
+ * **上拉收回岛**：关小窗时 WM Shell（`MiuiFreeformModeAnimation`）用小窗所属包名问
+ * `DynamicIslandFreeformAnimController.needDynamicIsland / needBottomCaptionReturnIsland`，回岛时再按
+ * `MultiTaskingPackageUtils.getRunningTaskPackageName(task)` 找动画控制器 —— 都是原 Task 的包名，找不到我们的岛，
+ * 小窗就按普通方式关掉。→ 对「从我们还挂着的岛拉出来的小窗」，这些按包名的入口一律换成岛所属的包名。
  * → 放行插件的 `openFreeForm`；SystemUI 判 `isActivity()` 时对我们的岛答 true；
  *   最后一步 `sendPendingIntent` 换成用**同一份参数** `startActivityFromRecents(原 taskId)`，结果码交回给它。
  * 这两个 SystemUI 侧方法任何一个没 hook 上，就退回上面的「复原 + 自己拉起」。
@@ -61,6 +66,14 @@ internal object PickupIslandClick {
     private const val CONTROLLER = "com.android.systemui.statusbar.notification.DynamicIslandController"
     private const val SENDER = "com.android.systemui.statusbar.notification.utils.PendingIntentSender"
     private const val OPEN_FREEFORM_CALLBACK = "onDynamicPluginCallback_openFreeform"
+    private const val SHELL_ISLAND_ANIM = "com.android.wm.shell.sysui.DynamicIslandFreeformAnimController"
+    private const val PACKAGE_UTILS = "com.android.wm.shell.multitasking.common.MultiTaskingPackageUtils"
+
+    /** WM Shell 侧按「包名 + 用户」问岛的入口：第一个参数是小窗所属包名。 */
+    private val SHELL_PKG_METHODS = setOf(
+        "needDynamicIsland", "needBottomCaptionReturnIsland", "getDynamicIslandFreeformAnimStatus",
+        "isDynamicIslandFreeformAnimRunning", "interruptFreeformToDynamicAnim", "exitFreeformNoDynamicIsland",
+    )
 
     private val main = Handler(Looper.getMainLooper())
     private val handles = ArrayList<XposedInterface.HookHandle>(8)
@@ -73,6 +86,9 @@ internal object PickupIslandClick {
     /** 只在 SystemUI 处理我们这枚岛的 `openFreeform` 回调期间为 true（同在主线程）。 */
     @Volatile private var inNativeOpen = false
 
+    /** 正在为这个 taskId 回岛（`onFreeFormAnimBackToIsland` 期间），取包名时答岛所属的包。 */
+    @Volatile private var backTask = -1
+
     /** SystemUI 侧两处都 hook 上了：下拉走原生动画，插件侧不再接管。 */
     @Volatile private var nativeReady = false
 
@@ -80,6 +96,7 @@ internal object PickupIslandClick {
         hookCtx = ctx
         hookPendingIntent(ctx)
         hookNativeFreeform(ctx)
+        hookBackToIsland(ctx)
         pluginLoader(ctx.classLoader)?.let { hookPlugin(ctx, it); return }
         try {
             val m = Class.forName(FACTORY, false, ctx.classLoader).getDeclaredMethod("createClassLoader")
@@ -104,6 +121,7 @@ internal object PickupIslandClick {
         pluginHooked = false
         inSlideCheck = false
         inNativeOpen = false
+        backTask = -1
         nativeReady = false
         hookCtx = null
     }
@@ -177,6 +195,49 @@ internal object PickupIslandClick {
         } catch (t: Throwable) {
             nativeReady = false
             ctx.log(Log.WARN, "[$TAG] 下拉：SystemUI 侧签名对不上，退回自己拉起", t)
+        }
+    }
+
+    /** WM Shell 侧：从我们的岛拉出来的小窗，关闭时按岛所属的包名去找岛，才能收回岛里。 */
+    private fun hookBackToIsland(ctx: HookContext) {
+        var n = 0
+        try {
+            val shell = Class.forName(SHELL_ISLAND_ANIM, false, ctx.classLoader)
+            for (m in shell.declaredMethods) {
+                if (m.name !in SHELL_PKG_METHODS || m.parameterTypes.firstOrNull() != String::class.java) continue
+                ctx.module.hook(m).intercept { chain ->
+                    val pkg = chain.getArg(0) as? String
+                    if (!PickupIslandPresenter.aliasesPkg(pkg)) return@intercept chain.proceed()
+                    val args = chain.args.toTypedArray()
+                    args[0] = MODULE_PACKAGE
+                    chain.proceed(args)
+                }.also { handles.add(it); n++ }
+            }
+            val back = shell.declaredMethods.first { it.name == "onFreeFormAnimBackToIsland" }
+            ctx.module.hook(back).intercept { chain ->
+                val taskId = runCatching {
+                    val info = chain.getArg(0) ?: return@runCatching -1
+                    val ti = info.javaClass.getMethod("getTaskInfo").invoke(info) as? android.app.TaskInfo
+                    ti?.taskId ?: -1
+                }.getOrDefault(-1)
+                if (taskId < 0 || !PickupIslandPresenter.aliasesTask(taskId)) return@intercept chain.proceed()
+                ctx.log(Log.INFO, "[$TAG] 上拉：小窗收回取码岛 task=$taskId")
+                backTask = taskId
+                try {
+                    chain.proceed()
+                } finally {
+                    backTask = -1
+                }
+            }.also { handles.add(it); n++ }
+            val utils = Class.forName(PACKAGE_UTILS, false, ctx.classLoader)
+            val pkgOf = utils.getDeclaredMethod("getRunningTaskPackageName", android.app.ActivityManager.RunningTaskInfo::class.java)
+            ctx.module.hook(pkgOf).intercept { chain ->
+                val t = backTask
+                if (t >= 0 && (chain.getArg(0) as? android.app.TaskInfo)?.taskId == t) MODULE_PACKAGE else chain.proceed()
+            }.also { handles.add(it); n++ }
+            ctx.log(Log.INFO, "[$TAG] 上拉：收回岛已装上 hooked=$n")
+        } catch (t: Throwable) {
+            ctx.log(Log.WARN, "[$TAG] 上拉：WM Shell 签名对不上（已装 $n 个），小窗按普通方式关闭", t)
         }
     }
 

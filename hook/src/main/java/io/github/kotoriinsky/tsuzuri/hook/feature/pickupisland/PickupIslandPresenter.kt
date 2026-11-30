@@ -156,13 +156,29 @@ internal object PickupIslandPresenter {
     fun openWithOptions(context: Context, pi: PendingIntent, options: Bundle?): Int {
         val id = openIntents.entries.firstOrNull { it.value == pi }?.key ?: return -1
         val s = sources[id] ?: return -1
-        return runCatching {
+        val res = runCatching {
             val atm = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
             atm.javaClass.getMethod("startActivityFromRecents", Int::class.javaPrimitiveType, Bundle::class.java)
                 .invoke(atm, s.taskId, options) as Int
         }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 下拉：拉起原 Task 失败 task=${s.taskId}", it) }
             .getOrDefault(-1)
+        if (res >= 0) fromIsland[s.taskId] = s.pkg
+        return res
     }
+
+    /**
+     * 从我们的岛下拉出来的小窗（taskId → 包名）。上拉关小窗时 WM Shell 按**小窗所属包名**问「有没有它的岛」，
+     * 要把这些包名映射成岛所属的包（模块）才能收回岛里（[PickupIslandClick]）。岛撤掉就不再映射。
+     * WM Shell 在自己的线程上问，用并发表。
+     */
+    private val fromIsland = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+    /** 这个包名有没有「从我们的岛拉出来、岛还挂着」的小窗。 */
+    fun aliasesPkg(pkg: String?): Boolean =
+        pkg != null && fromIsland.entries.any { (task, p) -> p == pkg && sources.values.any { it.taskId == task } }
+
+    /** 这个 Task 是不是从我们还挂着的岛拉出来的小窗。 */
+    fun aliasesTask(taskId: Int): Boolean = fromIsland.containsKey(taskId) && sources.values.any { it.taskId == taskId }
 
     /** 这枚岛对应原 Task 的包名（下拉动画要按它认窗口）。 */
     fun pkgOf(pi: PendingIntent): String? =
@@ -195,6 +211,7 @@ internal object PickupIslandPresenter {
     fun ownsIntent(pi: PendingIntent?): Boolean = pi != null && openIntents.values.any { it == pi }
 
     fun done(context: Context, id: Int) {
+        sources[id]?.let { fromIsland.remove(it.taskId) }
         sources.remove(id)
         openIntents.remove(id)
         results.remove(id)
@@ -206,6 +223,7 @@ internal object PickupIslandPresenter {
         val nm = context?.getSystemService(NotificationManager::class.java)
         for (id in sources.keys) runCatching { nm?.cancel(id) }
         sources.clear()
+        fromIsland.clear()
         openIntents.clear()
         results.clear()
     }
