@@ -65,7 +65,7 @@ import kotlin.math.sqrt
  * - **展示**（2026-11-30 用户定：Miuix 规范、像卡片一样从底部弹出；原型 docs/prototype/2026-11-30-pickup-proof.html）：
  *   Miuix `SuperDialog` 的样子 —— 圆角 32、离屏幕边 12、内边距 24、背后压暗；
  *   从上到下：品牌图标 + 品牌名 /「状态 · 门店」+「截于 HH:mm」胶囊 → 48 sp 码号 → 码与二维码附近的预览（点开看整页）
- *   → 「已取」+「打开 xx」。配色、圆角、字号都取自 Miuix 0.9.4（hook 侧不能引 Compose，用 View 按同样的值画）。
+ *   → 「已取」+「打开 xx」；点预览进 [ProofViewer] 看整页（可缩放）。配色、圆角、字号都取自 Miuix 0.9.4（hook 侧不能引 Compose，用 View 按同样的值画）。
  * - **动画**：同 Miuix 手机上的对话框 —— 进场卡片弹簧上滑（阻尼 0.88、刚度 450），压暗 300 ms 淡入；
  *   退场 200 ms 减速下滑，压暗 250 ms 淡出（减速系数 1.5）。
  * - 点压暗处 / 返回 / 切走都带动画收起；灭屏立刻收起；锁着屏不展示（悬浮窗在锁屏之上）。亮度拉满。
@@ -102,7 +102,7 @@ internal object PickupProof {
 
     var hookCtx: HookContext? = null
 
-    private class Ui(val root: View, val dim: View, val sheet: View, val full: View)
+    private class Ui(val root: View, val dim: View, val sheet: View, val viewer: ProofViewer?)
 
     private var ui: Ui? = null
     private var closing = false
@@ -244,7 +244,7 @@ internal object PickupProof {
                     if (ui === u) remove(u)
                 }
             }).start()
-        if (u.full.visibility == View.VISIBLE) u.full.animate().alpha(0f).setDuration(150).start()
+        u.viewer?.takeIf { it.visibility == View.VISIBLE }?.animate()?.alpha(0f)?.setDuration(150)?.start()
     }
 
     private fun remove(u: Ui) {
@@ -347,22 +347,8 @@ internal object PickupProof {
     /** 返回：看整页时先回到卡片，否则收起。 */
     private fun back() {
         val u = ui ?: return
-        if (u.full.visibility == View.VISIBLE) hideFull(u) else dismiss()
-    }
-
-    private fun showFull(u: Ui) {
-        u.full.alpha = 0f
-        u.full.visibility = View.VISIBLE
-        u.full.animate().alpha(1f).setDuration(200).setInterpolator(DecelerateInterpolator(1.5f)).setListener(null).start()
-    }
-
-    private fun hideFull(u: Ui) {
-        u.full.animate().alpha(0f).setDuration(150).setInterpolator(DecelerateInterpolator(1.5f))
-            .setListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    u.full.visibility = View.GONE
-                }
-            }).start()
+        val v = u.viewer
+        if (v != null && v.showing) v.close() else dismiss()
     }
 
     // ── 画卡片 ────────────────────────────────────────────────────────
@@ -516,7 +502,7 @@ internal object PickupProof {
         )
 
         // ③ 预览：码与二维码附近（没找到二维码就整页），点开看整页
-        var full: View = View(context).apply { visibility = View.GONE }
+        var viewer: ProofViewer? = null
         if (page != null) {
             val c = shot?.crop
             val preview = if (c != null && c[2] - c[0] > 0 && c[3] - c[1] > 0 && c[2] <= page.width && c[3] <= page.height) {
@@ -533,7 +519,7 @@ internal object PickupProof {
                 }
                 clipToOutline = true
                 outlineProvider = rounded(dp(16).toFloat())
-                setOnClickListener { showFull(u) }
+                setOnClickListener { u.viewer?.open() }
             }
             box.addView(
                 ImageView(context).apply {
@@ -553,7 +539,11 @@ internal object PickupProof {
                 box,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, h).apply { topMargin = dp(16) },
             )
-            full = buildFull(context, page, shot?.at ?: System.currentTimeMillis(), dp(84), dp(34)) { hideFull(u) }
+            val offset = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
+            viewer = ProofViewer(
+                context, page, card.brand,
+                shot?.let { PickupReturn.proofTime(it.at, offset) }.orEmpty(),
+            ) {}
         }
 
         // ④ 操作：「已取」（次按钮）+「打开 xx」（主按钮），Miuix TextButton：圆角 16、17 sp
@@ -581,8 +571,7 @@ internal object PickupProof {
         val sheetLp = FrameLayout.LayoutParams(sheetW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             .apply { bottomMargin = dp(12) }
         root.addView(sheet, sheetLp)
-        full.visibility = View.GONE
-        root.addView(full, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        viewer?.let { root.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)) }
 
         // 底部留出手势条 / 导航栏
         root.setOnApplyWindowInsetsListener { _, insets ->
@@ -591,35 +580,8 @@ internal object PickupProof {
             sheet.requestLayout()
             insets
         }
-        u = Ui(root, dim, sheet, full)
+        u = Ui(root, dim, sheet, viewer)
         return u
-    }
-
-    /** 查看原页：黑底整页，顶上「截于」，点任意处回到卡片。 */
-    private fun buildFull(context: Context, page: Bitmap, at: Long, top: Int, bottom: Int, onClose: () -> Unit): View {
-        val col = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
-            isClickable = true
-            setOnClickListener { onClose() }
-        }
-        val offset = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
-        col.addView(
-            text(context, PickupReturn.proofTime(at, offset), 13f, 0x99FFFFFF.toInt()).apply {
-                gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
-                setPadding(0, 0, 0, top / 8)
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, top),
-        )
-        col.addView(
-            ImageView(context).apply {
-                setImageBitmap(page)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
-        )
-        col.addView(View(context), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, bottom))
-        return col
     }
 
     private fun text(context: Context, s: String, sp: Float, color: Int, bold: Boolean = false) = TextView(context).apply {
