@@ -101,7 +101,10 @@ internal object PickupProof {
         val summary: String,
         val code: String,
         val codeLabel: String,
-        val action: String,
+        /** 主按钮文字；null = 没有可回的地方（短信来源），只留「已取」。 */
+        val action: String?,
+        /** 同一条短信里的其余码（岛上的「+N」），列在码号下面。 */
+        val more: List<String> = emptyList(),
     )
 
     /** 岛 id → 凭证。 */
@@ -651,6 +654,16 @@ internal object PickupProof {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(20) },
         )
+        // 一条短信多个码：其余的码排在下面
+        if (card.more.isNotEmpty()) {
+            sheet.addView(
+                text(context, card.more.joinToString("   "), 20f, p.onSurface, bold = true).apply {
+                    fontFeatureSettings = "tnum"
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = dp(6) },
+            )
+        }
 
         // ③ 预览：码与二维码附近（没找到二维码就整页），点开看整页
         var viewer: ProofViewer? = null
@@ -699,20 +712,28 @@ internal object PickupProof {
 
         // ④ 操作：「已取」（次按钮）+「打开 xx」（主按钮），Miuix TextButton：圆角 16、17 sp
         val btns = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        // 没有主按钮时「已取」独占一行并升为主按钮
+        val alone = card.action == null
         btns.addView(
-            button(context, "已取", p.secondary, p.onSecondary, p.ripple, dp(16).toFloat()) {
+            button(
+                context, "已取",
+                if (alone) p.primary else p.secondary, if (alone) p.onPrimary else p.onSecondary,
+                p.ripple, dp(16).toFloat(),
+            ) {
                 dismiss()
                 onDone()
             },
             LinearLayout.LayoutParams(0, dp(50), 1f),
         )
-        btns.addView(
-            button(context, card.action, p.primary, p.onPrimary, p.ripple, dp(16).toFloat()) {
-                dismiss(animate = false)
-                onAction()
-            },
-            LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginStart = dp(12) },
-        )
+        card.action?.let { label ->
+            btns.addView(
+                button(context, label, p.primary, p.onPrimary, p.ripple, dp(16).toFloat()) {
+                    dismiss(animate = false)
+                    onAction()
+                },
+                LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginStart = dp(12) },
+            )
+        }
         sheet.addView(
             btns,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)

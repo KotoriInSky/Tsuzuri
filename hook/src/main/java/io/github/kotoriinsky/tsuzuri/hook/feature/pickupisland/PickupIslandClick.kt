@@ -139,12 +139,12 @@ internal object PickupIslandClick {
         try {
             val isActivity = PendingIntent::class.java.getDeclaredMethod("isActivity")
             ctx.module.hook(isActivity).intercept { chain ->
-                if ((inSlideCheck || inNativeOpen) && PickupIslandPresenter.ownsIntent(chain.thisObject as? PendingIntent)) true
+                if ((inSlideCheck || inNativeOpen) && PickupIslandPresenter.slidesIntent(chain.thisObject as? PendingIntent)) true
                 else chain.proceed()
             }.also { handles.add(it) }
             val getIntent = PendingIntent::class.java.getDeclaredMethod("getIntent")
             ctx.module.hook(getIntent).intercept { chain ->
-                if (inSlideCheck && PickupIslandPresenter.ownsIntent(chain.thisObject as? PendingIntent)) null
+                if (inSlideCheck && PickupIslandPresenter.slidesIntent(chain.thisObject as? PendingIntent)) null
                 else chain.proceed()
             }.also { handles.add(it) }
         } catch (t: Throwable) {

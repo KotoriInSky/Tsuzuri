@@ -185,7 +185,12 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             PickupIslandAuto.front().takeIf { it >= 0 }?.let { id ->
                 main.post { taskById(context, id)?.let { onEnter(context, it) } }
             }
-            InstallReport(hooked = receivers.size, notes = listOf("rules=${io.github.kotoriinsky.tsuzuri.core.PickupRules.summary}"))
+            // 入口 B：短信识别（子开关默认关，关着时监听里直接放行）
+            val sms = PickupSmsWatcher.install(ctx, context)
+            InstallReport(
+                hooked = receivers.size,
+                notes = listOf("rules=${io.github.kotoriinsky.tsuzuri.core.PickupRules.summary}", "sms=$sms"),
+            )
         } catch (t: Throwable) {
             ctx.log(Log.WARN, "[$TAG] 注册接收器失败", t)
             unregisterAll(context)
@@ -488,6 +493,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
         main.removeCallbacksAndMessages(null)
         val context = SystemUiEnv.context()
         PickupIslandClick.uninstall()
+        PickupSmsWatcher.uninstall()
         PickupIslandAuto.stop(hookCtx)
         stopWatch()
         textHit.clear()
