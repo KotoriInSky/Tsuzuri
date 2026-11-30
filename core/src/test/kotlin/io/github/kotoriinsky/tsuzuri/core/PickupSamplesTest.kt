@@ -23,6 +23,25 @@ class PickupSamplesTest {
     }
 
     @Test
+    fun `每条短信样本都得到写明的结果`() {
+        assertTrue(PickupSamples.text.isNotEmpty())
+        val failures = PickupSamples.text.flatMap { PickupSamples.check(it) }
+        assertEquals(emptyList(), failures, failures.joinToString("\n"))
+    }
+
+    @Test
+    fun `每个内置来源至少有一条样本`() {
+        val covered = PickupSamples.text.mapNotNull { it.expect["source"] as? String }.toSet()
+        assertEquals(emptyList(), PickupRules.builtin.sources.map { it.id }.filter { it !in covered })
+    }
+
+    @Test
+    fun `短信样本里不带手机号`() {
+        val leaks = PickupSamples.text.filter { Regex("""1[3-9]\d{9}""").containsMatchIn(it.text) }.map { it.id }
+        assertEquals(emptyList(), leaks)
+    }
+
+    @Test
     fun `样本里不带真实称呼`() {
         // 页面上常有「XX先生，请扫码取餐」，入库前要换成「某某」
         val leaks = PickupSamples.page.flatMap { s ->

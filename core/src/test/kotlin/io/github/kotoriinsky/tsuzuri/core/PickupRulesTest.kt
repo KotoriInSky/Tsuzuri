@@ -69,6 +69,53 @@ class PickupRulesTest {
     }
 
     @Test
+    fun `页面与短信各用各的码形`() {
+        val r = assertNotNull(
+            PickupRules.parse(
+                doc(
+                    """
+                    "shapes": { "a": "^A$", "b": "^B$", "c": "^C$" },
+                    "vocab": { "page": { "shapes": ["a", "b"] }, "text": { "shapes": ["c", "a", "nope"] } }
+                    """,
+                ),
+            ),
+        )
+        assertEquals(listOf("^A$", "^B$"), r.shapes.map { it.pattern })
+        assertEquals(listOf("^C$", "^A$"), r.textShapes.map { it.pattern })
+        assertEquals(listOf("vocab.text.shapes.nope"), r.skipped)
+    }
+
+    @Test
+    fun `没写页面码形时用全部码形`() {
+        val r = assertNotNull(PickupRules.parse(doc(""" "shapes": { "a": "^A$", "b": "^B$" } """)))
+        assertEquals(listOf("^A$", "^B$"), r.shapes.map { it.pattern })
+    }
+
+    @Test
+    fun `来源按签名或包名，缺签名和包名的跳过`() {
+        val r = assertNotNull(
+            PickupRules.parse(
+                doc(
+                    """
+                    "sources": [
+                        { "id": "cn", "name": "菜鸟驿站", "signs": ["菜鸟驿站", "菜鸟"], "kind": "parcel" },
+                        { "id": "mt", "name": "美团", "packages": ["com.sankuai.meituan"], "kind": "parcel", "glyph": "food", "lead": ["使用"] },
+                        { "id": "x", "name": "无处可认", "kind": "parcel" },
+                        { "id": "y", "name": "坏品类", "signs": ["Y"], "kind": "spaceship" }
+                    ]
+                    """,
+                ),
+            ),
+        )
+        assertEquals(listOf("cn", "mt"), r.sources.map { it.id })
+        assertEquals(listOf("菜鸟驿站", "菜鸟"), r.sources[0].signs)
+        assertEquals(PickupIsland.Glyph.PARCEL, r.sources[0].glyph)
+        assertEquals(PickupIsland.Glyph.FOOD, r.sources[1].glyph)
+        assertEquals(listOf("使用"), r.sources[1].lead)
+        assertEquals(listOf("sources[2]", "sources[3]"), r.skipped)
+    }
+
+    @Test
     fun `品牌缺名字的跳过，别名可省`() {
         val r = assertNotNull(
             PickupRules.parse(doc(""" "brands": [ { "id": "a", "name": "甲", "aliases": ["A"] }, { "id": "b" }, { "id": "c", "name": "丙" } ] """)),

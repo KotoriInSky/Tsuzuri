@@ -6,10 +6,12 @@ import io.github.kotoriinsky.tsuzuri.core.PickupIsland.Line
  * 读 `pickup_samples.json`（只在测试资源里，不进 APK）。格式见 docs/107 §9：
  *
  * ```
- * { "page": [ { "id", "note", "topInset"?, "lines": [[文字, top, 高, left, 宽], …], "expect": { … } } ] }
+ * { "page": [ { "id", "note", "topInset"?, "lines": [[文字, top, 高, left, 宽], …], "expect": { … } } ],
+ *   "text": [ { "id", "note", "text", "pkg"?, "expect": { … } } ] }
  * ```
- * `expect` 里写了哪项才比哪项：`code`（写 null 表示应当认不出）、`kind`、`status`、`glyph`、`place`、
- * `auto`（[PickupAuto.accept] 收不收）。
+ * `expect` 里写了哪项才比哪项。页面：`code`（写 null 表示应当认不出）、`kind`、`status`、`glyph`、`place`、
+ * `auto`（[PickupAuto.accept] 收不收）。短信 / 通知：`codes`（null 表示不该认出）、`source`（来源 id）、
+ * `kind`、`glyph`、`place`、`final`（终态，不新上岛）。
  */
 object PickupSamples {
 
@@ -40,6 +42,34 @@ object PickupSamples {
     }
 
     fun lines(id: String): List<Line> = page.first { it.id == id }.lines
+
+    class Text(val id: String, val text: String, val pkg: String?, val expect: Map<*, *>)
+
+    val text: List<Text> by lazy {
+        (root["text"] as List<*>).map { e ->
+            val m = e as Map<*, *>
+            Text(m["id"] as String, m["text"] as String, m["pkg"] as? String, m["expect"] as Map<*, *>)
+        }
+    }
+
+    /** 跑一条短信 / 通知样本，返回不一致的描述；全对返回空表。 */
+    fun check(s: Text): List<String> {
+        val r = PickupText.extract(s.text, s.pkg)
+        val out = ArrayList<String>()
+        fun cmp(key: String, actual: Any?) {
+            if (!s.expect.containsKey(key)) return
+            val want = s.expect[key]
+            if (want != actual) out += "${s.id}.$key: 期望 $want，实际 $actual"
+        }
+        cmp("codes", r?.codes)
+        if (r == null) return out
+        cmp("source", r.sourceId)
+        cmp("kind", r.kind.id)
+        cmp("glyph", r.glyph.id)
+        cmp("place", r.place)
+        cmp("final", r.final)
+        return out
+    }
 
     /** 跑一条样本，返回不一致的描述；全对返回空表。 */
     fun check(s: Page): List<String> {

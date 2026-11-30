@@ -1,5 +1,6 @@
 package io.github.kotoriinsky.tsuzuri.core
 
+import io.github.kotoriinsky.tsuzuri.core.PickupIsland.Glyph
 import io.github.kotoriinsky.tsuzuri.core.PickupIsland.Kind
 import io.github.kotoriinsky.tsuzuri.core.PickupIsland.Status
 
@@ -27,22 +28,48 @@ object PickupRules {
         val words: List<String> get() = listOf(name) + aliases
     }
 
+    /**
+     * 短信 / 通知来源（docs/107 §7）。按短信【签名】（整串相等）或通知包名认。
+     * [lead] 是这个来源**额外**的引导词，和 `vocab.text.lead` 一起用（美团的「使用 1234 取件」）。
+     */
+    data class Source(
+        val id: String,
+        val name: String,
+        val signs: List<String>,
+        val packages: List<String>,
+        val kind: Kind,
+        val glyph: Glyph,
+        val lead: List<String>,
+    )
+
     class Rules(
-        val revision: Int,
+        val revision: Int = 0,
         /** 锚点词 → 码类型，按 JSON 顺序展开；顺序即优先级。 */
-        val anchors: List<Pair<String, Kind>>,
+        val anchors: List<Pair<String, Kind>> = emptyList(),
         /** 只有 READY / PREPARING / DONE / CANCELLED 四个键。 */
-        val status: Map<Status, List<String>>,
-        /** 码形，任意一条整行匹配即算码。 */
-        val shapes: List<Regex>,
-        val placeSuffix: List<String>,
-        val placeAnywhere: List<String>,
-        val placeExclude: List<String>,
-        val foodWords: List<String>,
-        val drinkWords: List<String>,
-        val brands: List<Brand>,
+        val status: Map<Status, List<String>> = emptyMap(),
+        /** 页面 OCR 的码形（`vocab.page.shapes`，没写时为全部码形），任意一条整行匹配即算码。 */
+        val shapes: List<Regex> = emptyList(),
+        val placeSuffix: List<String> = emptyList(),
+        val placeAnywhere: List<String> = emptyList(),
+        val placeExclude: List<String> = emptyList(),
+        val foodWords: List<String> = emptyList(),
+        val drinkWords: List<String> = emptyList(),
+        val brands: List<Brand> = emptyList(),
+        /** 短信 / 通知的码形（`vocab.text.shapes`）。 */
+        val textShapes: List<Regex> = emptyList(),
+        /** 码紧跟其后的引导词。 */
+        val textLead: List<String> = emptyList(),
+        /** 地点的起始词（「已到」「至」）与结束词（「取件」「领取」）。 */
+        val textPlaceAfter: List<String> = emptyList(),
+        val textPlaceUntil: List<String> = emptyList(),
+        /** 终态词：这类短信不新上岛。 */
+        val textDone: List<String> = emptyList(),
+        /** 出现即整条不认（验证码短信）。 */
+        val textReject: List<String> = emptyList(),
+        val sources: List<Source> = emptyList(),
         /** 被跳过的条目路径（`shapes.bad`、`brands[3]`），进安装日志。 */
-        val skipped: List<String>,
+        val skipped: List<String> = emptyList(),
     ) {
         fun statusWords(s: Status): List<String> = status[s].orEmpty()
     }
@@ -55,7 +82,7 @@ object PickupRules {
         "cancelled" to Status.CANCELLED,
     )
 
-    val EMPTY = Rules(0, emptyList(), emptyMap(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+    val EMPTY = Rules()
 
     private val loadedRules: Rules? = load()
 
@@ -66,7 +93,8 @@ object PickupRules {
     /** 安装日志用：`r1 anchors=19 shapes=2 brands=33 skipped=0`，读不到时 `missing`。 */
     val summary: String
         get() = loadedRules?.let {
-            "r${it.revision} anchors=${it.anchors.size} shapes=${it.shapes.size} brands=${it.brands.size} skipped=${it.skipped.size}"
+            "r${it.revision} anchors=${it.anchors.size} shapes=${it.shapes.size} brands=${it.brands.size} " +
+                "sources=${it.sources.size} skipped=${it.skipped.size}"
         } ?: "missing"
 
     private fun load(): Rules? = try {
@@ -98,11 +126,18 @@ object PickupRules {
             if (s == null) skipped += "vocab.status.$k" else status[s] = strings(v)
         }
 
-        val shapes = ArrayList<Regex>()
+        val named = LinkedHashMap<String, Regex>()
         (root["shapes"] as? Map<*, *>).orEmpty().forEach { (k, v) ->
             val r = (v as? String)?.let { runCatching { Regex(it) }.getOrNull() }
-            if (r == null) skipped += "shapes.$k" else shapes += r
+            if (r == null) skipped += "shapes.$k" else named[k.toString()] = r
         }
+        fun pick(path: String, names: Any?): List<Regex>? = (names as? List<*>)?.mapNotNull { n ->
+            named[n as? String] ?: null.also { skipped += "$path.$n" }
+        }
+        val page = vocab?.get("page") as? Map<*, *>
+        val shapes = pick("vocab.page.shapes", page?.get("shapes")) ?: named.values.toList()
+        val text = vocab?.get("text") as? Map<*, *>
+        val textShapes = pick("vocab.text.shapes", text?.get("shapes")).orEmpty()
 
         val brands = ArrayList<Brand>()
         (root["brands"] as? List<*>).orEmpty().forEachIndexed { i, e ->
@@ -112,6 +147,21 @@ object PickupRules {
                 skipped += "brands[$i]"
             } else {
                 brands += Brand((m["id"] as? String) ?: name, name, strings(m["aliases"]))
+            }
+        }
+
+        val sources = ArrayList<Source>()
+        (root["sources"] as? List<*>).orEmpty().forEachIndexed { i, e ->
+            val m = e as? Map<*, *>
+            val name = (m?.get("name") as? String)?.takeIf { it.isNotBlank() }
+            val kind = (m?.get("kind") as? String)?.let { id -> Kind.entries.firstOrNull { it.id == id } }
+            val signs = strings(m?.get("signs"))
+            val packages = strings(m?.get("packages"))
+            if (m == null || name == null || kind == null || (signs.isEmpty() && packages.isEmpty())) {
+                skipped += "sources[$i]"
+            } else {
+                val glyph = (m["glyph"] as? String)?.let { id -> Glyph.entries.firstOrNull { it.id == id } } ?: glyphOf(kind)
+                sources += Source((m["id"] as? String) ?: name, name, signs, packages, kind, glyph, strings(m["lead"]))
             }
         }
 
@@ -128,8 +178,22 @@ object PickupRules {
             foodWords = strings(glyph?.get("food")),
             drinkWords = strings(glyph?.get("drink")),
             brands = brands,
+            textShapes = textShapes,
+            textLead = strings(text?.get("lead")),
+            textPlaceAfter = strings(text?.get("placeAfter")),
+            textPlaceUntil = strings(text?.get("placeUntil")),
+            textDone = strings(text?.get("done")),
+            textReject = strings(text?.get("reject")),
+            sources = sources,
             skipped = skipped,
         )
+    }
+
+    /** 来源没写品类图标时按码类型给：取件 → 包裹，排队 / 券 → 票券，其余 → 餐食。 */
+    private fun glyphOf(kind: Kind): Glyph = when (kind) {
+        Kind.PARCEL -> Glyph.PARCEL
+        Kind.QUEUE, Kind.VOUCHER -> Glyph.TICKET
+        Kind.MEAL, Kind.ORDER -> Glyph.FOOD
     }
 
     private fun strings(v: Any?): List<String> = (v as? List<*>).orEmpty().filterIsInstance<String>().filter { it.isNotEmpty() }

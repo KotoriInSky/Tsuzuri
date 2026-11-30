@@ -20,6 +20,15 @@
       "anywhere": ["驿站", "快递柜", "自提柜", "丰巢"],
       "exclude": ["订单", "时间", "优惠", "券", "电话", "下单", "领取", "评价", "发票", "商店"]
     },
+    "page": { "shapes": ["parcel", "plain"] },
+    "text": {
+      "shapes": ["parcel", "dashed", "plain"],
+      "lead": ["凭取件码", "取件码", "取货码", "提货码", "取餐号", "取餐码", "凭"],
+      "placeAfter": ["已送达", "已送至", "已换至", "已到达", "已放在", "已到", "前往", "至", "到"],
+      "placeUntil": ["取件", "领取", "取货", "提取", "提货", "取餐", "查收"],
+      "done": ["已被取出", "已取出", "已签收", "已取件"],
+      "reject": ["验证码"]
+    },
     "glyphWords": {
       "food": ["堡", "鸡", "薯条", "饭", "面", "套餐", "派", "披萨", "粉", "饺", "粥", "便当"],
       "drink": ["咖啡", "拿铁", "美式", "奶茶", "茶饮", "果茶", "柠檬茶", "饮品", "奶昔", "冰沙"]
@@ -27,7 +36,8 @@
   },
   "shapes": {
     "parcel": "^\\d{1,3}-\\d{1,3}-\\d{2,6}$",
-    "plain": "^[A-Z]{0,2}\\d{2,8}$"
+    "plain": "^[A-Z]{0,2}\\d{2,8}$",
+    "dashed": "^(?=.*\\d)[A-Z]{1,3}\\d{0,3}(?:-[A-Z0-9]{1,6}){1,2}$"
   },
   "brands": [
     { "id": "luckin", "name": "瑞幸", "aliases": ["LUCKIN"] },
@@ -63,5 +73,21 @@
     { "id": "pizzahut", "name": "必胜客" },
     { "id": "dicos", "name": "德克士" },
     { "id": "dominos", "name": "达美乐" }
+  ],
+  "sources": [
+    { "id": "cainiao", "name": "菜鸟驿站", "signs": ["菜鸟驿站", "菜鸟"], "kind": "parcel" },
+    { "id": "fengchao", "name": "丰巢", "signs": ["丰巢"], "kind": "parcel" },
+    { "id": "jd", "name": "京东快递", "signs": ["京东快递"], "kind": "parcel" },
+    { "id": "tuxi", "name": "兔喜生活", "signs": ["兔喜生活"], "kind": "parcel" },
+    { "id": "mama", "name": "妈妈驿站", "signs": ["妈妈驿站"], "kind": "parcel" },
+    { "id": "yixiaoge", "name": "驿小哥", "signs": ["驿小哥"], "kind": "parcel" },
+    { "id": "zto", "name": "中通快递", "signs": ["中通快递"], "kind": "parcel" },
+    { "id": "yto", "name": "圆通快递", "signs": ["圆通快递"], "kind": "parcel" },
+    { "id": "yunda", "name": "韵达快递", "signs": ["韵达快递"], "kind": "parcel" },
+    { "id": "duoduo", "name": "多多代收点", "signs": ["多多代收点"], "kind": "parcel" },
+    { "id": "pdd", "name": "拼多多", "signs": ["拼多多"], "kind": "parcel" },
+    { "id": "meituan-locker", "name": "美团外卖柜", "signs": ["美团智能外卖柜"], "kind": "parcel", "glyph": "food" },
+    { "id": "meituan", "name": "美团", "signs": ["美团"], "kind": "parcel", "glyph": "food", "lead": ["使用"] },
+    { "id": "kfc", "name": "肯德基", "signs": ["肯德基"], "kind": "meal", "glyph": "food" }
   ]
 }
