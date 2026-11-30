@@ -44,6 +44,37 @@ class PickupReturnTest {
     }
 
     @Test
+    fun `支付宝小程序容器走 Scheme`() {
+        val r = PickupReturn.route(
+            PickupReturn.ALIPAY_PACKAGE,
+            "com.alipay.mobile.nebulax.xriver.activity.XRiverActivity\$App01",
+            "2021001108668186",
+        )
+        assertEquals(PickupReturn.Route.ALIPAY_SCHEME, r)
+    }
+
+    @Test
+    fun `支付宝小程序容器拿不到 appId 就不回`() {
+        // 2026-11-30 实测：重放容器 Intent 会自己 finish，只把支付宝首页拉到前台
+        val cls = "com.alipay.mobile.nebulax.xriver.activity.XRiverActivity\$XRiverLite1"
+        assertEquals(PickupReturn.Route.NONE, PickupReturn.route(PickupReturn.ALIPAY_PACKAGE, cls, null))
+        assertEquals(PickupReturn.Route.NONE, PickupReturn.route(PickupReturn.ALIPAY_PACKAGE, cls, "abc"))
+    }
+
+    @Test
+    fun `微信小程序和原生 App 重放原 Intent`() {
+        assertEquals(PickupReturn.Route.REPLAY, PickupReturn.route("com.tencent.mm", "com.tencent.mm.plugin.appbrand.ui.AppBrandUI00", null))
+        assertEquals(PickupReturn.Route.REPLAY, PickupReturn.route("com.lucky.luckyclient", "com.luckin.lkb.engine.EngineActivity", null))
+        assertEquals(PickupReturn.Route.REPLAY, PickupReturn.route(PickupReturn.ALIPAY_PACKAGE, "com.eg.android.AlipayGphone.AlipayLogin", null))
+    }
+
+    @Test
+    fun `没记到页面就不回`() {
+        assertEquals(PickupReturn.Route.NONE, PickupReturn.route(null, null, null))
+        assertEquals(PickupReturn.Route.NONE, PickupReturn.route("", "x", null))
+    }
+
+    @Test
     fun `截取时间按本地时区显示到分`() {
         // 2026-11-30 06:32:10 UTC = 14:32 北京时间
         val utc = 1_796_020_330_000L

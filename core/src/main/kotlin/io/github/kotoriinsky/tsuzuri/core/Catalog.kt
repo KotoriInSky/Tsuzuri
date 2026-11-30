@@ -1454,8 +1454,9 @@ object Catalog {
         FeatureSpec(
             key = PICKUP_ISLAND,
             group = FeatureGroup.SCREEN_RECOGNITION,
-            // SystemUI：受理触发、记下前台 Task、代发岛通知；传送门：截屏 + 端侧 OCR + 取码。两边都只注册接收器
-            scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.CONTENT_EXTENSION),
+            // SystemUI：受理触发、记下前台 Task、代发岛通知；传送门：截屏 + 端侧 OCR + 取码；
+            // system_server：记下原页的完整 Intent，原 Task 没了时重放回去（docs/103 §11.1）。三边都只注册接收器
+            scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.CONTENT_EXTENSION, ScopeTarget.SYSTEM_SERVER),
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
             prefs = listOf(
