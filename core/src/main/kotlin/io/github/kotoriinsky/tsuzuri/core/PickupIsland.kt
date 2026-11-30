@@ -32,6 +32,12 @@ object PickupIsland {
     const val EXTRA_GLYPH = "glyph"
     const val EXTRA_PLACE = "place"
 
+    /** [ACTION_CAPTURE]：自动识别时带上 taskId，传送门改用这个 Task 的系统快照，不截整屏。 */
+    const val EXTRA_TASK = "task"
+
+    /** [ACTION_CAPTURE]：只叫醒传送门进程，不识别（进入白名单品牌时预热，离开时省掉冷启动）。 */
+    const val EXTRA_WARM = "warm"
+
     const val COLLAPSE_WAIT_MS = 450L
     const val INSTANT_WAIT_MS = 120L
 
@@ -54,8 +60,16 @@ object PickupIsland {
     enum class Status(val id: String) {
         PREPARING("preparing"),
         READY("ready"),
+
+        /** 终态：已取 / 已完成。自动识别不上岛（旧订单详情页也是这个样子）。 */
+        DONE("done"),
+
+        /** 终态：已取消 / 已退款。 */
+        CANCELLED("cancelled"),
         UNKNOWN("unknown"),
         ;
+
+        val isFinal: Boolean get() = this == DONE || this == CANCELLED
 
         companion object {
             fun of(id: String?): Status = entries.firstOrNull { it.id == id } ?: UNKNOWN
@@ -104,8 +118,16 @@ object PickupIsland {
     )
 
     private val READY_WORDS = listOf(
-        "请取餐", "待取餐", "可取餐", "已出餐", "制作完成", "已完成", "待取件", "已到站", "待自提", "请就餐", "请入座",
+        "请取餐", "待取餐", "可取餐", "已出餐", "制作完成", "待取件", "已到站", "待自提", "请就餐", "请入座",
     )
+
+    /**
+     * 终态词。「已完成」以前算在可取里，结果 11-28 的瑞幸旧单（页首大字「已完成」）
+     * 在 11-30 被当成「请取餐」自动上了岛。支付结果页的「支付已完成」不算。
+     */
+    // 「准备完毕」：麦当劳 App 与支付宝小程序的完成态是一句话「订单已准备完毕，喜欢您再来」（2026-11-30 真机）
+    private val DONE_WORDS = listOf("已完成", "已取餐", "取餐成功", "已核销", "已签收", "已取件", "订单完成", "准备完毕")
+    private val CANCELLED_WORDS = listOf("已取消", "已退款", "退款中", "退款成功", "已关闭", "已退单")
     private val PREPARING_WORDS = listOf(
         "制作中", "配餐中", "备餐中", "准备中", "出餐中", "排队中", "等待制作", "已接单", "确认中",
     )
@@ -156,6 +178,8 @@ object PickupIsland {
         for (line in lines) {
             val t = normalize(line.text)
             val s = when {
+                CANCELLED_WORDS.any { it in t } -> Status.CANCELLED
+                "支付" !in t && DONE_WORDS.any { it in t } -> Status.DONE
                 PREPARING_WORDS.any { it in t } -> Status.PREPARING
                 READY_WORDS.any { it in t } -> Status.READY
                 else -> continue
@@ -222,6 +246,8 @@ object PickupIsland {
         else -> when (status) {
             Status.READY -> "请取餐"
             Status.PREPARING -> "制作中"
+            Status.DONE -> "已完成"
+            Status.CANCELLED -> "已取消"
             Status.UNKNOWN -> "待取餐"
         }
     }
@@ -266,6 +292,18 @@ object PickupIsland {
             return if (s <= 0.03928) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
         }
         return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+    }
+
+    /**
+     * 诊断用：页面上出现了哪些**词表里的**锚点词 / 状态词、有几行像码。只回固定词表里的词和计数，
+     * 不带页面原文，可以进日志（认不出码时用来判断是缺词还是坐标对不上）。
+     */
+    fun diagnose(lines: List<Line>): String {
+        val texts = lines.map { normalize(it.text) }
+        val anchors = ANCHORS.map { it.first }.filter { w -> texts.any { w in it } }
+        val status = (CANCELLED_WORDS + DONE_WORDS + PREPARING_WORDS + READY_WORDS).filter { w -> texts.any { w in it } }
+        val codes = lines.count { codeOf(it.text) != null }
+        return "锚点=$anchors 状态=$status 像码=$codes"
     }
 
     internal fun anchorOf(text: String): Kind? {

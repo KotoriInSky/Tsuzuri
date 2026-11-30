@@ -5,8 +5,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,9 +17,12 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.CoverAccent
 import io.github.kotoriinsky.tsuzuri.core.PickupIsland
+import io.github.kotoriinsky.tsuzuri.core.PickupReturn
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanShortcuts
 import org.json.JSONObject
@@ -31,7 +36,9 @@ import org.json.JSONObject
  *  - `picInfo` type 1：右上品牌图标（小程序取 Task 图标，原生 App 取应用图标）；
  *  - `hintInfo` type 2：底栏「品牌 · 状态」+ 唯一按钮「已取」。
  * 摘要态：小岛只放品牌图标；大岛 A 区品牌图标、B 区码号（窄字体，超长取尾段）。
- * 点卡片 = 用小窗拉起记下的原 Task（回到取码页），拉不起来再打开 App。
+ * 点卡片 = 用小窗拉起记下的原 Task（回到取码页）；原 Task 没了就请 system_server 重放上岛时记下的原页
+ * （[PickupReturnServer]：微信小程序回小程序首页，支付宝小程序走 appId Scheme，原生 App 回那一页）；
+ * 再不行才展示现场凭证（[PickupProof]），连凭证都没有就直接打开 App。
  */
 internal object PickupIslandPresenter {
 
@@ -61,6 +68,8 @@ internal object PickupIslandPresenter {
      */
     private const val EXTRA_TARGET_PKG = "miui.targetPkg"
     private const val MODULE_PACKAGE = "io.github.kotoriinsky.tsuzuri"
+    /** system_server 里注册的接收器归属的包名。 */
+    private const val SYSTEM_PACKAGE = "android"
     private const val DEFAULT_ACCENT = "#3482FF"
 
     /** 前台来源：发起识别那一刻记下的 Task。 */
@@ -69,14 +78,21 @@ internal object PickupIslandPresenter {
     private val sources = java.util.concurrent.ConcurrentHashMap<Int, Source>()
     /** 每个岛的点卡片 PendingIntent，[PickupIslandClick] 靠它认出「这是我们的岛」。 */
     private val openIntents = java.util.concurrent.ConcurrentHashMap<Int, PendingIntent>()
+    /** 每个岛现在显示的结果：自动识别靠它判断「没变就不动」，点「已取」时记下码。 */
+    private val results = java.util.concurrent.ConcurrentHashMap<Int, PickupIsland.Result>()
+    /** taskId → 支付宝小程序 appId（页面结构里认出来的，[PageTextReader.Hints]）。 */
+    private val alipayIds = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
     var hookCtx: HookContext? = null
+
+    private val main = Handler(Looper.getMainLooper())
 
     fun post(context: Context, source: Source, result: PickupIsland.Result) {
         ensureChannel(context)
         val nm = context.getSystemService(NotificationManager::class.java)
-        val id = ID_BASE + (source.taskId and 0xFFFF)
+        val id = idOf(source.taskId)
         sources[id] = source
+        results[id] = result
 
         val icon = source.icon ?: glyphBitmap(PickupIsland.brandName(source.brand).take(1).ifEmpty { "码" }, Color.DKGRAY)
         val accent = accentOf(icon)
@@ -131,6 +147,23 @@ internal object PickupIslandPresenter {
         }
         nm.notify(id, notification)
         hookCtx?.log(Log.INFO, "[$TAG] 上岛：task=${source.taskId} pkg=${source.pkg} kind=${result.kind.id} status=${result.status.id}")
+        // 认出码的这一刻页面就是订单页：留一张凭证。Task 还在前台就现拍（没监听时只有手动触发，也在前台）
+        val front = PickupIslandAuto.front()
+        PickupProof.capture(id, source.taskId, fresh = front < 0 || front == source.taskId) { owns(it) }
+        // 同时让 system_server 记下原页的完整 Intent（原 Task 没了时靠它回去）
+        tellServer(context, PickupReturn.ACTION_RECORD, source.taskId)
+    }
+
+    /** 发给 system_server 的回源广播（[PickupReturnServer] 只收持签名权限的发送方，SystemUI 有）。 */
+    private fun tellServer(context: Context, action: String, taskId: Int) {
+        runCatching {
+            context.sendBroadcast(Intent(action).setPackage(SYSTEM_PACKAGE).putExtra(PickupReturn.EXTRA_TASK, taskId))
+        }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 回源：通知 system_server 失败 $action", it) }
+    }
+
+    /** 页面结构里认出了支付宝小程序 appId：Task 没了也能回到小程序。 */
+    fun noteAlipayAppId(taskId: Int, appId: String) {
+        if (alipayIds.put(taskId, appId) != appId) hookCtx?.log(Log.INFO, "[$TAG] 回源：task=$taskId 支付宝小程序 appId=$appId")
     }
 
     /** 点卡片：小窗拉起原 Task；失败再打开 App。 */
@@ -138,23 +171,173 @@ internal object PickupIslandPresenter {
         val s = sources[id] ?: return
         collapse(context)
         if (startFromRecents(context, s)) return
+        hookCtx?.log(Log.INFO, "[$TAG] 原 Task 已不在 task=${s.taskId}")
+        replayOnServer(context, s) { ok ->
+            if (ok) return@replayOnServer
+            val shown = PickupProof.show(
+                context, id, cardOf(context, id, s),
+                onAction = { openSource(context, s) },
+                // 「已取」与岛上的按钮走同一条广播：记当天已取、撤岛
+                onDone = { context.sendBroadcast(Intent(ACTION_DONE).setPackage(context.packageName).putExtra(EXTRA_ID, id)) },
+            )
+            if (!shown) openSource(context, s)
+        }
+    }
+
+    /** 凭证卡的内容：品牌、「状态 · 门店」、码号与码的种类、主按钮文字。 */
+    private fun cardOf(context: Context, id: Int, s: Source): PickupProof.Card {
+        val r = results[id]
+        val brand = PickupIsland.brandName(s.brand)
+        val summary = listOfNotNull(
+            r?.let { PickupIsland.statusLabel(it.kind, it.status) },
+            r?.place?.let { PickupIsland.placeLabel(it, brand) }?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+        return PickupProof.Card(
+            icon = s.icon,
+            brand = brand,
+            summary = summary,
+            code = r?.code.orEmpty(),
+            codeLabel = (r?.kind ?: PickupIsland.Kind.MEAL).label,
+            action = actionLabel(context, s),
+        )
+    }
+
+    /**
+     * 请 system_server 按记录回去（有序广播，结果码见 [PickupReturn]）。[done] 在主线程回调一次：
+     * 回去了给 true；没记录、拉不起来、system_server 侧没装上或 [PickupReturn.REPLAY_TIMEOUT_MS] 内没回话都给 false。
+     */
+    private fun replayOnServer(context: Context, s: Source, done: (Boolean) -> Unit) {
+        var finished = false
+        val finish = { ok: Boolean ->
+            if (!finished) {
+                finished = true
+                done(ok)
+            }
+        }
+        val options = runCatching { FanShortcuts.miuiOptions(context, s.pkg)?.toBundle() }.getOrNull()
+        val intent = Intent(PickupReturn.ACTION_REPLAY)
+            .setPackage(SYSTEM_PACKAGE)
+            .putExtra(PickupReturn.EXTRA_TASK, s.taskId)
+        options?.let { intent.putExtra(PickupReturn.EXTRA_OPTIONS, it) }
+        val result = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val code = resultCode
+                hookCtx?.log(Log.INFO, "[$TAG] 回源：system_server 回话 task=${s.taskId} result=$code")
+                finish(code == PickupReturn.RESULT_REPLAYED || code == PickupReturn.RESULT_ALIPAY)
+            }
+        }
+        try {
+            context.sendOrderedBroadcast(intent, null, result, main, PickupReturn.RESULT_NONE, null, null)
+            main.postDelayed({ finish(false) }, PickupReturn.REPLAY_TIMEOUT_MS)
+        } catch (t: Throwable) {
+            hookCtx?.log(Log.WARN, "[$TAG] 回源：请 system_server 回去失败", t)
+            finish(false)
+        }
+    }
+
+    /** 凭证页按钮的字：能回小程序就说「打开小程序」，否则「打开 + 应用名」。 */
+    private fun actionLabel(context: Context, s: Source): String {
+        if (alipayIds.containsKey(s.taskId)) return "打开小程序"
+        val app = runCatching {
+            context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(s.pkg, 0)).toString()
+        }.getOrNull()?.takeIf { it.isNotBlank() && it.length <= 8 }
+        return if (app != null) "打开$app" else "打开应用"
+    }
+
+    /** 回到来源：支付宝小程序走 Scheme，其余打开 App 首页。 */
+    private fun openSource(context: Context, s: Source) {
+        alipayIds[s.taskId]?.let { appId ->
+            val ok = runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(PickupReturn.alipayUri(appId)))
+                        .setPackage(PickupReturn.ALIPAY_PACKAGE)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 回源：拉起支付宝小程序失败 appId=$appId", it) }.isSuccess
+            if (ok) {
+                hookCtx?.log(Log.INFO, "[$TAG] 回源：支付宝小程序 appId=$appId")
+                return
+            }
+        }
         runCatching {
             context.packageManager.getLaunchIntentForPackage(s.pkg)
                 ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ?.let(context::startActivity)
-            hookCtx?.log(Log.INFO, "[$TAG] 原 Task 已不在，打开 ${s.pkg}")
+            hookCtx?.log(Log.INFO, "[$TAG] 回源：打开 ${s.pkg}")
         }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 打开 ${s.pkg} 失败", it) }
+    }
+
+    /**
+     * 下拉松手：用 SystemUI 原生开小窗拼好的参数（小窗 + 「岛 → 窗口」远程动画）拉起原 Task。
+     * 返回 `startActivityFromRecents` 的结果码；找不到岛 / 调用失败返回负数，SystemUI 会按开小窗失败收回岛。
+     */
+    fun openWithOptions(context: Context, pi: PendingIntent, options: Bundle?): Int {
+        val id = openIntents.entries.firstOrNull { it.value == pi }?.key ?: return -1
+        val s = sources[id] ?: return -1
+        val res = runCatching {
+            val atm = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
+            atm.javaClass.getMethod("startActivityFromRecents", Int::class.javaPrimitiveType, Bundle::class.java)
+                .invoke(atm, s.taskId, options) as Int
+        }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 下拉：拉起原 Task 失败 task=${s.taskId}", it) }
+            .getOrDefault(-1)
+        if (res >= 0) fromIsland[s.taskId] = s.pkg
+        return res
+    }
+
+    /**
+     * 从我们的岛下拉出来的小窗（taskId → 包名）。上拉关小窗时 WM Shell 按**小窗所属包名**问「有没有它的岛」，
+     * 要把这些包名映射成岛所属的包（模块）才能收回岛里（[PickupIslandClick]）。岛撤掉就不再映射。
+     * WM Shell 在自己的线程上问，用并发表。
+     */
+    private val fromIsland = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+    /** 这个包名有没有「从我们的岛拉出来、岛还挂着」的小窗。 */
+    fun aliasesPkg(pkg: String?): Boolean =
+        pkg != null && fromIsland.entries.any { (task, p) -> p == pkg && sources.values.any { it.taskId == task } }
+
+    /** 这个 Task 是不是从我们还挂着的岛拉出来的小窗。 */
+    fun aliasesTask(taskId: Int): Boolean = fromIsland.containsKey(taskId) && sources.values.any { it.taskId == taskId }
+
+    /** 这枚岛对应原 Task 的包名（下拉动画要按它认窗口）。 */
+    fun pkgOf(pi: PendingIntent): String? =
+        openIntents.entries.firstOrNull { it.value == pi }?.key?.let { sources[it]?.pkg }
+
+    /** [openWithOptions] 失败后的兜底：照点卡片的路子（小窗回原 Task，再不行打开 App）。 */
+    fun openFallback(context: Context, pi: PendingIntent) {
+        val id = openIntents.entries.firstOrNull { it.value == pi }?.key ?: return
+        open(context, id)
     }
 
     /** 这条通知是不是我们挂着的取码岛（[PickupIslandClick] 只接管自己的岛）。 */
     fun owns(id: Int): Boolean = sources.containsKey(id)
 
+    /** 通知 id 由 taskId 生成：同一个 Task 再识别会原地更新同一个岛。 */
+    fun idOf(taskId: Int): Int = ID_BASE + (taskId and 0xFFFF)
+
+    /** 这个 Task 当前挂着的岛显示的（码, 状态）；没有岛返回 null。 */
+    fun current(taskId: Int): Pair<String, PickupIsland.Status>? =
+        results[idOf(taskId)]?.let { it.code to it.status }
+
+    /** 岛的来源与码（点「已取」前取，用来记「当天已取」）。 */
+    fun entryOf(id: Int): Pair<Source, String>? {
+        val s = sources[id] ?: return null
+        val r = results[id] ?: return null
+        return s to r.code
+    }
+
     /** PendingIntent 按目标 binder 比较，系统反序列化出来的副本也认得。 */
     fun ownsIntent(pi: PendingIntent?): Boolean = pi != null && openIntents.values.any { it == pi }
 
     fun done(context: Context, id: Int) {
+        sources[id]?.let {
+            fromIsland.remove(it.taskId)
+            alipayIds.remove(it.taskId)
+            tellServer(context, PickupReturn.ACTION_FORGET, it.taskId)
+        }
+        PickupProof.forget(id)
         sources.remove(id)
         openIntents.remove(id)
+        results.remove(id)
         context.getSystemService(NotificationManager::class.java).cancel(id)
         hookCtx?.log(Log.INFO, "[$TAG] 已取：id=$id")
     }
@@ -162,8 +345,13 @@ internal object PickupIslandPresenter {
     fun clear(context: Context?) {
         val nm = context?.getSystemService(NotificationManager::class.java)
         for (id in sources.keys) runCatching { nm?.cancel(id) }
+        if (context != null) for (s in sources.values) tellServer(context, PickupReturn.ACTION_FORGET, s.taskId)
         sources.clear()
+        fromIsland.clear()
         openIntents.clear()
+        results.clear()
+        alipayIds.clear()
+        PickupProof.clear()
     }
 
     private fun startFromRecents(context: Context, s: Source): Boolean {

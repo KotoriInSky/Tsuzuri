@@ -66,7 +66,8 @@ class PickupIslandTest {
         val r = PickupIsland.extract(luckinApp)!!
         assertEquals("326", r.code)
         assertEquals(Kind.MEAL, r.kind)
-        assertEquals(Status.READY, r.status)
+        // 页首大字「已完成」是终态，不是「请取餐」（11-30 旧单误上岛）
+        assertEquals(Status.DONE, r.status)
     }
 
     @Test
@@ -81,7 +82,7 @@ class PickupIslandTest {
     fun 瑞幸小程序忽略状态栏岛区域() {
         val r = PickupIsland.extract(luckinMini, topInset = 150f)!!
         assertEquals("326", r.code)
-        assertEquals(Status.READY, r.status)
+        assertEquals(Status.DONE, r.status)
     }
 
     @Test
@@ -175,5 +176,33 @@ class PickupIslandTest {
         assertEquals("制作中", PickupIsland.statusLabel(Kind.ORDER, Status.PREPARING))
         assertEquals("待取件", PickupIsland.statusLabel(Kind.PARCEL, Status.UNKNOWN))
         assertEquals("排队中", PickupIsland.statusLabel(Kind.QUEUE, Status.UNKNOWN))
+        assertEquals("已完成", PickupIsland.statusLabel(Kind.MEAL, Status.DONE))
+        assertEquals("已取消", PickupIsland.statusLabel(Kind.MEAL, Status.CANCELLED))
+    }
+
+    @Test
+    fun 终态词按页首大字判定() {
+        fun st(vararg ls: Line) = PickupIsland.statusOf(ls.toList(), Kind.MEAL)
+        assertEquals(Status.CANCELLED, st(l("已取消", 400, 70), l("请取餐", 900, 40)))
+        assertEquals(Status.DONE, st(l("订单已完成", 400, 70), l("制作中", 900, 40)))
+        // 进度条里的小字「已完成」不压过页首大字
+        assertEquals(Status.READY, st(l("请取餐", 400, 70), l("已完成", 900, 40)))
+        // 支付结果页的「支付已完成」不是终态
+        assertEquals(Status.UNKNOWN, st(l("支付已完成", 400, 70)))
+    }
+
+    @Test
+    fun 麦当劳一句话完成态() {
+        // 支付宝麦当劳小程序：大字码旁标「订单号」，状态只有一句话（2026-11-30 真机）
+        val r = PickupIsland.extract(
+            listOf(
+                l("35371", 300, 90, 100, 300),
+                l("订单号", 320, 40, 420, 110),
+                l("订单已准备完毕，喜欢您再来", 420, 40, 100, 600),
+            ),
+        )!!
+        assertEquals("35371", r.code)
+        assertEquals(Kind.ORDER, r.kind)
+        assertEquals(Status.DONE, r.status)
     }
 }
