@@ -190,4 +190,19 @@ class PickupIslandTest {
         // 支付结果页的「支付已完成」不是终态
         assertEquals(Status.UNKNOWN, st(l("支付已完成", 400, 70)))
     }
+
+    @Test
+    fun 麦当劳一句话完成态() {
+        // 支付宝麦当劳小程序：大字码旁标「订单号」，状态只有一句话（2026-11-30 真机）
+        val r = PickupIsland.extract(
+            listOf(
+                l("35371", 300, 90, 100, 300),
+                l("订单号", 320, 40, 420, 110),
+                l("订单已准备完毕，喜欢您再来", 420, 40, 100, 600),
+            ),
+        )!!
+        assertEquals("35371", r.code)
+        assertEquals(Kind.ORDER, r.kind)
+        assertEquals(Status.DONE, r.status)
+    }
 }
