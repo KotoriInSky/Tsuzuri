@@ -33,7 +33,11 @@ import java.lang.reflect.Method
  * 没有系统「岛变成窗口」的过渡。原生链路是：插件 `openFreeForm` → SystemUI `DynamicIslandController`
  * 收到 `onDynamicPluginCallback_openFreeform` → `DynamicIslandWindowAnimController.openFreeform` 拼好小窗参数和
  * 「岛 → 窗口」远程动画 → `PendingIntentSender.sendPendingIntent` 发 contentIntent。动画只认这次过渡里打开的窗口，
- * 不按包名匹配（`DynamicIslandAnimationRunner.onCreateAnimation` 取第一个打开的 target），失败只看返回码 < 0。
+ * 失败只看返回码 < 0。
+ * **动画按包名挑窗口**（2026-11-30 11:20 实测 `firstTarget is null`）：shell transition 路径
+ * `DynamicIslandAnimationRunner.toRemoteTransition.startAnimation` 只收 `baseActivity` 包名 == `runner.packageName`
+ * 的 change；runner 的包名是岛所属包（模块），拉起的却是原 Task（支付宝 / 微信）→ 一个都不收 → 走失败弹回、小窗跳出。
+ * → 拉起前把这次 runner 的 `packageName` 换成原 Task 的包名（runner 每次开小窗新建，用完即弃，不用改回）。
  * → 放行插件的 `openFreeForm`；SystemUI 判 `isActivity()` 时对我们的岛答 true；
  *   最后一步 `sendPendingIntent` 换成用**同一份参数** `startActivityFromRecents(原 taskId)`，结果码交回给它。
  * 这两个 SystemUI 侧方法任何一个没 hook 上，就退回上面的「复原 + 自己拉起」。
@@ -157,7 +161,8 @@ internal object PickupIslandClick {
                 val pi = chain.getArg(0) as? PendingIntent
                 if (!PickupIslandPresenter.ownsIntent(pi)) return@intercept chain.proceed()
                 val c = context.get(chain.thisObject) as Context
-                val res = PickupIslandPresenter.openWithOptions(c, pi!!, chain.getArg(1) as? Bundle)
+                PickupIslandPresenter.pkgOf(pi!!)?.let { pkg -> retargetRunner(ctx, chain.getArg(2), pkg) }
+                val res = PickupIslandPresenter.openWithOptions(c, pi, chain.getArg(1) as? Bundle)
                 ctx.log(Log.INFO, "[$TAG] 下拉：原生小窗动画拉起原 Task res=$res")
                 runCatching { chain.getArg(2)?.let { handleResult.invoke(it, res) } }
                     .onFailure { ctx.log(Log.WARN, "[$TAG] 下拉：回报结果失败", it) }
@@ -172,6 +177,22 @@ internal object PickupIslandClick {
         } catch (t: Throwable) {
             nativeReady = false
             ctx.log(Log.WARN, "[$TAG] 下拉：SystemUI 侧签名对不上，退回自己拉起", t)
+        }
+    }
+
+    /** 结果回调（`DynamicIslandWindowAnimController` 的匿名类）→ 控制器 → 本次 runner，把它认的包名换成原 Task 的。 */
+    private fun retargetRunner(ctx: HookContext, handler: Any?, pkg: String) {
+        try {
+            handler ?: return
+            val controller = handler.javaClass.getDeclaredField("this\$0").apply { isAccessible = true }.get(handler) ?: return
+            val runner = controller.javaClass.getDeclaredField("dynamicIslandFreeformAnimationRunner")
+                .apply { isAccessible = true }.get(controller) ?: return
+            val field = runner.javaClass.getDeclaredField("packageName").apply { isAccessible = true }
+            val before = field.get(runner)
+            field.set(runner, pkg)
+            ctx.log(Log.INFO, "[$TAG] 下拉：动画改认 $before → $pkg")
+        } catch (t: Throwable) {
+            ctx.log(Log.WARN, "[$TAG] 下拉：改不了动画认的包名，会退回弹回动画", t)
         }
     }
 

@@ -164,6 +164,10 @@ internal object PickupIslandPresenter {
             .getOrDefault(-1)
     }
 
+    /** 这枚岛对应原 Task 的包名（下拉动画要按它认窗口）。 */
+    fun pkgOf(pi: PendingIntent): String? =
+        openIntents.entries.firstOrNull { it.value == pi }?.key?.let { sources[it]?.pkg }
+
     /** [openWithOptions] 失败后的兜底：照点卡片的路子（小窗回原 Task，再不行打开 App）。 */
     fun openFallback(context: Context, pi: PendingIntent) {
         val id = openIntents.entries.firstOrNull { it.value == pi }?.key ?: return
