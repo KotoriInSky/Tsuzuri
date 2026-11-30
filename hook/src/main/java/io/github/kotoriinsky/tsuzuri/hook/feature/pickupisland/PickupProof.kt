@@ -34,7 +34,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 取码岛的现场凭证（docs/103 §10）：原 Task 拉不起来时（被划掉、被回收），点岛就展示识别那一刻的原页截图。
+ * 取码岛的现场凭证（docs/103 §11）：原 Task 拉不起来时（被划掉、被回收），点岛就展示识别那一刻的原页截图。
  *
  * 用户点岛是为了给店员看码，回不到原页也要看得到。所以：
  *  - **留图**：每次上岛 / 原地更新都在 SystemUI 里拍一张原 Task（前台现拍，后台取缓存快照，

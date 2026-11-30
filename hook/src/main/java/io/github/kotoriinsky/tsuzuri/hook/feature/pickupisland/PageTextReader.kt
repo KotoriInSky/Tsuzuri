@@ -28,7 +28,7 @@ import io.github.kotoriinsky.tsuzuri.core.PickupReturn
  *
  * 读到的页面内容只在内存里转成 [PickupIsland.Line]，不落盘、不进日志。
  * 顺带带回「回源线索」[Hints]：当前 WebView 的域名、`AssistContent` 的链接和 Intent 里的字符串参数名，
- * 用来认出支付宝小程序的 appId（docs/103 §10）。只记域名和参数名，不记页面内容。
+ * 用来认出支付宝小程序的 appId（docs/103 §11）。只记域名和参数名，不记页面内容。
  */
 internal object PageTextReader {
 

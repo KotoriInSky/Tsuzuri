@@ -63,7 +63,7 @@ internal object TaskSnapshots {
     }
 
     /**
-     * SystemUI 侧：给取码岛留凭证用（docs/103 §10）。前台 Task 没有缓存快照，现拍一张
+     * SystemUI 侧：给取码岛留凭证用（docs/103 §11）。前台 Task 没有缓存快照，现拍一张
      * （`takeTaskSnapshot(taskId, updateCache = false)`，A17 在快照服务上，旧版在 `IActivityTaskManager` 上）；
      * 拍不到退回缓存里那张（离开时 WMS 存的）。[fresh] = false（Task 已在后台）时直接用缓存：
      * 后台 Task 的界面已经不画了，现拍可能是黑的。**会阻塞，别在主线程调。**

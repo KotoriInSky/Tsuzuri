@@ -1,7 +1,7 @@
 package io.github.kotoriinsky.tsuzuri.core
 
 /**
- * 取码岛「回到哪里」的纯判定（docs/103 §10）：原 Task 拉不起来时，怎么回到来源。
+ * 取码岛「回到哪里」的纯判定（docs/103 §11）：原 Task 拉不起来时，怎么回到来源。
  *
  * 顺序：原 Task（hook 层）→ 现场凭证（识别那一刻留下的截图）→ 凭证页上的「打开」按钮：
  *  - 支付宝小程序：`alipays://platformapi/startapp?appId=…` 直接回到小程序（调用方不用注册）；
