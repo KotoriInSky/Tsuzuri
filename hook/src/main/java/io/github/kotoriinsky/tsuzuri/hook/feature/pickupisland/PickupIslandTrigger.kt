@@ -79,6 +79,12 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
     /** 一次停留最多看这么久：之后只靠离开时的快照 OCR。 */
     private const val WATCH_MAX_MS = 90_000L
 
+    /** 进入小程序后标题还没设好时的重认间隔（累计约 0.8s、2.8s）。 */
+    private val ENTER_RETRY_MS = longArrayOf(800L, 2_000L)
+
+    /** 微信 `AppBrandUI00…`、支付宝 `XRiverActivity$App01… / $XRiverLite1…`（manifest 里各自独立 taskAffinity）。 */
+    private val MINI_CONTAINERS = listOf(".AppBrandUI", "xriver.activity.XRiverActivity")
+
     private var watchTask = -1
     private var watchStart = 0L
     private var watchSeq = 0
@@ -228,12 +234,26 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
      * 进了白名单品牌的 Task：先把传送门进程叫醒，离开时就省掉约 0.5s 冷启动
      * （2026-11-30 实测：叫醒 → 传送门挂好 hook 约 0.45s）。只是预热，进程被回收了也不影响正确性。
      */
-    private fun onEnter(context: Context, task: ActivityManager.RunningTaskInfo) {
+    private fun onEnter(context: Context, task: ActivityManager.RunningTaskInfo, retry: Int = 0) {
         if (!HookRegistry.prefs().isEnabled(key) || !autoEnabled()) return
         val now = android.os.SystemClock.uptimeMillis()
         try {
             val (label, appLabel) = labelsOf(context, task)
-            if (PickupAuto.brandOf(label, appLabel) == null) return
+            if (PickupAuto.brandOf(label, appLabel) == null) {
+                // 小程序的 Task 标题是容器自己异步设的（支付宝 AppRuntimeUtils：先加载图标再 setTaskDescription），
+                // 刚到前台时常常还是「支付宝」「微信」。容器 Activity 就隔一会儿再认，最多两次。
+                if (retry < ENTER_RETRY_MS.size && isMiniContainer(task)) {
+                    val taskId = task.taskId
+                    main.postDelayed({
+                        if (PickupIslandAuto.front() != taskId || watchTask == taskId) return@postDelayed
+                        taskById(context, taskId)?.let { onEnter(context, it, retry + 1) }
+                    }, ENTER_RETRY_MS[retry])
+                } else if (retry > 0) {
+                    hookCtx?.log(Log.INFO, "[$TAG] 自动识别：小程序标题不在白名单 task=${task.taskId} label=$label")
+                }
+                return
+            }
+            if (retry > 0) hookCtx?.log(Log.INFO, "[$TAG] 自动识别：小程序标题晚到（第 $retry 次重认命中）task=${task.taskId} label=$label")
             startWatch(context, task.taskId)
             if (task.taskId == warmedTask && now - warmedAt in 0 until WARM_GAP_MS) return
             warmedTask = task.taskId
@@ -245,6 +265,12 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
         } catch (t: Throwable) {
             hookCtx?.log(Log.WARN, "[$TAG] 自动识别：预热传送门失败", t)
         }
+    }
+
+    /** 微信 / 支付宝的小程序容器 Activity（各自独立 Task）。 */
+    private fun isMiniContainer(task: ActivityManager.RunningTaskInfo): Boolean {
+        val cls = (task.topActivity ?: task.baseActivity)?.className ?: return false
+        return MINI_CONTAINERS.any { it in cls }
     }
 
     private fun startWatch(context: Context, taskId: Int) {
@@ -294,7 +320,9 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
         }
         val summary = when {
             page == null -> "读不到页面"
-            result == null -> "nodes=${page.nodes} web=${page.webViews} lines=${page.lines.size}：没有码"
+            result == null -> "nodes=${page.nodes} web=${page.webViews} lines=${page.lines.size}：没有码 ${PickupIsland.diagnose(page.lines)}"
+            decision == PickupAuto.Decision.REJECTED ->
+                "nodes=${page.nodes} web=${page.webViews} lines=${page.lines.size}：${result.kind.id}/${result.status.id} → $decision ${PickupIsland.diagnose(page.lines)}"
             else -> "nodes=${page.nodes} web=${page.webViews} lines=${page.lines.size}：${result.kind.id}/${result.status.id} → $decision"
         }
         if (summary != watchLast) {
