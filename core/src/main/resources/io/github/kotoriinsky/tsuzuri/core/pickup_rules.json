@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "revision": 1,
+  "vocab": {
+    "anchors": [
+      { "kind": "meal", "words": ["取餐码", "取餐号", "取单码", "取单号", "取茶号", "取杯号", "取餐编号"] },
+      { "kind": "parcel", "words": ["取件码", "取货码", "提货码", "取件号"] },
+      { "kind": "queue", "words": ["排队号", "排号", "叫号", "等位号", "排队码"] },
+      { "kind": "voucher", "words": ["核销码", "券码"] },
+      { "kind": "order", "words": ["订单号"] }
+    ],
+    "status": {
+      "ready": ["请取餐", "待取餐", "可取餐", "已出餐", "制作完成", "待取件", "已到站", "待自提", "请就餐", "请入座"],
+      "preparing": ["制作中", "配餐中", "备餐中", "准备中", "出餐中", "排队中", "等待制作", "已接单", "确认中"],
+      "done": ["已完成", "已取餐", "取餐成功", "已核销", "已签收", "已取件", "订单完成", "准备完毕"],
+      "cancelled": ["已取消", "已退款", "退款中", "退款成功", "已关闭", "已退单"]
+    },
+    "place": {
+      "suffix": ["餐厅", "门店", "驿站", "快递柜", "自提柜", "自提点", "服务站", "代收点", "取件点", "店"],
+      "anywhere": ["驿站", "快递柜", "自提柜", "丰巢"],
+      "exclude": ["订单", "时间", "优惠", "券", "电话", "下单", "领取", "评价", "发票", "商店"]
+    },
+    "glyphWords": {
+      "food": ["堡", "鸡", "薯条", "饭", "面", "套餐", "派", "披萨", "粉", "饺", "粥", "便当"],
+      "drink": ["咖啡", "拿铁", "美式", "奶茶", "茶饮", "果茶", "柠檬茶", "饮品", "奶昔", "冰沙"]
+    }
+  },
+  "shapes": {
+    "parcel": "^\\d{1,3}-\\d{1,3}-\\d{2,6}$",
+    "plain": "^[A-Z]{0,2}\\d{2,8}$"
+  },
+  "brands": [
+    { "id": "luckin", "name": "瑞幸", "aliases": ["LUCKIN"] },
+    { "id": "cotti", "name": "库迪", "aliases": ["COTTI"] },
+    { "id": "starbucks", "name": "星巴克", "aliases": ["STARBUCKS"] },
+    { "id": "manner", "name": "MANNER" },
+    { "id": "xingyunka", "name": "幸运咖" },
+    { "id": "nowwa", "name": "挪瓦", "aliases": ["NOWWA"] },
+    { "id": "tims", "name": "TIMS" },
+    { "id": "heytea", "name": "喜茶" },
+    { "id": "naixue", "name": "奈雪" },
+    { "id": "chagee", "name": "霸王茶姬" },
+    { "id": "guming", "name": "古茗" },
+    { "id": "chabaidao", "name": "茶百道" },
+    { "id": "hushang", "name": "沪上阿姨" },
+    { "id": "mixue", "name": "蜜雪冰城" },
+    { "id": "yidiandian", "name": "一点点" },
+    { "id": "shuyi", "name": "书亦" },
+    { "id": "yihetang", "name": "益禾堂" },
+    { "id": "moliniubai", "name": "茉莉奶白" },
+    { "id": "coco", "name": "COCO" },
+    { "id": "chayan", "name": "茶颜悦色" },
+    { "id": "lelecha", "name": "乐乐茶" },
+    { "id": "ningji", "name": "柠季" },
+    { "id": "yeye", "name": "爷爷不泡茶" },
+    { "id": "amo", "name": "阿嬷手作" },
+    { "id": "qifentian", "name": "七分甜" },
+    { "id": "kfc", "name": "肯德基", "aliases": ["KFC"] },
+    { "id": "mcdonalds", "name": "麦当劳", "aliases": ["MCDONALD"] },
+    { "id": "burgerking", "name": "汉堡王" },
+    { "id": "tastien", "name": "塔斯汀" },
+    { "id": "wallace", "name": "华莱士" },
+    { "id": "pizzahut", "name": "必胜客" },
+    { "id": "dicos", "name": "德克士" },
+    { "id": "dominos", "name": "达美乐" }
+  ]
+}

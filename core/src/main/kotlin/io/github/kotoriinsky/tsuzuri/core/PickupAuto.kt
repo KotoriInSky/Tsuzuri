@@ -20,26 +20,17 @@ object PickupAuto {
     private const val DAY_MS = 86_400_000L
 
     /**
-     * 品牌白名单：按 Task 标题（小程序名）或应用名包含判断。只收餐饮 / 茶饮 / 咖啡 ——
-     * 快递 App 首页常同时列出好几个取件码，自动挑一个反而误导；取件码以后走短信 / 通知解析。
+     * 品牌白名单在 `pickup_rules.json` 的 `brands`（docs/107）：只收餐饮 / 茶饮 / 咖啡 ——
+     * 快递 App 首页常同时列出好几个取件码，自动挑一个反而误导；取件码走短信 / 通知解析。
      * 名字是公开事实，不来自任何厂商规则文件。
+     *
+     * Task 标题或应用名命中名字或别名时返回品牌名（别名也归到品牌名：`STARBUCKS` → `星巴克`），否则 null。
      */
-    val BRANDS: List<String> = listOf(
-        // 咖啡
-        "瑞幸", "LUCKIN", "库迪", "COTTI", "星巴克", "STARBUCKS", "MANNER", "幸运咖", "挪瓦", "NOWWA", "TIMS",
-        // 茶饮
-        "喜茶", "奈雪", "霸王茶姬", "古茗", "茶百道", "沪上阿姨", "蜜雪冰城", "一点点", "书亦", "益禾堂",
-        "茉莉奶白", "COCO", "茶颜悦色", "乐乐茶", "柠季", "爷爷不泡茶", "阿嬷手作", "七分甜",
-        // 快餐
-        "肯德基", "KFC", "麦当劳", "MCDONALD", "汉堡王", "塔斯汀", "华莱士", "必胜客", "德克士", "达美乐",
-    )
-
-    /** Task 标题或应用名命中白名单时返回命中的品牌词，否则 null。 */
     fun brandOf(taskLabel: String?, appLabel: String?): String? {
         for (raw in listOfNotNull(taskLabel, appLabel)) {
             val t = PickupIsland.normalize(raw)
             if (t.isEmpty()) continue
-            BRANDS.firstOrNull { PickupIsland.normalize(it) in t }?.let { return it }
+            PickupRules.builtin.brands.firstOrNull { b -> b.words.any { PickupIsland.normalize(it) in t } }?.let { return it.name }
         }
         return null
     }
