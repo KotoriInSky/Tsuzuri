@@ -24,6 +24,7 @@ internal object TaskSnapshots {
     const val EXTRA_SNAPSHOTS = "snapshots"
 
     private const val HIGH_RES = 1
+    private const val RETRY_MS = 600L
     private const val STUB = "android.window.ITaskSnapshotManager\$Stub"
 
     @Volatile var route: String? = null
@@ -44,15 +45,26 @@ internal object TaskSnapshots {
                 .onFailure { warn("ITaskSnapshotManager.asInterface 失败", it) }
                 .getOrNull()
         }
-        val snap = handed?.let { fromManager(it, taskId, "SystemUI 转交", warn) }
-            ?: viaSnapshotManager(atm, taskId, warn)
-            ?: viaLegacy(atm, taskId, warn)
-            ?: return null
+        val snap = if (handed != null) {
+            // 有转交的 Binder 就只走它：传送门自己调新接口必然 SecurityException，再试只是刷屏。
+            // 刚离开时快照偶尔还没进缓存（2026-11-29 21:36 实测返回 null），隔一会儿再取一次。
+            fromManager(handed, taskId, "SystemUI 转交", warn)
+                ?: run {
+                    Thread.sleep(RETRY_MS)
+                    fromManager(handed, taskId, "SystemUI 转交·重试", warn)
+                }
+                ?: return null.also { warn("快照为空 task=$taskId", null) }
+        } else {
+            viaSnapshotManager(atm, taskId, warn) ?: viaLegacy(atm, taskId, warn) ?: return null
+        }
         return try {
-            toBitmap(snap)
+            toBitmap(snap) ?: null.also { warn("快照里没有图 task=$taskId", null) }
         } catch (t: Throwable) {
             warn("快照转位图失败 task=$taskId", t)
             null
+        } finally {
+            // 跨进程传来的快照各自持有一份 HardwareBuffer 引用，用完放掉
+            runCatching { snap.javaClass.getMethod("closeBuffer").invoke(snap) }
         }
     }
 
@@ -101,8 +113,22 @@ internal object TaskSnapshots {
         null
     }
 
+    /**
+     * HyperOS 4 的 `TaskSnapshot.getHardwareBuffer()` 对外返回 null（内部 `mSnapshot` 其实在，
+     * 外面套了一层 `HwBufCloseMonitor` 引用计数），而 `wrapToBitmap()` 能正常给出原生分辨率位图
+     * （2026-11-30 root 探针实测：1220x2656，内容正确）。所以先走 `wrapToBitmap`，再退回原生 AOSP 的取法。
+     */
     private fun toBitmap(snap: Any): Bitmap? {
         val cls = snap.javaClass
+        val wrapped = runCatching { cls.getMethod("wrapToBitmap").invoke(snap) as? Bitmap }.getOrNull()
+        if (wrapped != null) {
+            route = "$route·wrapToBitmap"
+            return if (wrapped.config == Bitmap.Config.HARDWARE) {
+                wrapped.copy(Bitmap.Config.ARGB_8888, false).also { wrapped.recycle() }
+            } else {
+                wrapped
+            }
+        }
         val buffer = cls.getMethod("getHardwareBuffer").invoke(snap) as? HardwareBuffer ?: return null
         return try {
             val cs = runCatching { cls.getMethod("getColorSpace").invoke(snap) as? ColorSpace }.getOrNull()
