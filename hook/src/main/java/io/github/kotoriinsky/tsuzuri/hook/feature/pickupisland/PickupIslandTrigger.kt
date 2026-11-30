@@ -168,6 +168,11 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
                 onLeave(context, left)
                 onEnter(context, front)
             }
+            // 装上（热重载 / SystemUI 重启）时用户可能已经停在订单页：不会再有「到前台」事件，补一次进入
+            // （2026-11-30 11:07 实测：重载时 front=8653，之后一直没切换，文字通道没启动）
+            PickupIslandAuto.front().takeIf { it >= 0 }?.let { id ->
+                main.post { taskById(context, id)?.let { onEnter(context, it) } }
+            }
             InstallReport(hooked = receivers.size)
         } catch (t: Throwable) {
             ctx.log(Log.WARN, "[$TAG] 注册接收器失败", t)
