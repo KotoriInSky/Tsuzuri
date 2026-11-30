@@ -1,6 +1,7 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland
 
 import android.app.PendingIntent
+import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -28,6 +29,15 @@ import java.lang.reflect.Method
  *   复原（`performOpenError`：`cancelExpandViewTrackingAnim` + `updateViewStateWhenCloseEnd(…, open_app_error)` + `collapse`），
  *   再发 contentIntent，由 [PickupIslandPresenter.open] 用小窗参数拉起原 Task。
  *
+ * **下拉走系统原生动画**（2026-11-30 重做）：上面那套「假装开小窗失败 → 自己拉起」只有弹回动画，
+ * 没有系统「岛变成窗口」的过渡。原生链路是：插件 `openFreeForm` → SystemUI `DynamicIslandController`
+ * 收到 `onDynamicPluginCallback_openFreeform` → `DynamicIslandWindowAnimController.openFreeform` 拼好小窗参数和
+ * 「岛 → 窗口」远程动画 → `PendingIntentSender.sendPendingIntent` 发 contentIntent。动画只认这次过渡里打开的窗口，
+ * 不按包名匹配（`DynamicIslandAnimationRunner.onCreateAnimation` 取第一个打开的 target），失败只看返回码 < 0。
+ * → 放行插件的 `openFreeForm`；SystemUI 判 `isActivity()` 时对我们的岛答 true；
+ *   最后一步 `sendPendingIntent` 换成用**同一份参数** `startActivityFromRecents(原 taskId)`，结果码交回给它。
+ * 这两个 SystemUI 侧方法任何一个没 hook 上，就退回上面的「复原 + 自己拉起」。
+ *
  * 别人的岛、或任何一步反射失败，都照原样走。插件类加载器取法同口令岛长按。
  */
 internal object PickupIslandClick {
@@ -44,6 +54,9 @@ internal object PickupIslandClick {
     private const val EVENT = "miui.systemui.dynamicisland.event.DynamicIslandEvent"
     private const val COLLAPSE = "$EVENT\$Collapse"
     private const val OPEN_APP_ERROR = "open_app_error"
+    private const val CONTROLLER = "com.android.systemui.statusbar.notification.DynamicIslandController"
+    private const val SENDER = "com.android.systemui.statusbar.notification.utils.PendingIntentSender"
+    private const val OPEN_FREEFORM_CALLBACK = "onDynamicPluginCallback_openFreeform"
 
     private val main = Handler(Looper.getMainLooper())
     private val handles = ArrayList<XposedInterface.HookHandle>(8)
@@ -53,9 +66,16 @@ internal object PickupIslandClick {
     /** 只在 `canExpandedViewSlide` 执行期间为 true（插件判定都在主线程）。 */
     @Volatile private var inSlideCheck = false
 
+    /** 只在 SystemUI 处理我们这枚岛的 `openFreeform` 回调期间为 true（同在主线程）。 */
+    @Volatile private var inNativeOpen = false
+
+    /** SystemUI 侧两处都 hook 上了：下拉走原生动画，插件侧不再接管。 */
+    @Volatile private var nativeReady = false
+
     fun install(ctx: HookContext) {
         hookCtx = ctx
         hookPendingIntent(ctx)
+        hookNativeFreeform(ctx)
         pluginLoader(ctx.classLoader)?.let { hookPlugin(ctx, it); return }
         try {
             val m = Class.forName(FACTORY, false, ctx.classLoader).getDeclaredMethod("createClassLoader")
@@ -79,6 +99,8 @@ internal object PickupIslandClick {
         handles.clear()
         pluginHooked = false
         inSlideCheck = false
+        inNativeOpen = false
+        nativeReady = false
         hookCtx = null
     }
 
@@ -95,7 +117,7 @@ internal object PickupIslandClick {
         try {
             val isActivity = PendingIntent::class.java.getDeclaredMethod("isActivity")
             ctx.module.hook(isActivity).intercept { chain ->
-                if (inSlideCheck && PickupIslandPresenter.ownsIntent(chain.thisObject as? PendingIntent)) true
+                if ((inSlideCheck || inNativeOpen) && PickupIslandPresenter.ownsIntent(chain.thisObject as? PendingIntent)) true
                 else chain.proceed()
             }.also { handles.add(it) }
             val getIntent = PendingIntent::class.java.getDeclaredMethod("getIntent")
@@ -105,6 +127,51 @@ internal object PickupIslandClick {
             }.also { handles.add(it) }
         } catch (t: Throwable) {
             ctx.log(Log.WARN, "[$TAG] 下拉：PendingIntent 方法签名对不上，不能下拉", t)
+        }
+    }
+
+    /** SystemUI 侧：放行我们的岛走原生开小窗，只把最后「发 contentIntent」换成拉起原 Task。 */
+    private fun hookNativeFreeform(ctx: HookContext) {
+        try {
+            val controller = Class.forName(CONTROLLER, false, ctx.classLoader)
+            val sender = Class.forName(SENDER, false, ctx.classLoader)
+            val handlerCls = Class.forName("$SENDER\$SendResultHandler", false, ctx.classLoader)
+            val handleResult = handlerCls.getDeclaredMethod("handleResult", Int::class.javaPrimitiveType)
+            val callback = controller.getDeclaredMethod("onDynamicPluginCallback", String::class.java, Bundle::class.java)
+            val send = sender.getDeclaredMethod("sendPendingIntent", PendingIntent::class.java, Bundle::class.java, handlerCls)
+            val context = sender.getDeclaredField("mContext").apply { isAccessible = true }
+
+            val h1 = ctx.module.hook(callback).intercept { chain ->
+                if (chain.getArg(0) != OPEN_FREEFORM_CALLBACK) return@intercept chain.proceed()
+                val sbn = (chain.getArg(1) as? Bundle)
+                    ?.let { runCatching { it.getParcelable("miui.sbn", StatusBarNotification::class.java) }.getOrNull() }
+                if (!ours(sbn)) return@intercept chain.proceed()
+                inNativeOpen = true
+                try {
+                    chain.proceed()
+                } finally {
+                    inNativeOpen = false
+                }
+            }
+            val h2 = ctx.module.hook(send).intercept { chain ->
+                val pi = chain.getArg(0) as? PendingIntent
+                if (!PickupIslandPresenter.ownsIntent(pi)) return@intercept chain.proceed()
+                val c = context.get(chain.thisObject) as Context
+                val res = PickupIslandPresenter.openWithOptions(c, pi!!, chain.getArg(1) as? Bundle)
+                ctx.log(Log.INFO, "[$TAG] 下拉：原生小窗动画拉起原 Task res=$res")
+                runCatching { chain.getArg(2)?.let { handleResult.invoke(it, res) } }
+                    .onFailure { ctx.log(Log.WARN, "[$TAG] 下拉：回报结果失败", it) }
+                // 原 Task 不在了：动画按失败收回岛，再照点卡片的路子打开
+                if (res < 0) main.post { PickupIslandPresenter.openFallback(c, pi) }
+                0
+            }
+            handles.add(h1)
+            handles.add(h2)
+            nativeReady = true
+            ctx.log(Log.INFO, "[$TAG] 下拉：走原生小窗动画 hooked=2")
+        } catch (t: Throwable) {
+            nativeReady = false
+            ctx.log(Log.WARN, "[$TAG] 下拉：SystemUI 侧签名对不上，退回自己拉起", t)
         }
     }
 
@@ -158,7 +225,7 @@ internal object PickupIslandClick {
             ctx.module.hook(coordinatorCls.getDeclaredMethod("openFreeForm", Bundle::class.java)).intercept { chain ->
                 val sbn = (chain.getArg(0) as? Bundle)
                     ?.let { runCatching { it.getParcelable("miui.sbn", StatusBarNotification::class.java) }.getOrNull() }
-                if (!ours(sbn)) return@intercept chain.proceed()
+                if (!ours(sbn) || nativeReady) return@intercept chain.proceed()
                 val coordinator = chain.thisObject
                 main.post {
                     restoreAfterDrop(coordinator, getWindowView, setEnterMiniWindow, requestHasIsland, cancelTracking, closeEnd, collapse)

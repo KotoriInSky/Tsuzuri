@@ -149,6 +149,27 @@ internal object PickupIslandPresenter {
         }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 打开 ${s.pkg} 失败", it) }
     }
 
+    /**
+     * 下拉松手：用 SystemUI 原生开小窗拼好的参数（小窗 + 「岛 → 窗口」远程动画）拉起原 Task。
+     * 返回 `startActivityFromRecents` 的结果码；找不到岛 / 调用失败返回负数，SystemUI 会按开小窗失败收回岛。
+     */
+    fun openWithOptions(context: Context, pi: PendingIntent, options: Bundle?): Int {
+        val id = openIntents.entries.firstOrNull { it.value == pi }?.key ?: return -1
+        val s = sources[id] ?: return -1
+        return runCatching {
+            val atm = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
+            atm.javaClass.getMethod("startActivityFromRecents", Int::class.javaPrimitiveType, Bundle::class.java)
+                .invoke(atm, s.taskId, options) as Int
+        }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 下拉：拉起原 Task 失败 task=${s.taskId}", it) }
+            .getOrDefault(-1)
+    }
+
+    /** [openWithOptions] 失败后的兜底：照点卡片的路子（小窗回原 Task，再不行打开 App）。 */
+    fun openFallback(context: Context, pi: PendingIntent) {
+        val id = openIntents.entries.firstOrNull { it.value == pi }?.key ?: return
+        open(context, id)
+    }
+
     /** 这条通知是不是我们挂着的取码岛（[PickupIslandClick] 只接管自己的岛）。 */
     fun owns(id: Int): Boolean = sources.containsKey(id)
 
