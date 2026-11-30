@@ -36,6 +36,16 @@ object PickupReturn {
      */
     const val SENDER_PERMISSION = "android.permission.STATUS_BAR_SERVICE"
 
+    /**
+     * 凭证卡的返回手势代理（2026-11-30）：系统边缘返回手势由启动器原生进程判定，只交给有 Task 的窗口
+     * （`currentTask=null` 时 `BackGesture BLOCKED … invoke_back_enable=false`）。所以凭证卡显示期间
+     * 在模块里垫一个透明、不可触摸的 Activity 接返回，转成 [ACTION_PROOF_BACK] 发回 SystemUI；
+     * 卡收起时 SystemUI 发 [ACTION_PROOF_FINISH] 让它结束。两边都只认对方（签名权限 / 发送方 uid）。
+     */
+    const val PROOF_BACK_ACTIVITY = "io.github.kotoriinsky.tsuzuri.ui.tile.PickupProofBackActivity"
+    const val ACTION_PROOF_BACK = "io.github.kotoriinsky.tsuzuri.PICKUP_PROOF_BACK"
+    const val ACTION_PROOF_FINISH = "io.github.kotoriinsky.tsuzuri.PICKUP_PROOF_FINISH"
+
     const val RESULT_NONE = 0
     const val RESULT_REPLAYED = 1
     const val RESULT_ALIPAY = 2
