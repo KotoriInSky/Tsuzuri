@@ -18,6 +18,9 @@ import io.github.kotoriinsky.tsuzuri.core.PickupIsland.Kind
  */
 object PickupText {
 
+    /** 子开关键名（`Keys.pref(Catalog.PICKUP_ISLAND, PREF)`），默认关。 */
+    const val PREF = "sms"
+
     data class Hit(
         val sourceId: String,
         /** 岛上显示的来源名（「菜鸟驿站」）。 */

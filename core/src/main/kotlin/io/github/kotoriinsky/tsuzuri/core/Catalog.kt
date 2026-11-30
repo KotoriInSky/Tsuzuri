@@ -1467,6 +1467,13 @@ object Catalog {
                     hintKey = "pref.pickup_island.auto.hint",
                     default = false,
                 ),
+                // 收到取件短信时按内置来源规则上岛（docs/107）；关掉时通知监听直接放行
+                PrefSpec.Toggle(
+                    key = p(PICKUP_ISLAND, PickupText.PREF),
+                    labelKey = "pref.pickup_island.sms",
+                    hintKey = "pref.pickup_island.sms.hint",
+                    default = false,
+                ),
             ),
         ),
         FeatureSpec(
