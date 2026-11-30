@@ -32,7 +32,10 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -68,7 +71,10 @@ import kotlin.math.sqrt
  *   → 「已取」+「打开 xx」；点预览进 [ProofViewer] 看整页（可缩放）。配色、圆角、字号都取自 Miuix 0.9.4（hook 侧不能引 Compose，用 View 按同样的值画）。
  * - **动画**：同 Miuix 手机上的对话框 —— 进场卡片弹簧上滑（阻尼 0.88、刚度 450），压暗 300 ms 淡入；
  *   退场 200 ms 减速下滑，压暗 250 ms 淡出（减速系数 1.5）。
- * - 点压暗处 / 返回 / 切走都带动画收起；灭屏立刻收起；锁着屏不展示（悬浮窗在锁屏之上）。亮度拉满。
+ * - 点压暗处 / 返回键 / 切走都带动画收起；灭屏立刻收起；锁着屏不展示（悬浮窗在锁屏之上）。亮度拉满。
+ * - **下拉关闭**（2026-11-30）：系统边缘返回手势由启动器原生进程判定，对没有 Task 的悬浮窗一律
+ *   `BackGesture BLOCKED by classic nav: invoke_back_enable=false` → 取消（docs/06 §12，挂不进去）。
+ *   所以学 Miuix 底部面板：卡片跟手下拉，过 1/4 高或快速下甩就收起，否则弹簧回位。返回键照常可用。
  */
 internal object PickupProof {
 
@@ -309,6 +315,95 @@ internal object PickupProof {
 
     private val SPRING = SpringInterpolator(0.88f, 450f)
 
+    /** 快速下甩算关闭的速度（dp/s）。 */
+    private const val FLING_DP_PER_S = 1000f
+
+    /**
+     * 能下拉的卡片：竖向下拖过 touch slop（且竖向为主）就接管，跟手平移（不能往上拖）；
+     * 松手交给 [onRelease]（当前位移、卡片高、下行速度 px/s）。子 View 的点击不受影响。
+     */
+    private class DragSheet(
+        context: Context,
+        private val onDrag: (Float, Float) -> Unit,
+        private val onRelease: (Float, Float, Float) -> Unit,
+    ) : LinearLayout(context) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var startTy = 0f
+        private var dragging = false
+        private var vt: VelocityTracker? = null
+
+        private fun track(ev: MotionEvent) {
+            val copy = MotionEvent.obtain(ev)
+            copy.setLocation(ev.rawX, ev.rawY)
+            (vt ?: VelocityTracker.obtain().also { vt = it }).addMovement(copy)
+            copy.recycle()
+        }
+
+        private fun begins(ev: MotionEvent): Boolean {
+            val dy = ev.rawY - downY
+            return dy > slop && dy > kotlin.math.abs(ev.rawX - downX) * 1.5f
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    dragging = false
+                    vt?.clear()
+                    track(ev)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    track(ev)
+                    if (begins(ev)) {
+                        dragging = true
+                        startTy = translationY
+                        downY = ev.rawY
+                        animate().cancel()
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            track(ev)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    dragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging && begins(ev)) {
+                        dragging = true
+                        startTy = translationY
+                        downY = ev.rawY
+                        animate().cancel()
+                    }
+                    if (dragging) {
+                        translationY = (startTy + ev.rawY - downY).coerceAtLeast(0f)
+                        onDrag(translationY, height.toFloat())
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        val v = vt?.let { it.computeCurrentVelocity(1000); it.yVelocity } ?: 0f
+                        dragging = false
+                        onRelease(translationY, height.toFloat(), v)
+                    }
+                    vt?.recycle()
+                    vt = null
+                }
+            }
+            return true
+        }
+    }
+
     /**
      * 灭屏（马上要锁屏）立刻收起；「关闭系统对话框」（按 Home、看最近任务等）带动画收起。
      * 点岛时 SystemUI 自己会收起面板，可能紧跟着发一条关闭对话框 —— 展示后 [CLOSE_GRACE_MS] 内的不算。
@@ -427,7 +522,20 @@ internal object PickupProof {
 
         // Miuix SuperDialog：圆角 32、外边距 12、内边距 24、最大宽 420
         val sheetW = min(screenW - dp(24), dp(420))
-        val sheet = LinearLayout(context).apply {
+        val sheet = DragSheet(
+            context,
+            onDrag = { ty, h -> dim.alpha = (1f - ty / h.coerceAtLeast(1f)).coerceIn(0f, 1f) },
+            onRelease = { ty, h, vy ->
+                if (ty > h / 4 || vy > FLING_DP_PER_S * d) {
+                    dismiss()
+                } else {
+                    ui?.let { u ->
+                        u.sheet.animate().translationY(0f).setDuration(SPRING.durationMs).setInterpolator(SPRING).start()
+                        u.dim.animate().alpha(1f).setDuration(200).setListener(null).start()
+                    }
+                }
+            },
+        ).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(24), dp(24), dp(24))
             background = GradientDrawable().apply {

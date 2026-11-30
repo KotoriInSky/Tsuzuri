@@ -21,7 +21,9 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
@@ -42,7 +44,8 @@ import kotlin.math.sqrt
  *
  * - 顶栏：圆形返回键 + 品牌名 /「截于 HH:mm」；
  * - 中间：原页截图按比例放进可用区域，圆角 16（Miuix Card），两侧留 16；
- * - 手势：双指缩放、双击放大 / 复原（2.5 倍，以点按处为中心）、放大后拖动；点黑底或返回键回到卡片；
+ * - 手势：双指缩放、双击放大 / 复原（2.5 倍，以点按处为中心）、放大后拖动；没放大时下拉跟手、黑底变淡，
+ *   过 15% 高或快速下甩回到卡片（系统边缘返回手势对悬浮窗无效，见 [PickupProof]）；点黑底、返回键 / 返回按钮也回到卡片；
  * - 动画：同 Miuix 大屏对话框 —— 淡入 + 0.9 → 1 缩放的弹簧（阻尼 0.9、刚度 438.6）；
  *   退场 200 ms 减速淡出并缩到 0.95。
  */
@@ -91,7 +94,7 @@ internal class ProofViewer(
 
         // 中间：按比例放好的圆角页面
         val area = FrameLayout(context).apply { setPadding(dp(16), dp(8), dp(16), dp(16)) }
-        zoom = ZoomImageView(context, page)
+        zoom = ZoomImageView(context, page, ::onPull, ::onPullEnd)
         frame = PageFrame(context, page.width, page.height).apply {
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
@@ -119,6 +122,9 @@ internal class ProofViewer(
         zoom.reset()
         visibility = VISIBLE
         alpha = 0f
+        background?.alpha = 255
+        bar.alpha = 1f
+        frame.translationY = 0f
         frame.scaleX = 0.9f
         frame.scaleY = 0.9f
         animate().alpha(1f).setDuration(SPRING.durationMs).setInterpolator(SPRING).setListener(null).start()
@@ -141,6 +147,31 @@ internal class ProofViewer(
     }
 
     val showing: Boolean get() = visibility == VISIBLE && !closing
+
+    /** 没放大时下拉：页面跟手下移并略缩小，黑底与顶栏变淡。 */
+    private fun onPull(dy: Float) {
+        val f = (dy / height.coerceAtLeast(1)).coerceIn(0f, 1f)
+        frame.translationY = dy
+        frame.scaleX = 1f - f * 0.2f
+        frame.scaleY = 1f - f * 0.2f
+        background?.alpha = (255 * (1f - f * 1.5f)).toInt().coerceIn(0, 255)
+        bar.alpha = 1f - (f * 3f).coerceAtMost(1f)
+    }
+
+    /** 松手：过 15% 高或下甩够快就回到卡片，否则弹回原位。 */
+    private fun onPullEnd(dy: Float, vy: Float) {
+        if (dy > height * 0.15f || vy > 1000f * d) {
+            close()
+            return
+        }
+        frame.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(SPRING.durationMs).setInterpolator(SPRING).start()
+        bar.animate().alpha(1f).setDuration(200).start()
+        ValueAnimator.ofInt(background?.alpha ?: 255, 255).apply {
+            duration = 200
+            addUpdateListener { background?.alpha = it.animatedValue as Int }
+            start()
+        }
+    }
 
     private fun label(s: String, sp: Float, color: Int, bold: Boolean = false) = TextView(context).apply {
         text = s
@@ -165,8 +196,19 @@ internal class ProofViewer(
     }
 
     /** 能缩放的图：双指缩放（1–4 倍）、双击 2.5 倍 / 复原、放大后拖动，始终铺满外框不露边。 */
-    private class ZoomImageView(context: Context, private val bmp: Bitmap) : ImageView(context) {
+    private class ZoomImageView(
+        context: Context,
+        private val bmp: Bitmap,
+        private val onPull: (Float) -> Unit,
+        private val onPullEnd: (Float, Float) -> Unit,
+    ) : ImageView(context) {
         private val m = Matrix()
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var pulling = false
+        private var multi = false
+        private var vt: VelocityTracker? = null
         private val values = FloatArray(9)
         private var base = 1f
         private var anim: ValueAnimator? = null
@@ -250,6 +292,43 @@ internal class ProofViewer(
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             parent?.requestDisallowInterceptTouchEvent(true)
+            val copy = MotionEvent.obtain(event).apply { setLocation(event.rawX, event.rawY) }
+            (vt ?: VelocityTracker.obtain().also { vt = it }).addMovement(copy)
+            copy.recycle()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    pulling = false
+                    multi = false
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> multi = true
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = event.rawY - downY
+                    // 没放大、单指、竖向为主地往下拖：交给外层做下拉返回
+                    if (!pulling && !multi && current() <= 1.01f && dy > slop && dy > kotlin.math.abs(event.rawX - downX) * 1.5f) {
+                        pulling = true
+                        downY = event.rawY
+                    }
+                    if (pulling) {
+                        onPull((event.rawY - downY).coerceAtLeast(0f))
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (pulling) {
+                        val v = vt?.let { it.computeCurrentVelocity(1000); it.yVelocity } ?: 0f
+                        pulling = false
+                        onPullEnd((event.rawY - downY).coerceAtLeast(0f), v)
+                        vt?.recycle()
+                        vt = null
+                        return true
+                    }
+                    vt?.recycle()
+                    vt = null
+                }
+            }
+            if (pulling) return true
             scaler.onTouchEvent(event)
             gestures.onTouchEvent(event)
             return true
