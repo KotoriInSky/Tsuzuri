@@ -173,7 +173,9 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             ctx.log(Log.INFO, "[$TAG] SystemUI 侧已挂上：moduleUid=$moduleUid portalUid=$portalUid")
             PickupIslandClick.install(ctx)
             PickupIslandAuto.start(ctx, context) { left, front ->
-                // 凭证页盖在一切之上：任何 Task 切换（回桌面、打开别的 App）都收起
+                // 凭证卡自己垫的返回手势代理到前台：不是用户切走，什么都不做
+                if (PickupProof.isBackProxy((front.topActivity ?: front.baseActivity)?.className)) return@start
+                // 凭证卡盖在一切之上：任何 Task 切换（回桌面、打开别的 App）都收起
                 PickupProof.dismiss()
                 onLeave(context, left)
                 onEnter(context, front)

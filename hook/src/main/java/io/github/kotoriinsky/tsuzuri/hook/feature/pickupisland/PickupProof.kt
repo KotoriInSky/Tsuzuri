@@ -4,8 +4,10 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
+import android.app.ActivityOptions
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -74,7 +76,11 @@ import kotlin.math.sqrt
  * - 点压暗处 / 返回键 / 切走都带动画收起；灭屏立刻收起；锁着屏不展示（悬浮窗在锁屏之上）。亮度拉满。
  * - **下拉关闭**（2026-11-30）：系统边缘返回手势由启动器原生进程判定，对没有 Task 的悬浮窗一律
  *   `BackGesture BLOCKED by classic nav: invoke_back_enable=false` → 取消（docs/06 §12，挂不进去）。
- *   所以学 Miuix 底部面板：卡片跟手下拉，过 1/4 高或快速下甩就收起，否则弹簧回位。返回键照常可用。
+ *   所以学 Miuix 底部面板：卡片跟手下拉，过 1/4 高或快速下甩就收起，否则弹簧回位。
+ * - **返回手势**（2026-11-30 用户要求默认提供）：卡片显示期间在模块里垫一个透明 Activity
+ *   （[PickupReturn.PROOF_BACK_ACTIVITY]）当返回目标 —— 启动器只把返回交给有 Task 的窗口。
+ *   它把返回转成 [PickupReturn.ACTION_PROOF_BACK] 发回来（整页 → 卡片，卡片 → 收起）；卡片收起就让它结束。
+ *   垫上了就把悬浮窗设成不可聚焦，焦点（返回键 / 手势）落到它身上；拉不起来就保留悬浮窗自己接返回键。
  */
 internal object PickupProof {
 
@@ -83,6 +89,7 @@ internal object PickupProof {
     private const val MAX_WIDTH = 1080
     private const val JPEG_QUALITY = 90
     private const val CLOSE_GRACE_MS = 600L
+    private const val MODULE_PACKAGE = "io.github.kotoriinsky.tsuzuri"
 
     /** [crop]：预览裁剪框（JPEG 像素坐标），null 就整页。 */
     private class Shot(val jpeg: ByteArray, val at: Long, val crop: IntArray?)
@@ -113,6 +120,8 @@ internal object PickupProof {
     private var ui: Ui? = null
     private var closing = false
     private var screenReceiver: BroadcastReceiver? = null
+    /** 返回手势代理拉起来了：收起时要让它结束。 */
+    private var proxyStarted = false
     private var backCallback: OnBackInvokedCallback? = null
 
     private fun worker(): Handler = worker ?: HandlerThread("fp-pickup-proof").let { t ->
@@ -198,6 +207,7 @@ internal object PickupProof {
         dismiss(animate = false)
         val wm = context.getSystemService(WindowManager::class.java) ?: return false
         val built = build(context, card, shot, page, onAction, onDone)
+        val proxy = startBackProxy(context)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -206,7 +216,9 @@ internal object PickupProof {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                // 有返回代理时焦点让给它（返回键 / 手势都落到它身上），否则自己接返回键
+                (if (proxy) WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE else 0),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -217,14 +229,16 @@ internal object PickupProof {
         }
         TrustedOverlay.mark(lp)
         if (runCatching { wm.addView(built.root, lp) }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 凭证：加窗口失败", it) }.isFailure) {
+            if (proxy) finishBackProxy(context)
             return false
         }
+        proxyStarted = proxy
         ui = built
         closing = false
         listen(context)
         built.root.post { registerBack(built.root) }
         enter(built)
-        hookCtx?.log(Log.INFO, "[$TAG] 凭证：展示 id=$id preview=${page != null} crop=${shot?.crop != null}")
+        hookCtx?.log(Log.INFO, "[$TAG] 凭证：展示 id=$id preview=${page != null} crop=${shot?.crop != null} backProxy=$proxy")
         return true
     }
 
@@ -263,6 +277,10 @@ internal object PickupProof {
         backCallback = null
         screenReceiver?.let { r -> runCatching { v.context.unregisterReceiver(r) } }
         screenReceiver = null
+        if (proxyStarted) {
+            proxyStarted = false
+            finishBackProxy(v.context)
+        }
         runCatching { v.context.getSystemService(WindowManager::class.java)?.removeViewImmediate(v) }
     }
 
@@ -274,6 +292,23 @@ internal object PickupProof {
         thread = null
         worker = null
     }
+
+    /** 垫上返回手势代理（模块里的透明 Activity）。拉不起来返回 false。 */
+    private fun startBackProxy(context: Context): Boolean = runCatching {
+        val i = Intent()
+            .setComponent(ComponentName(MODULE_PACKAGE, PickupReturn.PROOF_BACK_ACTIVITY))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        context.startActivity(i, ActivityOptions.makeCustomAnimation(context, 0, 0).toBundle())
+    }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 凭证：拉不起返回手势代理，只能用返回键", it) }.isSuccess
+
+    private fun finishBackProxy(context: Context) {
+        runCatching {
+            context.sendBroadcast(Intent(PickupReturn.ACTION_PROOF_FINISH).setPackage(MODULE_PACKAGE))
+        }.onFailure { hookCtx?.log(Log.WARN, "[$TAG] 凭证：结束返回手势代理失败", it) }
+    }
+
+    /** 这个 Task 是不是返回手势代理（Task 切换时不当成「用户切走了」）。 */
+    fun isBackProxy(className: String?): Boolean = className == PickupReturn.PROOF_BACK_ACTIVITY
 
     /** 卡片完全移出屏幕底边需要的位移。 */
     private fun offscreen(u: Ui): Float {
@@ -410,8 +445,15 @@ internal object PickupProof {
      */
     private fun listen(context: Context) {
         val shownAt = SystemClock.uptimeMillis()
+        val moduleUid = runCatching { context.packageManager.getPackageUid(MODULE_PACKAGE, 0) }.getOrDefault(-1)
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
+                if (intent.action == PickupReturn.ACTION_PROOF_BACK) {
+                    // 只认模块（返回手势代理）发来的
+                    val sender = if (Build.VERSION.SDK_INT >= 34) sentFromUid else moduleUid
+                    if (sender == moduleUid) back()
+                    return
+                }
                 val screenOff = intent.action == Intent.ACTION_SCREEN_OFF
                 if (!screenOff && SystemClock.uptimeMillis() - shownAt < CLOSE_GRACE_MS) return
                 hookCtx?.log(Log.INFO, "[$TAG] 凭证：收起 ${intent.action?.substringAfterLast('.')} reason=${intent.getStringExtra("reason")}")
@@ -422,6 +464,7 @@ internal object PickupProof {
             addAction(Intent.ACTION_SCREEN_OFF)
             @Suppress("DEPRECATION")
             addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS)
+            addAction(PickupReturn.ACTION_PROOF_BACK)
         }
         runCatching {
             context.registerReceiver(r, f, null, main, Context.RECEIVER_EXPORTED)
