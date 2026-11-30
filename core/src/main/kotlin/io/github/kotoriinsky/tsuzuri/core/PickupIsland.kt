@@ -293,6 +293,18 @@ object PickupIsland {
         return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
     }
 
+    /**
+     * 诊断用：页面上出现了哪些**词表里的**锚点词 / 状态词、有几行像码。只回固定词表里的词和计数，
+     * 不带页面原文，可以进日志（认不出码时用来判断是缺词还是坐标对不上）。
+     */
+    fun diagnose(lines: List<Line>): String {
+        val texts = lines.map { normalize(it.text) }
+        val anchors = ANCHORS.map { it.first }.filter { w -> texts.any { w in it } }
+        val status = (CANCELLED_WORDS + DONE_WORDS + PREPARING_WORDS + READY_WORDS).filter { w -> texts.any { w in it } }
+        val codes = lines.count { codeOf(it.text) != null }
+        return "锚点=$anchors 状态=$status 像码=$codes"
+    }
+
     internal fun anchorOf(text: String): Kind? {
         val t = normalize(text)
         return ANCHORS.firstOrNull { it.first in t }?.second
