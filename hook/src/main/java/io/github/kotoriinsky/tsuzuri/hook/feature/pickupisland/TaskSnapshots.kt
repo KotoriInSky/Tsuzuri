@@ -24,7 +24,8 @@ internal object TaskSnapshots {
     const val EXTRA_SNAPSHOTS = "snapshots"
 
     private const val HIGH_RES = 1
-    private const val RETRY_MS = 600L
+    /** 快照还没进缓存时的重试间隔：2026-11-30 实测离开后 0.75s 仍可能为空，0.7s+0.6s 时都取得到。 */
+    private val RETRY_MS = longArrayOf(400L, 800L)
     private const val STUB = "android.window.ITaskSnapshotManager\$Stub"
 
     @Volatile var route: String? = null
@@ -47,13 +48,14 @@ internal object TaskSnapshots {
         }
         val snap = if (handed != null) {
             // 有转交的 Binder 就只走它：传送门自己调新接口必然 SecurityException，再试只是刷屏。
-            // 刚离开时快照偶尔还没进缓存（2026-11-29 21:36 实测返回 null），隔一会儿再取一次。
-            fromManager(handed, taskId, "SystemUI 转交", warn)
-                ?: run {
-                    Thread.sleep(RETRY_MS)
-                    fromManager(handed, taskId, "SystemUI 转交·重试", warn)
-                }
-                ?: return null.also { warn("快照为空 task=$taskId", null) }
+            // 刚离开时快照常常还没进缓存（11-29 21:36、11-30 11:02 / 11:03 实测返回 null），隔一会儿再取，最多两次。
+            var got = fromManager(handed, taskId, "SystemUI 转交", warn)
+            for ((i, gap) in RETRY_MS.withIndex()) {
+                if (got != null) break
+                Thread.sleep(gap)
+                got = fromManager(handed, taskId, "SystemUI 转交·重试${i + 1}", warn)
+            }
+            got ?: return null.also { warn("快照为空 task=$taskId", null) }
         } else {
             viaSnapshotManager(atm, taskId, warn) ?: viaLegacy(atm, taskId, warn) ?: return null
         }

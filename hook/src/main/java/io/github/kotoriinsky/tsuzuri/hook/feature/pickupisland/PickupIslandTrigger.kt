@@ -83,7 +83,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
     private var watchStart = 0L
     private var watchSeq = 0
 
-    /** 本次停留里文字通道已经认出过码的 Task：离开时不必再 OCR。 */
+    /** 本次停留里文字通道已经读出过结论（含终态被拒）的 Task：离开时 OCR 也只会得出同样的结论，不必再跑。 */
     private val textHit = HashSet<Int>()
 
     /** 文字通道上次的结论（只在变化时打日志，免得每 1.5s 一行）。 */
@@ -208,7 +208,7 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
         if (watchTask == taskId) stopWatch()
         if (!HookRegistry.prefs().isEnabled(key) || !autoEnabled()) return
         if (textHit.remove(taskId)) {
-            hookCtx?.log(Log.INFO, "[$TAG] 自动识别：task=$taskId 已由文字通道认出，离开时不再 OCR")
+            hookCtx?.log(Log.INFO, "[$TAG] 自动识别：task=$taskId 文字通道已有结论，离开时不再 OCR")
             return
         }
         main.postDelayed({
@@ -288,8 +288,8 @@ internal object PickupIslandTrigger : Feature(Catalog.require(Catalog.PICKUP_ISL
             val source = sourceOf(context, task)
             ledger.decide(source.brand, r, today(), PickupIslandPresenter.current(taskId)).also { d ->
                 if (d == PickupAuto.Decision.POST) PickupIslandPresenter.post(context, source, r)
-                // 认出过订单页（含「没变」「当天已取」）就算数，离开时不必再 OCR；终态 / 非订单页不算
-                if (d != PickupAuto.Decision.REJECTED) textHit += taskId
+                // 文字和快照看的是同一页，读出过结论（含终态 / 非订单页被拒）离开时就不必再 OCR
+                textHit += taskId
             }
         }
         val summary = when {
