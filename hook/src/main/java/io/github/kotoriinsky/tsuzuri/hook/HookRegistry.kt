@@ -39,6 +39,7 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.globalrecognition.GlobalRecogn
 import io.github.kotoriinsky.tsuzuri.hook.feature.globalrecognition.GlobalRecognitionTrigger
 import io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland.PickupIslandHost
 import io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland.PickupIslandTrigger
+import io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland.PickupReturnServer
 import io.github.kotoriinsky.tsuzuri.hook.feature.shareorder.ShareOrder
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.ListenPickerFilter
 import io.github.kotoriinsky.tsuzuri.hook.feature.cleanstatusbar.CleanStatusBarFeature
@@ -103,6 +104,7 @@ object HookRegistry {
         // 取码上岛：SystemUI 受理触发、记 Task、发岛；传送门截屏 OCR 取码，同一个键按进程各装一份
         PickupIslandTrigger,
         PickupIslandHost,
+        PickupReturnServer,
         MultiFreeformWhitelist,
         FreeformEnhanceFeature,
         FreeformJumpFeature,
