@@ -704,6 +704,8 @@
     <string name="feature_context_screen_on_summary">屏幕变暗后轻触，提示临时常亮</string>
     <string name="feature_context_bg_mute_title">后台音频暂停</string>
     <string name="feature_context_bg_mute_summary">多应用同播时建议暂停后台，停播自动续播</string>
+    <string name="feature_live_updates_island_title">实况通知上岛</string>
+    <string name="feature_live_updates_island_summary">Android 实况通知自动映射到超级岛</string>
 
     <!-- 完美状态栏（clean_statusbar）：演示模式 + 藏通知图标 -->
     <string name="feature_clean_statusbar_title">完美状态栏</string>

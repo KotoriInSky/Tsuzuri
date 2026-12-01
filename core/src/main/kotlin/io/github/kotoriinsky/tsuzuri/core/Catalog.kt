@@ -138,6 +138,9 @@ object Catalog {
     /** 取码上岛：磁贴 / 快捷方式识别当前屏幕上的取餐码、取件码、排队号，按展开态模版 11 上岛。 */
     const val PICKUP_ISLAND = "pickup_island"
 
+    /** 实时更新上岛：将 Android 16/17 标准 Live Updates（PromotedOngoing / ProgressStyle）映射为 HyperOS 超级岛。 */
+    const val LIVE_UPDATES_ISLAND = LiveUpdatesBridge.KEY
+
     /** 多语种端侧 OCR（PP-OCRv6 ONNX）：独立可选推理组件 + Tiny/Small/Medium 三档按需加速下载。 */
     const val ONNX_OCR = "onnx_ocr"
 
@@ -1829,6 +1832,14 @@ object Catalog {
             key = CONTEXT_BG_MUTE,
             group = FeatureGroup.CLIPBOARD,
             scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.AI_ENGINE),
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
+        ),
+
+        FeatureSpec(
+            key = LIVE_UPDATES_ISLAND,
+            group = FeatureGroup.CLIPBOARD,
+            scope = listOf(ScopeTarget.SYSTEM_UI),
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
         ),

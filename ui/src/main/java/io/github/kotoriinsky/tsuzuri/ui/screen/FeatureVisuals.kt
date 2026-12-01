@@ -64,6 +64,7 @@ internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
     Catalog.PASSCODE_ISLAND -> FpIcon(FpGlyphs.ContentCopy, PlateColors.Blue)
     // 首页主动智能卡里夹在复制直达（蓝）与场景建议（紫）之间：取橙，图形与控制中心磁贴一致
     Catalog.PICKUP_ISLAND -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.PickupTicket, PlateColors.Orange)
+    Catalog.LIVE_UPDATES_ISLAND -> FpIcon(Icons.Rounded.Notifications, PlateColors.Green)
     // 状态栏（聚合页内三行三色，互不撞色）与杂项
     Catalog.AGG_PAYMENT -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.FingerprintQuick, PlateColors.Orange)
     Catalog.CLEAN_STATUSBAR -> FpIcon(FpGlyphs.SignalCellularAlt, PlateColors.Indigo)
