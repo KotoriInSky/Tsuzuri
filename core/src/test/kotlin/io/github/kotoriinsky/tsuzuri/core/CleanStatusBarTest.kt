@@ -12,6 +12,10 @@ class CleanStatusBarTest {
         val known = setOf("enter", "exit", "bars", "battery", "clock", "network", "notifications", "operator", "status", "volume")
         assertEquals("enter", CleanStatusBar.enterCommands.first()["command"])
         assertTrue(CleanStatusBar.enterCommands.all { it["command"] in known })
+        val net = CleanStatusBar.enterCommands.first { it["command"] == "network" }
+        assertEquals("hide", net["wifi"])
+        assertEquals("hide", net["mobile"])
+        assertEquals("hide", net["airplane"])
         assertEquals(listOf("exit"), CleanStatusBar.exitCommands.map { it["command"] })
     }
 

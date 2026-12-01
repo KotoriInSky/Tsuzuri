@@ -56,15 +56,26 @@ object CleanStatusBar {
     /**
      * 进入演示模式时依次发出的命令（`command` + 其余 extra）。顺序就是发送顺序：先 `enter`。
      *
-     * 只给出「满格、满电、无杂项」这一组；值都是 AOSP 演示模式公开的命令格式。
+     * 极简模式：只保留固定时间与满电，隐藏 Wi-Fi、移动信号、飞行模式及蓝牙/静音/闹钟等系统图标。
      */
     val enterCommands: List<Map<String, String>> = listOf(
         mapOf("command" to "enter"),
         mapOf("command" to "clock", "hhmm" to DEMO_CLOCK),
         mapOf("command" to "battery", "level" to "100", "plugged" to "false", "powersave" to "false"),
-        mapOf("command" to "network", "wifi" to "show", "level" to "4", "fully" to "true"),
-        mapOf("command" to "network", "mobile" to "show", "level" to "4", "datatype" to "none", "fully" to "true"),
-        mapOf("command" to "network", "airplane" to "hide"),
+        mapOf("command" to "network", "wifi" to "hide", "mobile" to "hide", "nosim" to "hide", "airplane" to "hide"),
+        mapOf(
+            "command" to "status",
+            "volume" to "hide",
+            "zen" to "hide",
+            "bluetooth" to "hide",
+            "location" to "hide",
+            "alarm" to "hide",
+            "tty" to "hide",
+            "mute" to "hide",
+            "speakerphone" to "hide",
+            "cast" to "hide",
+            "hotspot" to "hide",
+        ),
         mapOf("command" to "notifications", "visible" to "false"),
     )
 

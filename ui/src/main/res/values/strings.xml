@@ -705,7 +705,7 @@
 
     <!-- 完美状态栏（clean_statusbar）：演示模式 + 藏通知图标 -->
     <string name="feature_clean_statusbar_title">完美状态栏</string>
-    <string name="feature_clean_statusbar_summary">信号电量满格，隐藏通知图标</string>
+    <string name="feature_clean_statusbar_summary">仅留时间与满电，隐藏多余图标</string>
     <string name="pref_clean_statusbar_hide_notification_icons">隐藏通知图标</string>
     <string name="pref_clean_statusbar_hide_notification_icons_hint">去掉状态栏左侧的通知图标</string>
     <string name="pref_clean_statusbar_hide_island">隐藏超级岛</string>
