@@ -29,6 +29,7 @@
     <string name="scope_VOICE_ASSIST">小爱同学</string>
     <string name="scope_SUBSCREEN">背屏</string>
     <string name="scope_SETTINGS">设置</string>
+    <string name="scope_NETWORK_STACK_TETHERING">网络共享</string>
     <string name="scope_SHARE_SHEET">分享面板</string>
     <string name="scope_HOME">桌面</string>
     <string name="scope_SYSTEM_SERVER">系统服务</string>
@@ -725,6 +726,8 @@
     <!-- 状态栏电池样式（battery_style） -->
     <string name="feature_battery_style_title">电池样式</string>
     <string name="feature_battery_style_summary">纯数字、环形、竖条或横向电池</string>
+    <string name="feature_vpn_hotspot_title">VPN 热点共享</string>
+    <string name="feature_vpn_hotspot_summary">在个人热点中恢复 VPN 共享开关</string>
     <string name="pref_battery_style_style">样式</string>
     <string name="pref_battery_style_style_number">纯数字</string>
     <string name="pref_battery_style_style_ring">环形</string>

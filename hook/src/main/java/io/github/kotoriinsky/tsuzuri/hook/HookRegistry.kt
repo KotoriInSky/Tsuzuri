@@ -53,6 +53,8 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.backtap.BackTapFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.flipsilent.FlipSilentFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.sideindex.SideIndex
 import io.github.kotoriinsky.tsuzuri.hook.feature.texttoolbar.TextToolbarAiOff
+import io.github.kotoriinsky.tsuzuri.hook.feature.vpnhotspot.VpnHotspotSettingsFeature
+import io.github.kotoriinsky.tsuzuri.hook.feature.vpnhotspot.VpnHotspotTetheringFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.CornerSmallWindow
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FreeformEnhanceFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FreeformJumpFeature
@@ -109,6 +111,8 @@ object HookRegistry {
         PickupIslandHost,
         PickupReturnServer,
         LiveUpdatesIslandFeature,
+        VpnHotspotSettingsFeature,
+        VpnHotspotTetheringFeature,
         MultiFreeformWhitelist,
         FreeformEnhanceFeature,
         FreeformJumpFeature,
@@ -317,7 +321,9 @@ object HookRegistry {
                     (target == ScopeTarget.AI_ENGINE && io.github.kotoriinsky.tsuzuri.core.CopyDirect.supportsEngineProcess(processName)) ||
                     // 分享面板跑在子进程 `com.android.intentresolver:chooser`（2026-10-26 真机 ps 实测），
                     // 按包名精确匹配永远对不上。只给这一个作用域放行子进程，不改全局规则。
-                    (target == ScopeTarget.SHARE_SHEET && processName.startsWith(target.packageName + ":"))))
+                    (target == ScopeTarget.SHARE_SHEET && processName.startsWith(target.packageName + ":")) ||
+                    // 网络共享（TetheringNext）包名为 com.android.networkstack.tethering，但运行在 com.android.networkstack.process
+                    (target == ScopeTarget.NETWORK_STACK_TETHERING && io.github.kotoriinsky.tsuzuri.core.VpnHotspot.supportsTetheringProcess(processName))))
             }
             // spec.scope 只筛「键」，双进程特性的多份实现在这里再分一道进程亲和
             scopeMatch && f.supportsProcess(processName, isSystemServer)

@@ -84,6 +84,9 @@ object Catalog {
     /** 状态栏电池样式：纯数字 / 环形 / 竖条 / 横向。契约见 [BatteryStyle]。 */
     const val BATTERY_STYLE = "battery_style"
 
+    /** 恢复原生 Android VPN 热点共享（允许客户端使用本机 VPN），并在系统「个人热点」页提供开关。契约见 [VpnHotspot]。 */
+    const val VPN_HOTSPOT = "vpn_hotspot"
+
     /** 后背敲击：复用硬件 dbtap_v2 传感器与系统服务，绑定双击 / 三击动作。 */
     const val BACK_TAP = "back_tap"
 
@@ -1755,6 +1758,15 @@ object Catalog {
                     default = true,
                 ),
             ),
+        ),
+
+        FeatureSpec(
+            key = VPN_HOTSPOT,
+            group = FeatureGroup.APPS,
+            scope = listOf(ScopeTarget.SETTINGS, ScopeTarget.NETWORK_STACK_TETHERING),
+            // 设置页实时检查开关显隐，Tethering 侧监听开关与 Settings.Global 实时切换上游
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
         ),
 
         FeatureSpec(

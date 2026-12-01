@@ -470,6 +470,9 @@ enum class ScopeTarget(val packageName: String) {
     SUBSCREEN("com.xiaomi.subscreencenter"),
     SETTINGS("com.android.settings"),
 
+    /** 网络共享（TetheringNext APEX）。运行在 `com.android.networkstack.process`，有 ART。 */
+    NETWORK_STACK_TETHERING("com.android.networkstack.tethering"),
+
     /** 分享面板（`MiIntentResolver`）。按需启动的普通应用进程，有 ART。 */
     SHARE_SHEET("com.android.intentresolver"),
     /**

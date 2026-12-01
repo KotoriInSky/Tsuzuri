@@ -7,3 +7,5 @@ com.miui.voiceassist
 com.xiaomi.aicr
 com.android.intentresolver
 com.miui.home
+com.android.settings
+com.android.networkstack.tethering

@@ -70,6 +70,7 @@ internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
     Catalog.CLEAN_STATUSBAR -> FpIcon(FpGlyphs.SignalCellularAlt, PlateColors.Indigo)
     Catalog.STATUSBAR_ICONS -> FpIcon(Icons.Rounded.Notifications, PlateColors.Blue)
     Catalog.BATTERY_STYLE -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.Battery, PlateColors.Green)
+    Catalog.VPN_HOTSPOT -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.VpnHotspot, PlateColors.Blue)
     Catalog.TEXT_TOOLBAR -> FpIcon(FpGlyphs.TextFields, PlateColors.Gray)
     Catalog.SHARE_ORDER -> FpIcon(Icons.Rounded.Share, PlateColors.Green)
     // 负一屏与桌面小部件归入杂项后统一使用小部件图标。

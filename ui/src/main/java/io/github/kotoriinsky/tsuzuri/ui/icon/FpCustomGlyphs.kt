@@ -253,6 +253,40 @@ object FpCustomGlyphs {
             }
         }.build()
     }
+
+    /** VPN 热点共享（24×24）：经典 Wi-Fi 热点双层发射弧 + 中心节点圆点。 */
+    val VpnHotspot: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Fp.VpnHotspot",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            // 中心发射点
+            path(fill = SolidColor(Color.Black)) {
+                circle(12f, 13f, 2.2f)
+            }
+            // 内环双侧弧（约 250° 开口朝下）
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            ) {
+                moveTo(8.1f, 16.9f)
+                arcTo(5.5f, 5.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 15.9f, 16.9f)
+            }
+            // 外环双侧弧
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            ) {
+                moveTo(5.3f, 19.7f)
+                arcTo(9.5f, 9.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 18.7f, 19.7f)
+            }
+        }.build()
+    }
 }
 
 private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float) {

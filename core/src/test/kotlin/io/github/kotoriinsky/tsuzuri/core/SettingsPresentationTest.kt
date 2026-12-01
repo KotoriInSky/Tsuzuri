@@ -81,6 +81,7 @@ class SettingsPresentationTest {
         )
         assertEquals(
             setOf(Catalog.SHARE_ORDER, Catalog.TEXT_TOOLBAR, Catalog.CLEAN_STATUSBAR, Catalog.STATUSBAR_ICONS, Catalog.BATTERY_STYLE,
+                Catalog.VPN_HOTSPOT,
                 Catalog.PA_WIDGET_ADMISSION, Catalog.PA_WIDGET_PICKER_INJECT, Catalog.WIDGET_STYLE,
                 Catalog.DESKTOP_WIDGET_STYLE, Catalog.DESKTOP_WIDGET_DRAG_PA, Catalog.DESKTOP_WIDGET_STACK),
             grouped.getValue(FeatureGroup.APPS).map { it.key }.toSet(),
