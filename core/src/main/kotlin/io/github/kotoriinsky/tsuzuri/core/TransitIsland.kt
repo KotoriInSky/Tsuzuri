@@ -291,12 +291,9 @@ object TransitIsland {
         else -> "com.eg.android.AlipayGphone"
     }
 
-    /** 乘车码提供方的图标包名（小米交通卡后台服务 com.miui.tsmclient 无桌面图标，改取小米钱包图标）。 */
-    fun metroProviderIconPackage(provider: String, nativePkg: String = ""): String = when (provider) {
-        PROVIDER_WALLET -> "com.mipay.wallet"
-        PROVIDER_AUTO -> if (nativePkg == "com.miui.tsmclient") "com.mipay.wallet" else metroProviderPackage(provider, nativePkg)
-        else -> metroProviderPackage(provider, nativePkg)
-    }
+    /** 乘车码提供方的图标包名（真机实证 HyperOS 4 小米交通卡包名即 com.miui.tsmclient）。 */
+    fun metroProviderIconPackage(provider: String, nativePkg: String = ""): String =
+        metroProviderPackage(provider, nativePkg)
 
     private fun buildCapsule(combined: String, fallbackTitle: String): String {
         ARRIVING_REGEX.find(combined)?.let { return it.value.take(6) }
