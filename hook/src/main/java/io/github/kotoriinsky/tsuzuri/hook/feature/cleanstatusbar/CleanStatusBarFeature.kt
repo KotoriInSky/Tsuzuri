@@ -39,10 +39,12 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.SystemUiEnv
 internal object CleanStatusBarFeature : Feature(Catalog.require(Catalog.CLEAN_STATUSBAR)) {
 
     private const val DEMO_CONTROLLER = "com.android.systemui.demomode.DemoModeController"
+    private const val DEMO_STATUS_ICONS = "com.android.systemui.statusbar.phone.DemoStatusIcons"
     private const val PROJECTION_CALLBACK =
         "com.android.systemui.mediaprojection.data.repository.MediaProjectionManagerRepository\$callbackEventsFlow\$1\$callback\$1"
     private const val SYSTEM_UI = "com.android.systemui"
     private const val MODULE_PACKAGE = "io.github.kotoriinsky.tsuzuri"
+    private const val TYPE_STATUS_BAR = 2000
 
     override fun supportsProcess(processName: String, isSystemServer: Boolean) =
         !isSystemServer && processName == PasscodeIsland.SYSTEM_UI_PACKAGE
@@ -64,6 +66,8 @@ internal object CleanStatusBarFeature : Feature(Catalog.require(Catalog.CLEAN_ST
     @Volatile private var iconsDisabled = false
     /** 被我们设成 INVISIBLE 的超级岛窗口根视图（只恢复这些，不碰别人设的可见性）。 */
     private val hiddenIslands = java.util.Collections.newSetFromMap(java.util.WeakHashMap<android.view.View, Boolean>())
+    /** 演示模式期间被我们临时设为 GONE 的状态栏额外视图（网速 / 运营商名 / 隐私点 / DemoStatusIcons）及原可见性。 */
+    private val hiddenStatusViews = java.util.WeakHashMap<android.view.View, Int>()
     private var receiver: BroadcastReceiver? = null
     /** 子项在演示模式开着时被切换 → 立刻重算（手感参数要改完即生效）。 */
     private val prefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
@@ -86,6 +90,26 @@ internal object CleanStatusBarFeature : Feature(Catalog.require(Catalog.CLEAN_ST
                 inDemo = name == "enterDemoMode"
                 if (!inDemo) owner = null
                 main.post { refreshIcons() }
+                r
+            })
+        }
+
+        // ①-b 极简模式核心：HyperOS 的 DemoStatusIcons 绑定了 Modern Wi-Fi / Mobile / Bindable ViewModel，
+        // 不响应 wifi=hide / mobile=hide。进入演示模式时直接把 DemoStatusIcons 容器设为 GONE，
+        // 即可一次清掉除时钟与电池外的全部系统状态图标，退出时原生 onDemoModeFinished 会自动恢复 mStatusIcons。
+        val demoIconsCls = runCatching { ctx.classLoader.loadClass(DEMO_STATUS_ICONS) }.getOrNull()
+        val demoIconsStart = demoIconsCls?.declaredMethods?.firstOrNull {
+            it.name == "onDemoModeStarted" && it.parameterTypes.isEmpty()
+        }
+        if (demoIconsStart == null) {
+            missing.add("$DEMO_STATUS_ICONS#onDemoModeStarted")
+        } else {
+            track(ctx.module.hook(demoIconsStart).intercept { chain ->
+                val r = chain.proceed()
+                val view = chain.thisObject as? android.view.View
+                if (view != null && HookRegistry.prefs().isEnabled(key)) {
+                    view.visibility = android.view.View.GONE
+                }
                 r
             })
         }
@@ -168,9 +192,66 @@ internal object CleanStatusBarFeature : Feature(Catalog.require(Catalog.CLEAN_ST
     /** 演示模式开着 + 子项开着 → 写本模块的 disable 记录；否则把它清回 0（只在写过时才清）。 */
     private fun refreshIcons() {
         refreshIsland()
+        refreshExtraStatusViews()
         val want = inDemo && sub(CleanStatusBar.HIDE_NOTIFICATION_ICONS)
         if (want == iconsDisabled) return
         if (setDisable(if (want) CleanStatusBar.DISABLE_NOTIFICATION_ICONS else 0)) iconsDisabled = want
+    }
+
+    /**
+     * 演示模式期间隐藏状态栏窗口中不归 DemoStatusIcons 管理的零散元素（实时网速、运营商名、隐私指示器）
+     * 以及已存在的 DemoStatusIcons 容器；退出时精确恢复。
+     */
+    private fun refreshExtraStatusViews() {
+        val want = inDemo && HookRegistry.prefs().isEnabled(key)
+        if (!want) {
+            for ((v, orig) in hiddenStatusViews.entries.toList()) {
+                runCatching { v.visibility = orig }
+            }
+            hiddenStatusViews.clear()
+            return
+        }
+        try {
+            val g = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
+            val views = g.javaClass.getDeclaredField("mViews").apply { isAccessible = true }.get(g) as List<*>
+            val params = g.javaClass.getDeclaredField("mParams").apply { isAccessible = true }.get(g) as List<*>
+            for (i in views.indices) {
+                val root = views[i] as? android.view.View ?: continue
+                val lp = params.getOrNull(i) as? android.view.WindowManager.LayoutParams ?: continue
+                if (lp.type != TYPE_STATUS_BAR) continue
+                hideExtraStatusViewsInTree(root)
+            }
+        } catch (t: Throwable) {
+            hookCtx?.log(Log.WARN, "完美状态栏：藏状态栏额外图标失败", t)
+        }
+    }
+
+    private fun hideExtraStatusViewsInTree(view: android.view.View) {
+        val clsName = view.javaClass.name
+        val resName = if (view.id != android.view.View.NO_ID) {
+            runCatching { view.resources.getResourceEntryName(view.id) }.getOrNull()
+        } else {
+            null
+        }
+        val shouldHide = clsName == DEMO_STATUS_ICONS ||
+            clsName.endsWith(".NetworkSpeedView") ||
+            resName == "operator_name" ||
+            resName == "operator_name_frame" ||
+            resName == "privacy_dot" ||
+            resName == "ongoing_privacy_chip" ||
+            resName == "status_bar_privacy_chip"
+        if (shouldHide) {
+            if (view.visibility != android.view.View.GONE) {
+                hiddenStatusViews.putIfAbsent(view, view.visibility)
+                view.visibility = android.view.View.GONE
+            }
+            return
+        }
+        if (view is android.view.ViewGroup) {
+            for (idx in 0 until view.childCount) {
+                hideExtraStatusViewsInTree(view.getChildAt(idx))
+            }
+        }
     }
 
     /** 演示模式开着 + 子项开着 → 藏起超级岛窗口；否则只把我们藏的那些恢复。 */
@@ -261,6 +342,8 @@ internal object CleanStatusBarFeature : Feature(Catalog.require(Catalog.CLEAN_ST
         if (iconsDisabled) { setDisable(0); iconsDisabled = false }
         for (v in hiddenIslands.toList()) runCatching { v.visibility = android.view.View.VISIBLE }
         hiddenIslands.clear()
+        for ((v, orig) in hiddenStatusViews.entries.toList()) runCatching { v.visibility = orig }
+        hiddenStatusViews.clear()
         if (owner != null && context != null) { sendDemo(context, CleanStatusBar.exitCommands); owner = null }
         super.uninstall()
         hookCtx = null
