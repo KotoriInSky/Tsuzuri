@@ -69,6 +69,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     @Volatile private var hookCtx: HookContext? = null
     @Volatile private var metroReceiver: BroadcastReceiver? = null
     @Volatile private var btnReceiver: BroadcastReceiver? = null
+    @Volatile private var lastMetroIntentUri: String = ""
+    @Volatile private var lastMetroNativePkg: String = ""
     private val metroExpireRunnable = Runnable { cancelMetroIsland() }
 
     override val installId: String = "${Catalog.TRANSIT_ISLAND}.sysui"
@@ -303,7 +305,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送导航超级岛失败", it) }
     }
 
-    private fun postMetroIsland(host: Context, station: String, detail: String) {
+    private fun postMetroIsland(
+        host: Context,
+        station: String,
+        lines: String,
+        lineColor: String,
+        detail: String,
+    ) {
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(nm)
 
@@ -311,9 +319,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             Keys.pref(Catalog.TRANSIT_ISLAND, TransitIsland.PREF_METRO_PROVIDER),
             TransitIsland.DEFAULT_PROVIDER,
         ) ?: TransitIsland.DEFAULT_PROVIDER
-        val providerPkg = TransitIsland.metroProviderPackage(provider)
+        val providerPkg = TransitIsland.metroProviderPackage(provider, lastMetroNativePkg)
         val icon = resolveAppIcon(host, providerPkg)
         val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO)
+        val rightCapsule = TransitIsland.compactCapsuleLines(lines)
+        val accentHex = TransitIsland.resolveAccentColor(lineColor)
+        val cardTitle = if (lines.isNotBlank()) "$station · 乘车码" else station
+        val cardSubtitle = lines.ifBlank { detail }
 
         val bigIsland = JSONObject()
             .put(
@@ -325,7 +337,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             )
             .put(
                 "textInfo",
-                JSONObject().put("title", "乘车码").put("narrowFont", true),
+                JSONObject().put("title", rightCapsule).put("narrowFont", true),
             )
 
         val smallIsland = JSONObject().put("picInfo", picObj)
@@ -343,8 +355,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     .put("type", 0)
                     .put("action", ACTION_METRO_OPEN)
                     .put("actionTitle", "亮码")
-                    .put("actionBgColor", "#1677FF")
-                    .put("actionBgColorDark", "#1677FF")
+                    .put("actionBgColor", accentHex)
+                    .put("actionBgColorDark", accentHex)
                     .put("actionTitleColor", "#FFFFFF")
                     .put("actionTitleColorDark", "#FFFFFF"),
             )
@@ -364,9 +376,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .put("islandFirstFloat", true)
             .put("business", "tsuzuri_metro_qr")
             .put("notifyId", "com.android.systemui.$CHANNEL.$METRO_ISLAND_ID")
-            .put("content", detail)
-            .put("ticker", "$station · 乘车码")
-            .put("aodTitle", "地铁乘车码")
+            .put("content", cardSubtitle)
+            .put("ticker", "$station · $rightCapsule")
+            .put("aodTitle", cardTitle)
             .put("tickerPic", PIC_METRO)
             .put("tickerPicDark", PIC_METRO)
             .put("aodPic", PIC_METRO)
@@ -383,8 +395,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 "iconTextInfo",
                 JSONObject()
                     .put("animIconInfo", JSONObject().put("type", 0).put("src", PIC_METRO).put("srcDark", PIC_METRO))
-                    .put("title", station)
-                    .put("content", detail),
+                    .put("title", cardTitle)
+                    .put("content", cardSubtitle),
             )
             .put("textButton", btnArr)
 
@@ -399,8 +411,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         val notif = Notification.Builder(host, CHANNEL)
             .setSmallIcon(icon)
-            .setContentTitle(station)
-            .setContentText(detail)
+            .setContentTitle(cardTitle)
+            .setContentText(cardSubtitle)
             .setContentIntent(openPi)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
@@ -411,7 +423,10 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .onSuccess {
                 main.removeCallbacks(metroExpireRunnable)
                 main.postDelayed(metroExpireRunnable, METRO_AUTO_EXPIRE_MS)
-                hookCtx?.log(Log.INFO, "$TAG: 已挂出地铁乘车码岛 station=$station provider=$provider")
+                hookCtx?.log(
+                    Log.INFO,
+                    "$TAG: 已挂出地铁乘车码岛 station=$station lines=$lines color=$accentHex provider=$provider",
+                )
             }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁乘车码岛失败", it) }
     }
@@ -442,9 +457,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     }
                     val station = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)
                         ?.takeIf { it.isNotBlank() } ?: "地铁乘车码"
+                    val lines = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINES).orEmpty().trim()
+                    val lineColor = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINE_COLOR).orEmpty().trim()
                     val detail = intent.getStringExtra(TransitIsland.EXTRA_METRO_DETAIL)
                         ?.takeIf { it.isNotBlank() } ?: "点击快速亮码进出站"
-                    postMetroIsland(host, station, detail)
+                    lastMetroIntentUri = intent.getStringExtra(TransitIsland.EXTRA_METRO_INTENT_URI).orEmpty().trim()
+                    lastMetroNativePkg = intent.getStringExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG).orEmpty().trim()
+                    postMetroIsland(host, station, lines, lineColor, detail)
                 }
             }
             runCatching {
@@ -475,27 +494,60 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             Keys.pref(Catalog.TRANSIT_ISLAND, TransitIsland.PREF_METRO_PROVIDER),
             TransitIsland.DEFAULT_PROVIDER,
         ) ?: TransitIsland.DEFAULT_PROVIDER
+
+        // 1. 跟随小爱建议：优先直接拉起原生 intentContent；原生推荐微信时走负一屏小爱小程序能力
+        if (provider == TransitIsland.PROVIDER_AUTO) {
+            if (lastMetroIntentUri.isNotEmpty() && startIntentUri(host, lastMetroIntentUri)) return
+            if (lastMetroNativePkg == "com.tencent.mm") {
+                sendPaMetroLaunch(host, "com.tencent.mm")
+                return
+            }
+            if (lastMetroNativePkg == "com.miui.tsmclient" &&
+                startIntentUri(host, TransitIsland.metroProviderUri(TransitIsland.PROVIDER_WALLET)!!)
+            ) {
+                return
+            }
+            // 兜底支付宝乘车码
+            if (startIntentUri(host, TransitIsland.metroProviderUri(TransitIsland.PROVIDER_ALIPAY)!!)) return
+        }
+
+        // 2. 指定微信乘车码：通过负一屏原生 VoiceAssistantAbility 直达微信乘车码小程序
+        if (provider == TransitIsland.PROVIDER_WECHAT) {
+            sendPaMetroLaunch(host, "com.tencent.mm")
+            return
+        }
+
+        // 3. 其余提供方：优先 URI（含 intent:// 与 scheme://），失败回退包名启动
         val uri = TransitIsland.metroProviderUri(provider)
-        val pkg = TransitIsland.metroProviderPackage(provider)
-        val launched = if (uri != null) {
-            runCatching {
-                val i = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                host.startActivity(i)
-                true
-            }.getOrDefault(false)
+        if (uri != null && startIntentUri(host, uri)) return
+
+        val pkg = TransitIsland.metroProviderPackage(provider, lastMetroNativePkg)
+        runCatching {
+            val launch = host.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launch != null) host.startActivity(launch)
+        }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 打开乘车码应用失败 pkg=$pkg", it) }
+    }
+
+    private fun startIntentUri(host: Context, uriStr: String): Boolean = runCatching {
+        val intent = if (uriStr.startsWith("intent:", ignoreCase = true)) {
+            Intent.parseUri(uriStr, Intent.URI_INTENT_SCHEME)
         } else {
-            false
+            Intent(Intent.ACTION_VIEW, Uri.parse(uriStr))
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (!launched) {
-            runCatching {
-                val launch = host.packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (launch != null) host.startActivity(launch)
-            }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 打开乘车码应用失败 pkg=$pkg", it) }
-        }
+        host.startActivity(intent)
+        true
+    }.getOrDefault(false)
+
+    private fun sendPaMetroLaunch(host: Context, pkg: String) {
+        val intent = Intent(TransitIsland.ACTION_METRO_LAUNCH)
+            .setPackage(ScopeTarget.PERSONAL_ASSISTANT.packageName)
+            .putExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG, pkg)
+        host.sendBroadcast(intent)
+        hookCtx?.log(Log.INFO, "$TAG: 已委托负一屏拉起乘车码 pkg=$pkg")
     }
 
     private fun buildBtnPendingIntent(host: Context, requestCode: Int, op: String): PendingIntent {

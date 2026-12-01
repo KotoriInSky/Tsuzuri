@@ -65,14 +65,18 @@ class TransitIslandTest {
     }
 
     @Test
-    fun parsesMetroGeofenceDeliveryAndIgnoresEducationCard() {
+    fun parsesMetroGeofenceWithLineDataColorAndNativeIntent() {
         val enter = TransitIsland.parseMetroDelivery(
             action = "com.miui.servicedelivery.updateDataSet",
-            deliveryEntityJson = """{"topicName":"metro_qr_code.enter_station","stationName":"西直门站","subTitle":"点击亮码进站"}""",
+            deliveryEntityJson = """{"topicName":"metro_qr_code.enter_station","locationName":"西直门站","pkgName":"com.tencent.mm","intentContent":"alipays://test","lineData":"[{\"line\":\"2号线\",\"color\":\"#0052A5\"},{\"line\":\"4号线\",\"color\":\"#008C95\"},{\"line\":\"13号线\",\"color\":\"#F4DA40\"}]"}""",
         )
         assertNotNull(enter)
         assertTrue(enter.active)
         assertEquals("西直门站", enter.station)
+        assertEquals("2号线 · 4号线 · 13号线", enter.lines)
+        assertEquals("#0052A5", enter.lineColor)
+        assertEquals("com.tencent.mm", enter.nativePkg)
+        assertEquals("2/4/13号线", TransitIsland.compactCapsuleLines(enter.lines))
 
         assertNull(
             TransitIsland.parseMetroDelivery(

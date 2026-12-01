@@ -7,7 +7,8 @@ package io.github.kotoriinsky.tsuzuri.core
  *  1. 地图/公交导航常驻通知上岛（SystemUI 侧）：接管高德、百度、腾讯、Google Maps 等
  *     未自带 `miui.focus.param` 的常驻导航/公交通知，提炼胶囊短文案与大岛标题/副标题；
  *  2. 进地铁站自动弹乘车码岛（负一屏 `aireco` → SystemUI）：解析 `ServiceDeliveryReceiver`
- *     的 `metro_qr_code.*` 进站事件（排除引导卡片）与离站 `completeService` 信号。
+ *     的 `metro_qr_code.*` 进站事件（含 `locationName` 站名、`lineData` 线路与颜色、
+ *     `intentContent` / `pkgName` 小爱建议原生入口）与离站 `completeService` 信号。
  */
 object TransitIsland {
 
@@ -19,25 +20,34 @@ object TransitIsland {
     const val DEFAULT_NAV_NOTIFY = true
     const val DEFAULT_METRO_GEOFENCE = true
 
+    const val PROVIDER_AUTO = "auto"
     const val PROVIDER_ALIPAY = "alipay"
+    const val PROVIDER_WECHAT = "wechat"
     const val PROVIDER_WALLET = "wallet"
     const val PROVIDER_UNIONPAY = "unionpay"
-    const val PROVIDER_WECHAT = "wechat"
-    const val DEFAULT_PROVIDER = PROVIDER_ALIPAY
+    const val DEFAULT_PROVIDER = PROVIDER_AUTO
 
     val PROVIDERS: List<String> = listOf(
+        PROVIDER_AUTO,
         PROVIDER_ALIPAY,
+        PROVIDER_WECHAT,
         PROVIDER_WALLET,
         PROVIDER_UNIONPAY,
-        PROVIDER_WECHAT,
     )
 
     /** 负一屏转发给 SystemUI 的地铁进出站内部广播。 */
     const val ACTION_METRO_EVENT = "io.github.kotoriinsky.tsuzuri.METRO_GEOFENCE_EVENT"
+    /** SystemUI 请求负一屏通过原生能力（如小爱微信乘车码小程序）亮码的内部广播。 */
+    const val ACTION_METRO_LAUNCH = "io.github.kotoriinsky.tsuzuri.METRO_QR_LAUNCH"
+
     const val EXTRA_METRO_ACTIVE = "active"
     const val EXTRA_METRO_STATION = "station"
+    const val EXTRA_METRO_LINES = "lines"
+    const val EXTRA_METRO_LINE_COLOR = "line_color"
     const val EXTRA_METRO_DETAIL = "detail"
     const val EXTRA_METRO_TOPIC = "topic"
+    const val EXTRA_METRO_INTENT_URI = "intent_uri"
+    const val EXTRA_METRO_NATIVE_PKG = "native_pkg"
 
     /** 支持的地图与出行导航包名集合。 */
     val MAP_PACKAGES: Set<String> = setOf(
@@ -50,7 +60,6 @@ object TransitIsland {
         "com.thetransitapp.droid", // Transit
     )
 
-    /** 公交/地铁/导航胶囊高优先级短词提取：剩N站 / 距离 / 预计时间 / 即将到站。 */
     private val STOPS_LEFT_REGEX = Regex("(?:还剩|剩余|剩|还有)\\s*(\\d{1,2})\\s*站")
     private val ARRIVING_REGEX = Regex("即将到站|即将下车|准备下车|请下车|到达目的地|已到站")
     private val DISTANCE_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:公里|千米|km|米|m)(?![A-Za-z])", RegexOption.IGNORE_CASE)
@@ -59,6 +68,9 @@ object TransitIsland {
         "导航|路线|直行|左转|右转|掉头|进入|前往|步行|骑行|驾车|公交|地铁|号线|路|站|下车|换乘|距离|预计|到达|km|min|turn|head|continue|exit|arrive|stops?",
         RegexOption.IGNORE_CASE,
     )
+    private val LINE_ENTRY_REGEX = Regex("\"line\"\\s*:\\s*\"([^\"]{1,24})\"")
+    private val COLOR_ENTRY_REGEX = Regex("\"color\"\\s*:\\s*\"(#[0-9A-Fa-f]{6})\"")
+    private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
 
     data class NavIslandSpec(
         val packageName: String,
@@ -71,8 +83,12 @@ object TransitIsland {
     data class MetroEvent(
         val active: Boolean,
         val station: String,
-        val detail: String,
-        val topic: String,
+        val lines: String = "",
+        val lineColor: String = "",
+        val detail: String = "",
+        val topic: String = "",
+        val intentUri: String = "",
+        val nativePkg: String = "",
     )
 
     /**
@@ -123,7 +139,8 @@ object TransitIsland {
 
     /**
      * 解析负一屏 `ServiceDeliveryReceiver` 的地铁乘车码事件。
-     * 排除教学引导卡片（`metro_education`），仅对真实进站/离站信号生效。
+     * 兼容 `MetroCodeReminderWidgetData` 真实字段（`locationName`、`lineData`、`intentContent`、`pkgName`），
+     * 排除教学引导卡片（`metro_education`）。
      */
     fun parseMetroDelivery(action: String?, deliveryEntityJson: String?): MetroEvent? {
         if (action.isNullOrBlank()) return null
@@ -133,7 +150,7 @@ object TransitIsland {
             if (json.isNotEmpty() && !json.contains("metro_qr_code", ignoreCase = true)) {
                 return null
             }
-            return MetroEvent(active = false, station = "", detail = "", topic = "completeService")
+            return MetroEvent(active = false, station = "", topic = "completeService")
         }
 
         if (action != "com.miui.servicedelivery.updateDataSet") return null
@@ -141,35 +158,74 @@ object TransitIsland {
         if (json.contains("metro_education", ignoreCase = true)) return null
 
         val topic = extractJsonString(json, "topicName") ?: "metro_qr_code"
-        val station = extractJsonString(json, "stationName")
+        val station = extractJsonString(json, "locationName")
+            ?: extractJsonString(json, "stationName")
             ?: extractJsonString(json, "title")
             ?: extractJsonString(json, "cityName")
             ?: "地铁乘车码"
-        val detail = extractJsonString(json, "subTitle")
-            ?: extractJsonString(json, "content")
-            ?: "点击快速亮码进出站"
+
+        val unescaped = json.replace("\\\"", "\"")
+        val parsedLines = LINE_ENTRY_REGEX.findAll(unescaped)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(4)
+            .toList()
+        val linesSummary = parsedLines.joinToString(" · ")
+        val lineColor = COLOR_ENTRY_REGEX.find(unescaped)?.groupValues?.getOrNull(1).orEmpty()
+
+        val intentUri = extractJsonString(unescaped, "intentContent").orEmpty()
+        val nativePkg = extractJsonString(unescaped, "pkgName").orEmpty()
+        val detail = linesSummary.ifEmpty {
+            extractJsonString(json, "subTitle")
+                ?: extractJsonString(json, "content")
+                ?: "点击快速亮码进出站"
+        }
 
         return MetroEvent(
             active = true,
             station = station.take(16),
-            detail = detail.take(28),
+            lines = linesSummary.take(30),
+            lineColor = if (HEX_COLOR_REGEX.matches(lineColor)) lineColor else "",
+            detail = detail.take(36),
             topic = topic,
+            intentUri = intentUri,
+            nativePkg = nativePkg,
         )
     }
 
-    /** 对应乘车码提供方的拉起 URI（无通用 URI 时返回 null，由宿主退回按包名启动）。 */
+    /** 胶囊右侧紧凑线路文本（例如 `2号线 · 4号线` -> `2/4号线`），无线路时退回 `乘车码`。 */
+    fun compactCapsuleLines(lines: String): String {
+        val parts = lines.split("·", "/", ",", "、").map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return "乘车码"
+        if (parts.size == 1) return parts.first().take(8)
+        val allNumbered = parts.all { it.endsWith("号线") && it.length <= 5 }
+        return if (allNumbered) {
+            parts.joinToString("/") { it.removeSuffix("号线") } + "号线"
+        } else {
+            parts.first().take(8)
+        }.take(10)
+    }
+
+    /** 校验十六进制颜色，不合法时返回默认品牌蓝。 */
+    fun resolveAccentColor(lineColor: String?): String =
+        if (lineColor != null && HEX_COLOR_REGEX.matches(lineColor)) lineColor else "#1677FF"
+
+    /** 对应乘车码提供方的拉起 URI（微信乘车码走负一屏小爱小程序能力，此处返回 null）。 */
     fun metroProviderUri(provider: String): String? = when (provider) {
         PROVIDER_ALIPAY -> "alipays://platformapi/startapp?appId=200011235"
+        PROVIDER_WALLET -> "intent://tsmclient.mi.com/swiping?event_source=double_click_power&card_group_id=1&from=com.xiaomi.aireco#Intent;scheme=https;package=com.miui.tsmclient;end"
         PROVIDER_UNIONPAY -> "upwallet://rn/rnhtmlridingcode"
         else -> null
     }
 
     /** 乘车码提供方的兜底包名。 */
-    fun metroProviderPackage(provider: String): String = when (provider) {
+    fun metroProviderPackage(provider: String, nativePkg: String = ""): String = when (provider) {
+        PROVIDER_AUTO -> nativePkg.ifBlank { "com.eg.android.AlipayGphone" }
         PROVIDER_ALIPAY -> "com.eg.android.AlipayGphone"
-        PROVIDER_WALLET -> "com.mipay.wallet"
-        PROVIDER_UNIONPAY -> "com.unionpay"
         PROVIDER_WECHAT -> "com.tencent.mm"
+        PROVIDER_WALLET -> "com.miui.tsmclient"
+        PROVIDER_UNIONPAY -> "com.unionpay"
         else -> "com.eg.android.AlipayGphone"
     }
 
@@ -188,7 +244,7 @@ object TransitIsland {
     }
 
     private fun extractJsonString(json: String, key: String): String? {
-        val m = Regex("\"$key\"\\s*:\\s*\"([^\"]{1,64})\"").find(json) ?: return null
+        val m = Regex("\"$key\"\\s*:\\s*\"([^\"]{1,256})\"").find(json) ?: return null
         val v = m.groupValues[1].trim()
         return v.ifEmpty { null }
     }
