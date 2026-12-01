@@ -287,6 +287,33 @@ object FpCustomGlyphs {
             }
         }.build()
     }
+
+    /** 验证码超级岛（24×24）：圆角安全盾牌内嵌水平验证码三点。 */
+    val OtpShield: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Fp.OtpShield",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                fill = SolidColor(Color.Black),
+                pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd,
+            ) {
+                moveTo(12f, 2.5f)
+                lineTo(19.5f, 5.5f)
+                lineTo(19.5f, 11.4f)
+                curveTo(19.5f, 16.4f, 16.3f, 20.3f, 12f, 21.8f)
+                curveTo(7.7f, 20.3f, 4.5f, 16.4f, 4.5f, 11.4f)
+                lineTo(4.5f, 5.5f)
+                close()
+                circle(8.6f, 12f, 1.35f)
+                circle(12f, 12f, 1.35f)
+                circle(15.4f, 12f, 1.35f)
+            }
+        }.build()
+    }
 }
 
 private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float) {

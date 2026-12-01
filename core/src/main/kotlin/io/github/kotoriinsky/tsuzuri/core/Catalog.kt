@@ -144,6 +144,9 @@ object Catalog {
     /** 实时更新上岛：将 Android 16/17 标准 Live Updates（PromotedOngoing / ProgressStyle）映射为 HyperOS 超级岛。 */
     const val LIVE_UPDATES_ISLAND = LiveUpdatesBridge.KEY
 
+    /** 验证码超级岛：提取通知中的中英文验证码，自动复制并上岛展示。契约见 [OtpIsland]。 */
+    const val OTP_ISLAND = OtpIsland.KEY
+
     /** 多语种端侧 OCR（PP-OCRv6 ONNX）：独立可选推理组件 + Tiny/Small/Medium 三档按需加速下载。 */
     const val ONNX_OCR = "onnx_ocr"
 
@@ -1854,6 +1857,38 @@ object Catalog {
             scope = listOf(ScopeTarget.SYSTEM_UI),
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
+        ),
+
+        FeatureSpec(
+            key = OTP_ISLAND,
+            group = FeatureGroup.CLIPBOARD,
+            scope = listOf(ScopeTarget.SYSTEM_UI),
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
+            prefs = listOf(
+                PrefSpec.Toggle(
+                    key = p(OTP_ISLAND, OtpIsland.PREF_AUTO_COPY),
+                    labelKey = "pref.otp_island.auto_copy",
+                    hintKey = "pref.otp_island.auto_copy.hint",
+                    default = OtpIsland.DEFAULT_AUTO_COPY,
+                ),
+                PrefSpec.Toggle(
+                    key = p(OTP_ISLAND, OtpIsland.PREF_DISMISS_ORIGIN),
+                    labelKey = "pref.otp_island.dismiss_origin",
+                    hintKey = "pref.otp_island.dismiss_origin.hint",
+                    default = OtpIsland.DEFAULT_DISMISS_ORIGIN,
+                ),
+                PrefSpec.Slider(
+                    key = p(OTP_ISLAND, OtpIsland.PREF_TIMEOUT_SEC),
+                    labelKey = "pref.otp_island.timeout_sec",
+                    default = OtpIsland.DEFAULT_TIMEOUT_SEC,
+                    min = OtpIsland.MIN_TIMEOUT_SEC,
+                    max = OtpIsland.MAX_TIMEOUT_SEC,
+                    steps = 10,
+                    unit = "秒",
+                    recommended = 30f..90f,
+                ),
+            ),
         ),
 
         FeatureSpec(

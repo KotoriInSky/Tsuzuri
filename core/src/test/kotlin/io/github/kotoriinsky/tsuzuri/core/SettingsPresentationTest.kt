@@ -75,7 +75,7 @@ class SettingsPresentationTest {
             setOf(
                 Catalog.PASSCODE_ISLAND, Catalog.PICKUP_ISLAND, Catalog.SUGGESTION_CAPSULE,
                 Catalog.CONTEXT_INSTALL, Catalog.CONTEXT_MUSIC, Catalog.CONTEXT_SCREEN_ON,
-                Catalog.CONTEXT_BG_MUTE, Catalog.LIVE_UPDATES_ISLAND,
+                Catalog.CONTEXT_BG_MUTE, Catalog.LIVE_UPDATES_ISLAND, Catalog.OTP_ISLAND,
             ),
             grouped.getValue(FeatureGroup.CLIPBOARD).map { it.key }.toSet(),
         )

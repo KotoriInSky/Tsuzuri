@@ -43,6 +43,7 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland.PickupIslandHost
 import io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland.PickupIslandTrigger
 import io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland.PickupReturnServer
 import io.github.kotoriinsky.tsuzuri.hook.feature.liveupdates.LiveUpdatesIslandFeature
+import io.github.kotoriinsky.tsuzuri.hook.feature.otpisland.OtpIslandFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.shareorder.ShareOrder
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.ListenPickerFilter
 import io.github.kotoriinsky.tsuzuri.hook.feature.cleanstatusbar.CleanStatusBarFeature
@@ -111,6 +112,7 @@ object HookRegistry {
         PickupIslandHost,
         PickupReturnServer,
         LiveUpdatesIslandFeature,
+        OtpIslandFeature,
         VpnHotspotSettingsFeature,
         VpnHotspotTetheringFeature,
         MultiFreeformWhitelist,

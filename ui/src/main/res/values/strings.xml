@@ -708,6 +708,14 @@
     <string name="feature_live_updates_island_title">Live Update 适配</string>
     <string name="feature_live_updates_island_summary">Android 实时活动通知映射到超级岛</string>
 
+    <string name="feature_otp_island_title">验证码上岛</string>
+    <string name="feature_otp_island_summary">提取通知验证码，自动复制并上岛展示</string>
+    <string name="pref_otp_island_auto_copy">收到即复制</string>
+    <string name="pref_otp_island_auto_copy_hint">收到验证码后自动写入剪贴板</string>
+    <string name="pref_otp_island_dismiss_origin">复制后清除原通知</string>
+    <string name="pref_otp_island_dismiss_origin_hint">点岛上复制后顺手划掉原通知</string>
+    <string name="pref_otp_island_timeout_sec">自动消失时长</string>
+
     <!-- 完美状态栏（clean_statusbar）：演示模式 + 藏通知图标 -->
     <string name="feature_clean_statusbar_title">完美状态栏</string>
     <string name="feature_clean_statusbar_summary">仅留时间与满电，隐藏多余图标</string>

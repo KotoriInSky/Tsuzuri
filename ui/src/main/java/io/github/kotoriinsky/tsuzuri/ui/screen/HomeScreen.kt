@@ -146,7 +146,12 @@ fun HomeScreen(padding: PaddingValues, navigate: (Dest) -> Unit) {
 }
 
 /** 主动智能分区里直接列在首页、不收进「场景建议」的特性（按展示顺序）。 */
-internal val PROACTIVE_TOP_KEYS: List<String> = listOf(Catalog.PASSCODE_ISLAND, Catalog.PICKUP_ISLAND, Catalog.LIVE_UPDATES_ISLAND)
+internal val PROACTIVE_TOP_KEYS: List<String> = listOf(
+    Catalog.PASSCODE_ISLAND,
+    Catalog.PICKUP_ISLAND,
+    Catalog.OTP_ISLAND,
+    Catalog.LIVE_UPDATES_ISLAND,
+)
 
 /** 归入「完美小部件」聚合页的特性键（第一位用作首页占位锚点）。 */
 internal val WIDGET_FEATURE_KEYS: List<String> = listOf(
