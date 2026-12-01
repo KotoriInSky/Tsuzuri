@@ -116,7 +116,7 @@ internal object BgAudioMuteSuggestion : Feature(Catalog.require(Catalog.CONTEXT_
         val timeoutMs = CapsuleBehavior.effectiveAiTimeoutMs(HookRegistry.prefs(), 10_000L)
         val seconds = (timeoutMs / 1000L).toInt().coerceAtLeast(1)
         runCatching {
-            compat.show(id, ContextSuggestion.bgMuteTitle(bgLabel), bgPkg, null, null, seconds)
+            compat.show(id, ContextSuggestion.bgMuteTitle(bgLabel), bgPkg, null, BgAudioMuteController.ICON_DRAWABLE, seconds)
         }.onFailure { t ->
             if (activeCue?.id == id) activeCue = null
             hook?.log(Log.WARN, "[$TAG] 后台静音胶囊展示失败：${t.javaClass.simpleName}")

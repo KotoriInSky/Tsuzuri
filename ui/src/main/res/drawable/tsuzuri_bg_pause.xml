@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 后台音频暂停：胶囊（小爱 pkg_drawable 按名取）与超级岛（SystemUI 按名取）共用。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FF8B5CF6"
+        android:strokeWidth="2"
+        android:pathData="M12,2.75a9.25,9.25 0,1 1,0 18.5a9.25,9.25 0,1 1,0 -18.5z" />
+    <path
+        android:fillColor="#FF8B5CF6"
+        android:pathData="M8.5,8.25h2.3c0.55,0 1,0.45 1,1v5.5c0,0.55 -0.45,1 -1,1h-2.3c-0.55,0 -1,-0.45 -1,-1v-5.5c0,-0.55 0.45,-1 1,-1zM13.2,8.25h2.3c0.55,0 1,0.45 1,1v5.5c0,0.55 -0.45,1 -1,1h-2.3c-0.55,0 -1,-0.45 -1,-1v-5.5c0,-0.55 0.45,-1 1,-1z" />
+</vector>

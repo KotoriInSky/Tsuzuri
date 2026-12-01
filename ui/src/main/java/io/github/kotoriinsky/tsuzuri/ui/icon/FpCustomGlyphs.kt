@@ -233,6 +233,26 @@ object FpCustomGlyphs {
             }
         }.build()
     }
+
+    /** 后台音频暂停（24×24）：实心圆环内嵌双竖条暂停符。 */
+    val BgPause: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Fp.BgPause",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                fill = SolidColor(Color.Black),
+                pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd,
+            ) {
+                circle(12f, 12f, 9.5f)
+                roundRect(8.2f, 7.6f, 10.9f, 16.4f, 1.2f)
+                roundRect(13.1f, 7.6f, 15.8f, 16.4f, 1.2f)
+            }
+        }.build()
+    }
 }
 
 private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float) {

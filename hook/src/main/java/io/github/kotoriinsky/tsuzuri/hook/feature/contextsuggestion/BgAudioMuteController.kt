@@ -17,6 +17,7 @@ import android.graphics.Paint
 import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
+import android.media.session.MediaSessionManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -62,6 +63,12 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
     private const val RESTORE_KEY = "miui.focus.action_bg_mute_restore"
     private const val PIC_MUTE = "bg_mute_icon"
     private const val PIC_RESTORE = "bg_mute_restore"
+    private const val MODULE_PKG = "io.github.kotoriinsky.tsuzuri"
+    private const val ICON_NAME = "tsuzuri_bg_pause"
+
+    /** 小爱胶囊 pkg_drawable 的取值（「包名:资源名」），与超级岛共用同一张暂停图标。 */
+    const val ICON_DRAWABLE = "$MODULE_PKG:$ICON_NAME"
+
     private const val PLAYER_STATE_STARTED = 2
     private const val MONITOR_INTERVAL_MS = 500L
 
@@ -83,10 +90,11 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
     /** 当前这轮冲突已经弹过建议的组合，避免重复打扰；冲突结束时清除。 */
     private var lastSuggestedPair: Pair<Int, Int>? = null
 
-    /** 当前已临时静音的后台状态。 */
+    /** 当前已临时暂停/静音的后台状态。 */
     @Volatile private var mutedBgUid: Int = -1
     @Volatile private var mutedBgPkg: String? = null
     @Volatile private var mutedBgLabel: String? = null
+    @Volatile private var pausedBySession: Boolean = false
     @Volatile private var activeFgUid: Int = -1
     @Volatile private var fgSilentSinceMs: Long = 0L
 
@@ -143,10 +151,10 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
         val intRecv = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
-                    ACTION_RESTORE -> main.post { restoreMute("用户点击恢复") }
+                    ACTION_RESTORE -> main.post { restoreMute("用户点击继续", resumePlayback = true) }
                     Intent.ACTION_SCREEN_OFF -> main.post {
                         cancelPendingSuggestion(dismissCapsule = true)
-                        restoreMute("息屏自动恢复")
+                        restoreMute("息屏清理", resumePlayback = false)
                     }
                 }
             }
@@ -170,12 +178,14 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
     private fun onPlaybackUpdated(configs: List<AudioPlaybackConfiguration>) {
         val host = hostContext ?: return
 
-        // 1. 已处于临时静音期间：确保该 UID 新建或重连的播放器立即保持静音，并同步前台播音状态
+        // 1. 已处于临时暂停/静音期间：兜底静音模式需确保新建播放器保持 0f；同步检查恢复条件
         val curMutedUid = mutedBgUid
         if (curMutedUid >= 10_000) {
-            for (apc in configs) {
-                if (clientUidOf(apc) == curMutedUid) {
-                    setPlaybackVolume(apc, 0f)
+            if (!pausedBySession) {
+                for (apc in configs) {
+                    if (clientUidOf(apc) == curMutedUid) {
+                        setPlaybackVolume(apc, 0f)
+                    }
                 }
             }
             checkRestoreNow(configs)
@@ -235,21 +245,42 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
     private fun activateMute(bgUid: Int, bgPkg: String, bgLabel: String, fgUid: Int) {
         val host = hostContext ?: return
         cancelPendingSuggestion(dismissCapsule = false)
-        if (mutedBgUid >= 10_000 && mutedBgUid != bgUid) {
+        if (mutedBgUid >= 10_000 && mutedBgUid != bgUid && !pausedBySession) {
             applyUidVolume(mutedBgUid, 1.0f)
+        }
+        val bySession = controlMediaSession(host, bgPkg, pause = true)
+        if (!bySession) {
+            applyUidVolume(bgUid, 0f)
         }
         mutedBgUid = bgUid
         mutedBgPkg = bgPkg
         mutedBgLabel = bgLabel
+        pausedBySession = bySession
         activeFgUid = fgUid
         fgSilentSinceMs = 0L
 
-        applyUidVolume(bgUid, 0f)
-        showIsland(host, bgLabel)
+        showIsland(host, bgLabel, bySession)
         main.removeCallbacks(restoreMonitor)
         main.postDelayed(restoreMonitor, MONITOR_INTERVAL_MS)
-        hookCtx?.log(Log.INFO, "[$TAG] 已临时静音后台应用：$bgLabel ($bgPkg, uid=$bgUid), fgUid=$fgUid")
+        hookCtx?.log(
+            Log.INFO,
+            "[$TAG] 已临时${if (bySession) "暂停" else "静音(兜底)"}后台应用：$bgLabel ($bgPkg, uid=$bgUid), fgUid=$fgUid",
+        )
     }
+
+    /** 优先通过 MediaSessionManager 暂停或续播指定包名的媒体会话；返回是否命中并执行成功。 */
+    private fun controlMediaSession(context: Context, targetPkg: String, pause: Boolean): Boolean = runCatching {
+        val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return false
+        val sessions = msm.getActiveSessions(null)
+        val matched = sessions.filter { it.packageName == targetPkg }
+        if (matched.isEmpty()) return false
+        for (controller in matched) {
+            if (pause) controller.transportControls.pause() else controller.transportControls.play()
+        }
+        true
+    }.onFailure { t ->
+        hookCtx?.log(Log.WARN, "[$TAG] MediaSession 控制失败 pkg=$targetPkg pause=$pause：${t.javaClass.simpleName}")
+    }.getOrDefault(false)
 
     private val restoreMonitor = object : Runnable {
         override fun run() {
@@ -283,37 +314,50 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
 
         val power = host.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val keyguard = host.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val interactive = power?.isInteractive == true
+        val locked = keyguard?.isKeyguardLocked == true
         val shouldRestore = ContextSuggestion.shouldAutoRestoreBgMute(
             fgPlaying = fgPlaying,
             fgSilentForMs = silentMs,
             foregroundPkg = SystemUiEnv.foregroundPackage(),
             mutedPkg = mPkg,
-            interactive = power?.isInteractive == true,
-            locked = keyguard?.isKeyguardLocked == true,
+            interactive = interactive,
+            locked = locked,
         )
         if (shouldRestore) {
-            restoreMute("自动恢复(fgPlaying=$fgPlaying silentMs=$silentMs)")
+            // 息屏/锁屏时仅清理状态，不自动在口袋里恢复外放；前台停播或切回原应用时才自动续播
+            val resumePlayback = interactive && !locked
+            restoreMute("自动恢复(fgPlaying=$fgPlaying silentMs=$silentMs resume=$resumePlayback)", resumePlayback)
             return true
         }
         return false
     }
 
-    private fun restoreMute(reason: String) {
+    private fun restoreMute(reason: String, resumePlayback: Boolean = true) {
         main.removeCallbacks(restoreMonitor)
         val uid = mutedBgUid
         val pkg = mutedBgPkg
+        val wasSession = pausedBySession
         mutedBgUid = -1
         mutedBgPkg = null
         mutedBgLabel = null
+        pausedBySession = false
         activeFgUid = -1
         fgSilentSinceMs = 0L
         lastSuggestedPair = null
 
+        val host = hostContext
         if (uid >= 10_000) {
-            applyUidVolume(uid, 1.0f)
-            hookCtx?.log(Log.INFO, "[$TAG] 已恢复后台应用声音：$pkg (uid=$uid) reason=$reason")
+            if (wasSession) {
+                if (resumePlayback && host != null && !pkg.isNullOrBlank()) {
+                    controlMediaSession(host, pkg, pause = false)
+                }
+            } else {
+                applyUidVolume(uid, 1.0f)
+            }
+            hookCtx?.log(Log.INFO, "[$TAG] 已结束后台暂停：$pkg (uid=$uid, session=$wasSession, resume=$resumePlayback) reason=$reason")
         }
-        hostContext?.let { clearIsland(it) }
+        host?.let { clearIsland(it) }
     }
 
     private fun cancelPendingSuggestion(dismissCapsule: Boolean) {
@@ -418,17 +462,20 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
         }
     }
 
-    private fun showIsland(context: Context, appLabel: String) {
+    private fun showIsland(context: Context, appLabel: String, paused: Boolean) {
         runCatching {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "后台音频静音", NotificationManager.IMPORTANCE_LOW).apply {
+                NotificationChannel(CHANNEL, "后台音频暂停", NotificationManager.IMPORTANCE_LOW).apply {
                     setSound(null, null)
                     enableVibration(false)
                 },
             )
-            val icon = Icon.createWithBitmap(drawnMuteIcon())
-            val title = "已静音$appLabel"
+            val icon = moduleIcon(context) ?: Icon.createWithBitmap(drawnPauseIcon())
+            val title = if (paused) "已暂停$appLabel" else "已静音$appLabel"
+            val shortBadge = if (paused) "已暂停" else "已静音"
+            val subtitle = if (paused) "停播后自动续播" else "停播后自动恢复"
+            val actionLabel = if (paused) "继续" else "恢复"
             val restoreIntent = Intent(ACTION_RESTORE).setPackage(context.packageName)
             val restorePi = PendingIntent.getBroadcast(
                 context,
@@ -469,7 +516,7 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
                                         .put("picInfo", picture)
                                         .put("textInfo", JSONObject().put("title", "")),
                                 )
-                                .put("textInfo", JSONObject().put("title", "已静音")),
+                                .put("textInfo", JSONObject().put("title", shortBadge)),
                         )
                         .put("smallIslandArea", JSONObject().put("picInfo", picture)),
                 )
@@ -481,7 +528,7 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
                             JSONObject().put("type", 0).put("src", PIC_MUTE).put("srcDark", PIC_MUTE),
                         )
                         .put("title", title)
-                        .put("content", "停播后自动恢复"),
+                        .put("content", subtitle),
                 )
                 .put(
                     "actions",
@@ -489,7 +536,7 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
                         JSONObject()
                             .put("type", 2)
                             .put("action", RESTORE_KEY)
-                            .put("actionTitle", "恢复")
+                            .put("actionTitle", actionLabel)
                             .put("actionIntentType", 2)
                             .put("actionIntent", restoreIntent.toUri(Intent.URI_INTENT_SCHEME)),
                     ),
@@ -512,12 +559,12 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
             island.extras.putBundle(
                 "miui.focus.actions",
                 Bundle().apply {
-                    putParcelable(RESTORE_KEY, Notification.Action.Builder(icon, "恢复", restorePi).build())
+                    putParcelable(RESTORE_KEY, Notification.Action.Builder(icon, actionLabel, restorePi).build())
                 },
             )
             manager.notify(ISLAND_ID, island.build())
         }.onFailure { t ->
-            hookCtx?.log(Log.WARN, "[$TAG] 展示静音状态超级岛失败：${t.javaClass.simpleName}")
+            hookCtx?.log(Log.WARN, "[$TAG] 展示暂停状态超级岛失败：${t.javaClass.simpleName}")
         }
     }
 
@@ -528,35 +575,39 @@ internal object BgAudioMuteController : Feature(Catalog.require(Catalog.CONTEXT_
         }
     }
 
-    /** 简洁静音喇叭矢量图，用于超级岛图标。 */
-    private fun drawnMuteIcon(): Bitmap {
+    /** 模块 App 里的暂停矢量图（与小爱胶囊同一张）；取不到时退回现画的。 */
+    private fun moduleIcon(context: Context): Icon? = runCatching {
+        val res = context.packageManager.getResourcesForApplication(MODULE_PKG)
+        @Suppress("DiscouragedApi")
+        val id = res.getIdentifier(ICON_NAME, "drawable", MODULE_PKG)
+        if (id == 0) return@runCatching null
+        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+        res.getDrawable(id, null).apply { setBounds(0, 0, 96, 96) }.draw(Canvas(bitmap))
+        Icon.createWithBitmap(bitmap)
+    }.getOrNull()
+
+    /** 兜底自绘暂停圆环图标（紫色圆环 + 双竖条）。 */
+    private fun drawnPauseIcon(): Bitmap {
         val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(165, 132, 255)
-            strokeWidth = 7f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(139, 92, 246)
+            strokeWidth = 8f
             style = Paint.Style.STROKE
         }
-        val body = android.graphics.Path().apply {
-            moveTo(22f, 38f)
-            lineTo(36f, 38f)
-            lineTo(54f, 22f)
-            lineTo(54f, 74f)
-            lineTo(36f, 58f)
-            lineTo(22f, 58f)
-            close()
+        canvas.drawCircle(48f, 48f, 36f, ring)
+        val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(139, 92, 246)
+            style = Paint.Style.FILL
         }
-        canvas.drawPath(body, paint)
-        canvas.drawLine(64f, 36f, 82f, 60f, paint)
-        canvas.drawLine(82f, 36f, 64f, 60f, paint)
+        canvas.drawRoundRect(33f, 32f, 43f, 64f, 4f, 4f, bar)
+        canvas.drawRoundRect(53f, 32f, 63f, 64f, 4f, 4f, bar)
         return bitmap
     }
 
     override fun uninstall() {
         main.removeCallbacksAndMessages(null)
-        restoreMute("模块卸载/关闭")
+        restoreMute("模块卸载/关闭", resumePlayback = false)
         playbackCallback?.let { cb -> runCatching { audioManager?.unregisterAudioPlaybackCallback(cb) } }
         playbackCallback = null
         val host = hostContext

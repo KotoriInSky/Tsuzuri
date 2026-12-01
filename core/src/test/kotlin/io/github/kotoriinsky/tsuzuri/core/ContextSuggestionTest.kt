@@ -88,7 +88,7 @@ class ContextSuggestionTest {
         assertEquals(null, ContextSuggestion.pickBackgroundAudioToMute(listOf(fg, notif, sys), foregroundUid = 10201))
         assertEquals(null, ContextSuggestion.pickBackgroundAudioToMute(listOf(bg), foregroundUid = 10201))
         assertEquals(null, ContextSuggestion.pickBackgroundAudioToMute(listOf(fg, bg), foregroundUid = 10201, alreadyMutedUid = 10202))
-        assertEquals("静音网易云音乐", ContextSuggestion.bgMuteTitle("网易云音乐"))
+        assertEquals("暂停网易云音乐", ContextSuggestion.bgMuteTitle("网易云音乐"))
     }
 
     @Test

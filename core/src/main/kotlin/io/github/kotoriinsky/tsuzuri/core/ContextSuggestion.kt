@@ -24,7 +24,7 @@ object ContextSuggestion {
     /** 仅关注媒体（USAGE_MEDIA=1）与游戏（USAGE_GAME=14）播放流，排除铃声、通知、导航语音与系统音效。 */
     fun isMediaOrGameUsage(usage: Int): Boolean = usage == 1 || usage == 14
 
-    fun bgMuteTitle(applicationName: String): String = "静音$applicationName"
+    fun bgMuteTitle(applicationName: String): String = "暂停$applicationName"
 
     /**
      * 多声道同播冲突判定：前台应用正在播媒体/游戏，且存在另一个第三方后台应用也在播媒体/游戏时，
