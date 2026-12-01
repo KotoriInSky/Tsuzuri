@@ -1854,7 +1854,7 @@ object Catalog {
         FeatureSpec(
             key = LIVE_UPDATES_ISLAND,
             group = FeatureGroup.CLIPBOARD,
-            scope = listOf(ScopeTarget.SYSTEM_UI),
+            scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.SYSTEM_SERVER),
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
         ),
