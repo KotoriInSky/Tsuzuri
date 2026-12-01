@@ -200,7 +200,7 @@ internal object LiveUpdatesIslandFeature : Feature(Catalog.require(Catalog.LIVE_
         runCatching {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "实时更新上岛", NotificationManager.IMPORTANCE_LOW).apply {
+                NotificationChannel(CHANNEL, "Live Update 适配", NotificationManager.IMPORTANCE_LOW).apply {
                     setSound(null, null)
                     enableVibration(false)
                 },
