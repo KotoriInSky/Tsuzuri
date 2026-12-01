@@ -68,6 +68,7 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
                     .putExtra(TransitIsland.EXTRA_METRO_STATION, event.station)
                     .putExtra(TransitIsland.EXTRA_METRO_LINES, event.lines)
                     .putExtra(TransitIsland.EXTRA_METRO_LINE_COLOR, event.lineColor)
+                    .putExtra(TransitIsland.EXTRA_METRO_LINE_ITEMS, TransitIsland.encodeLineItems(event.lineItems))
                     .putExtra(TransitIsland.EXTRA_METRO_DETAIL, event.detail)
                     .putExtra(TransitIsland.EXTRA_METRO_TOPIC, event.topic)
                     .putExtra(TransitIsland.EXTRA_METRO_INTENT_URI, event.intentUri)

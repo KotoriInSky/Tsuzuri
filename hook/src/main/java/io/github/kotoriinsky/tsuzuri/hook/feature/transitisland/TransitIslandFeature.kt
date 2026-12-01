@@ -10,6 +10,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
@@ -18,6 +22,7 @@ import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import android.view.View
 import android.widget.RemoteViews
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
@@ -309,7 +314,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         host: Context,
         station: String,
         lines: String,
-        lineColor: String,
+        lineItems: List<TransitIsland.LineBadge>,
         detail: String,
     ) {
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
@@ -321,10 +326,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         ) ?: TransitIsland.DEFAULT_PROVIDER
         val providerPkg = TransitIsland.metroProviderPackage(provider, lastMetroNativePkg)
         val icon = resolveAppIcon(host, providerPkg)
+        val appBitmap = resolveAppBitmap(host, providerPkg)
         val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO)
         val rightCapsule = TransitIsland.compactCapsuleLines(lines)
-        val accentHex = TransitIsland.resolveAccentColor(lineColor)
-        val cardTitle = if (lines.isNotBlank()) "$station · 乘车码" else station
         val cardSubtitle = lines.ifBlank { detail }
 
         val bigIsland = JSONObject()
@@ -355,8 +359,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     .put("type", 0)
                     .put("action", ACTION_METRO_OPEN)
                     .put("actionTitle", "亮码")
-                    .put("actionBgColor", accentHex)
-                    .put("actionBgColorDark", accentHex)
+                    .put("actionBgColor", "#1677FF")
+                    .put("actionBgColorDark", "#1677FF")
                     .put("actionTitleColor", "#FFFFFF")
                     .put("actionTitleColorDark", "#FFFFFF"),
             )
@@ -378,7 +382,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .put("notifyId", "com.android.systemui.$CHANNEL.$METRO_ISLAND_ID")
             .put("content", cardSubtitle)
             .put("ticker", "$station · $rightCapsule")
-            .put("aodTitle", cardTitle)
+            .put("aodTitle", station)
             .put("tickerPic", PIC_METRO)
             .put("tickerPicDark", PIC_METRO)
             .put("aodPic", PIC_METRO)
@@ -395,10 +399,19 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 "iconTextInfo",
                 JSONObject()
                     .put("animIconInfo", JSONObject().put("type", 0).put("src", PIC_METRO).put("srcDark", PIC_METRO))
-                    .put("title", cardTitle)
+                    .put("title", station)
                     .put("content", cardSubtitle),
             )
             .put("textButton", btnArr)
+
+        val customExpandRv = buildMetroExpandRemoteViews(
+            host = host,
+            station = station,
+            lineItems = lineItems,
+            appBitmap = appBitmap,
+            openPi = openPi,
+            closePi = closePi,
+        )
 
         val pics = Bundle().apply { putParcelable(PIC_METRO, icon) }
         val focusExtras = Bundle().apply {
@@ -407,11 +420,15 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             putBundle("miui.focus.pics", pics)
             putBundle("miui.focus.actions", actionBundle)
             putString("miui.targetPkg", providerPkg)
+            if (customExpandRv != null) {
+                putParcelable("miui.focus.rv", customExpandRv)
+                putParcelable("miui.focus.rv.island.expand", customExpandRv)
+            }
         }
 
         val notif = Notification.Builder(host, CHANNEL)
             .setSmallIcon(icon)
-            .setContentTitle(cardTitle)
+            .setContentTitle(station)
             .setContentText(cardSubtitle)
             .setContentIntent(openPi)
             .setAutoCancel(false)
@@ -425,10 +442,92 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 main.postDelayed(metroExpireRunnable, METRO_AUTO_EXPIRE_MS)
                 hookCtx?.log(
                     Log.INFO,
-                    "$TAG: 已挂出地铁乘车码岛 station=$station lines=$lines color=$accentHex provider=$provider",
+                    "$TAG: 已挂出地铁乘车码岛 station=$station badges=${lineItems.size} customRv=${customExpandRv != null} provider=$provider",
                 )
             }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁乘车码岛失败", it) }
+    }
+
+    private fun buildMetroExpandRemoteViews(
+        host: Context,
+        station: String,
+        lineItems: List<TransitIsland.LineBadge>,
+        appBitmap: Bitmap?,
+        openPi: PendingIntent,
+        closePi: PendingIntent,
+    ): RemoteViews? = runCatching {
+        val modPkg = "io.github.kotoriinsky.tsuzuri"
+        val modCtx = host.createPackageContext(modPkg, Context.CONTEXT_IGNORE_SECURITY)
+        val res = modCtx.resources
+        val layoutId = res.getIdentifier("tsuzuri_metro_island_expand", "layout", modPkg)
+        if (layoutId == 0) return null
+
+        val stationId = res.getIdentifier("tsuzuri_metro_station", "id", modPkg)
+        val iconId = res.getIdentifier("tsuzuri_metro_app_icon", "id", modPkg)
+        val stripId = res.getIdentifier("tsuzuri_metro_lines_strip", "id", modPkg)
+        val btnOpenId = res.getIdentifier("tsuzuri_metro_btn_open", "id", modPkg)
+        val btnCloseId = res.getIdentifier("tsuzuri_metro_btn_close", "id", modPkg)
+
+        val rv = RemoteViews(modPkg, layoutId)
+        rv.setTextViewText(stationId, station)
+        if (appBitmap != null) {
+            rv.setImageViewBitmap(iconId, appBitmap)
+        }
+        if (lineItems.isNotEmpty()) {
+            val strip = renderLineBadgesStrip(host.resources.displayMetrics.density, lineItems)
+            rv.setImageViewBitmap(stripId, strip)
+            rv.setViewVisibility(stripId, View.VISIBLE)
+        } else {
+            rv.setViewVisibility(stripId, View.GONE)
+        }
+        rv.setOnClickPendingIntent(btnOpenId, openPi)
+        rv.setOnClickPendingIntent(btnCloseId, closePi)
+        rv
+    }.onFailure {
+        hookCtx?.log(Log.WARN, "$TAG: 构造方案 B 展开态 RemoteViews 失败，退回官方模板", it)
+    }.getOrNull()
+
+    /** 用 Canvas 矢量高清绘制横排多色地铁线路圆角胶囊条。 */
+    private fun renderLineBadgesStrip(density: Float, items: List<TransitIsland.LineBadge>): Bitmap {
+        val d = density.coerceAtLeast(2f)
+        val heightPx = (26f * d).toInt()
+        val padH = 8f * d
+        val gap = 6f * d
+        val radius = 6f * d
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 12f * d
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+
+        val widths = items.map { item -> textPaint.measureText(item.name) + padH * 2f }
+        val totalW = (widths.sum() + gap * (items.size - 1).coerceAtLeast(0) + 2f * d)
+            .toInt()
+            .coerceIn((60f * d).toInt(), (320f * d).toInt())
+
+        val bmp = Bitmap.createBitmap(totalW, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val fm = textPaint.fontMetrics
+        val baseline = heightPx / 2f - (fm.ascent + fm.descent) / 2f
+        val rect = RectF()
+        var x = 0f
+
+        for (i in items.indices) {
+            val item = items[i]
+            val w = widths[i]
+            if (x + w > totalW && i > 0) break
+            val hex = TransitIsland.resolveAccentColor(item.color)
+            bgPaint.color = runCatching { Color.parseColor(hex) }.getOrDefault(0xFF1677FF.toInt())
+            rect.set(x, 1f * d, (x + w).coerceAtMost(totalW.toFloat()), heightPx - 1f * d)
+            canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+            textPaint.color = if (TransitIsland.isLightHexColor(hex)) 0xFF111111.toInt() else Color.WHITE
+            canvas.drawText(item.name, x + padH, baseline, textPaint)
+            x += w + gap
+        }
+        return bmp
     }
 
     private fun registerReceivers(host: Context) {
@@ -459,11 +558,16 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         ?.takeIf { it.isNotBlank() } ?: "地铁乘车码"
                     val lines = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINES).orEmpty().trim()
                     val lineColor = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINE_COLOR).orEmpty().trim()
+                    val lineItems = TransitIsland.decodeLineItems(
+                        encoded = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINE_ITEMS),
+                        fallbackLines = lines,
+                        fallbackColor = lineColor,
+                    )
                     val detail = intent.getStringExtra(TransitIsland.EXTRA_METRO_DETAIL)
                         ?.takeIf { it.isNotBlank() } ?: "点击快速亮码进出站"
                     lastMetroIntentUri = intent.getStringExtra(TransitIsland.EXTRA_METRO_INTENT_URI).orEmpty().trim()
                     lastMetroNativePkg = intent.getStringExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG).orEmpty().trim()
-                    postMetroIsland(host, station, lines, lineColor, detail)
+                    postMetroIsland(host, station, lines, lineItems, detail)
                 }
             }
             runCatching {
@@ -612,19 +716,20 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         nm.createNotificationChannel(ch)
     }
 
+    private fun resolveAppBitmap(host: Context, pkg: String): Bitmap? = runCatching {
+        val d = host.packageManager.getApplicationIcon(pkg)
+        val size = 96
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        d.setBounds(0, 0, size, size)
+        d.draw(canvas)
+        bmp
+    }.getOrNull()
+
     private fun resolveAppIcon(host: Context, pkg: String): Icon {
         appIconCache[pkg]?.let { return it }
-        val icon = runCatching {
-            val d = host.packageManager.getApplicationIcon(pkg)
-            val size = 96
-            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            d.setBounds(0, 0, size, size)
-            d.draw(canvas)
-            Icon.createWithBitmap(bmp)
-        }.getOrElse {
-            Icon.createWithResource(host, android.R.drawable.ic_menu_directions)
-        }
+        val icon = resolveAppBitmap(host, pkg)?.let { Icon.createWithBitmap(it) }
+            ?: Icon.createWithResource(host, android.R.drawable.ic_menu_directions)
         if (appIconCache.size > 16) appIconCache.clear()
         appIconCache[pkg] = icon
         return icon

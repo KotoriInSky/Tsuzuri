@@ -44,6 +44,8 @@ object TransitIsland {
     const val EXTRA_METRO_STATION = "station"
     const val EXTRA_METRO_LINES = "lines"
     const val EXTRA_METRO_LINE_COLOR = "line_color"
+    /** 编码后的多条线路及颜色列表：`2号线|#8CC220;7号线|#FF6900`。 */
+    const val EXTRA_METRO_LINE_ITEMS = "line_items"
     const val EXTRA_METRO_DETAIL = "detail"
     const val EXTRA_METRO_TOPIC = "topic"
     const val EXTRA_METRO_INTENT_URI = "intent_uri"
@@ -83,11 +85,17 @@ object TransitIsland {
         val isTransit: Boolean,
     )
 
+    data class LineBadge(
+        val name: String,
+        val color: String,
+    )
+
     data class MetroEvent(
         val active: Boolean,
         val station: String,
         val lines: String = "",
         val lineColor: String = "",
+        val lineItems: List<LineBadge> = emptyList(),
         val detail: String = "",
         val topic: String = "",
         val intentUri: String = "",
@@ -176,19 +184,24 @@ object TransitIsland {
                 .toList()
         }.orEmpty()
 
-        val parsedLines = if (kvEntries.isNotEmpty()) {
-            kvEntries.map { it.first }.distinct().take(4)
+        val parsedItems = if (kvEntries.isNotEmpty()) {
+            kvEntries.distinctBy { it.first }.take(6).map { LineBadge(it.first, it.second) }
         } else {
-            LINE_ENTRY_REGEX.findAll(unescaped)
+            val names = LINE_ENTRY_REGEX.findAll(unescaped)
                 .map { it.groupValues[1].trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
-                .take(4)
+                .take(6)
                 .toList()
+            val colors = COLOR_ENTRY_REGEX.findAll(unescaped)
+                .map { it.groupValues[1].trim() }
+                .toList()
+            names.mapIndexed { idx, name ->
+                LineBadge(name, colors.getOrNull(idx) ?: "#1677FF")
+            }
         }
-        val linesSummary = parsedLines.joinToString(" · ")
-        val lineColor = kvEntries.firstOrNull()?.second
-            ?: COLOR_ENTRY_REGEX.find(unescaped)?.groupValues?.getOrNull(1).orEmpty()
+        val linesSummary = parsedItems.take(4).joinToString(" · ") { it.name }
+        val lineColor = parsedItems.firstOrNull()?.color.orEmpty()
 
         val intentUri = extractJsonString(unescaped, "intentContent").orEmpty()
         val nativePkg = extractJsonString(unescaped, "pkgName").orEmpty()
@@ -203,11 +216,44 @@ object TransitIsland {
             station = station.take(16),
             lines = linesSummary.take(30),
             lineColor = if (HEX_COLOR_REGEX.matches(lineColor)) lineColor else "",
+            lineItems = parsedItems,
             detail = detail.take(36),
             topic = topic,
             intentUri = intentUri,
             nativePkg = nativePkg,
         )
+    }
+
+    /** 序列化多条线路徽章用于跨进程 Intent 传递。 */
+    fun encodeLineItems(items: List<LineBadge>): String =
+        items.take(6).joinToString(";") { "${it.name.replace("|", "").replace(";", "")}|${resolveAccentColor(it.color)}" }
+
+    /** 反序列化线路徽章列表；若缺失则从 `lines` + `lineColor` 兜底构造。 */
+    fun decodeLineItems(encoded: String?, fallbackLines: String = "", fallbackColor: String = ""): List<LineBadge> {
+        val raw = encoded?.trim().orEmpty()
+        if (raw.isNotEmpty()) {
+            val parsed = raw.split(";").mapNotNull { seg ->
+                val parts = seg.split("|")
+                val name = parts.getOrNull(0)?.trim().orEmpty()
+                if (name.isEmpty()) return@mapNotNull null
+                val color = resolveAccentColor(parts.getOrNull(1)?.trim())
+                LineBadge(name, color)
+            }.take(6)
+            if (parsed.isNotEmpty()) return parsed
+        }
+        val names = fallbackLines.split("·", "/", ",", "、").map { it.trim() }.filter { it.isNotEmpty() }.take(6)
+        val color = resolveAccentColor(fallbackColor)
+        return names.map { LineBadge(it, color) }
+    }
+
+    /** 按感知亮度判断背景色是否偏亮（偏亮用深字 #111111，偏暗用白字 #FFFFFF）。 */
+    fun isLightHexColor(hex: String): Boolean {
+        if (!HEX_COLOR_REGEX.matches(hex)) return false
+        val r = hex.substring(1, 3).toInt(16)
+        val g = hex.substring(3, 5).toInt(16)
+        val b = hex.substring(5, 7).toInt(16)
+        val luma = 0.299 * r + 0.587 * g + 0.114 * b
+        return luma >= 168.0
     }
 
     /** 胶囊右侧紧凑线路文本（例如 `2号线 · 4号线` -> `2/4号线`），无线路时退回 `乘车码`。 */
