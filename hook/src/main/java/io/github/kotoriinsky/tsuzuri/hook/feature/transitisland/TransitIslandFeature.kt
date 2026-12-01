@@ -473,22 +473,24 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         rightMaxPx: Int,
         fadePx: Int,
     ) {
-        val views = getWindowManagerViews()
+        val islandRoots = getDynamicIslandRoots()
         var matched = 0
-        for (root in views) {
-            val name = root.javaClass.name
-            if (!name.contains("Island", ignoreCase = true) && !name.contains("Focus", ignoreCase = true)) continue
+        for (root in islandRoots) {
             walkTextViews(root) { tv ->
                 // 只作用于小米胶囊态专用的 TimerTextEffectView，绝不压缩展开态大岛标题
                 if (!tv.javaClass.name.contains("TimerTextEffectView")) return@walkTextViews
-                val text = tv.text?.toString()?.trim().orEmpty()
-                if (text.isEmpty()) return@walkTextViews
-                val limitPx = when {
-                    text == leftText -> leftMaxPx
-                    text == rightText -> rightMaxPx
+                val raw = tv.text?.toString()?.trim().orEmpty()
+                if (raw.isEmpty()) return@walkTextViews
+                val cleanRaw = raw.trimEnd('…', '.')
+                val (fullText, limitPx) = when {
+                    raw == leftText || (cleanRaw.length >= 2 && leftText.startsWith(cleanRaw)) -> leftText to leftMaxPx
+                    raw == rightText || (cleanRaw.length >= 2 && rightText.startsWith(cleanRaw)) -> rightText to rightMaxPx
                     else -> return@walkTextViews
                 }
-                val measured = tv.paint.measureText(text)
+                if (raw != fullText) {
+                    tv.text = fullText
+                }
+                val measured = tv.paint.measureText(fullText)
                 if (measured > limitPx) {
                     tv.maxWidth = limitPx
                     tv.isSingleLine = true
@@ -507,12 +509,25 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         }
     }
 
-    private fun getWindowManagerViews(): List<View> = runCatching {
+    private fun getDynamicIslandRoots(): List<View> = runCatching {
         val wmgCls = Class.forName("android.view.WindowManagerGlobal")
         val instance = wmgCls.getMethod("getInstance").invoke(null)
-        val field = wmgCls.getDeclaredField("mViews").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        (field.get(instance) as? List<View>)?.toList().orEmpty()
+        val views = wmgCls.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as? List<*>
+            ?: return emptyList()
+        val params = wmgCls.getDeclaredField("mParams").apply { isAccessible = true }.get(instance) as? List<*>
+            ?: return emptyList()
+        buildList {
+            for (i in views.indices) {
+                val root = views[i] as? View ?: continue
+                val lp = params.getOrNull(i) as? android.view.WindowManager.LayoutParams ?: continue
+                val title = lp.title?.toString().orEmpty()
+                if (title.contains("DynamicIsland", ignoreCase = true) ||
+                    title.contains("Island", ignoreCase = true)
+                ) {
+                    add(root)
+                }
+            }
+        }
     }.getOrDefault(emptyList())
 
     private fun walkTextViews(view: View, onTextView: (TextView) -> Unit) {
