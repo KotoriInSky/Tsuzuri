@@ -80,7 +80,7 @@ internal object CleanStatusBarFeature : Feature(Catalog.require(Catalog.CLEAN_ST
         hookCtx = ctx
         val missing = ArrayList<String>()
 
-        // ① 演示模式进出
+        // ① 演示模式进出 + 模块自有命令内存放行（不篡改系统全局设置 sysui_demo_allowed）
         val demo = runCatching { ctx.classLoader.loadClass(DEMO_CONTROLLER) }.getOrNull()
         for (name in listOf("enterDemoMode", "exitDemoMode")) {
             val m = demo?.declaredMethods?.firstOrNull { it.name == name && it.parameterTypes.isEmpty() }
@@ -91,6 +91,42 @@ internal object CleanStatusBarFeature : Feature(Catalog.require(Catalog.CLEAN_ST
                 if (!inDemo) owner = null
                 main.post { refreshIcons() }
                 r
+            })
+        }
+        val dispatchDemo = demo?.declaredMethods?.firstOrNull {
+            it.name == "dispatchDemoCommand" && it.parameterTypes.size == 2
+        }
+        if (dispatchDemo == null) {
+            missing.add("$DEMO_CONTROLLER#dispatchDemoCommand")
+        } else {
+            val trackerField = runCatching { demo.getDeclaredField("tracker").apply { isAccessible = true } }.getOrNull()
+            val availField = trackerField?.type?.let { t ->
+                runCatching {
+                    var c: Class<*>? = t
+                    var f: java.lang.reflect.Field? = null
+                    while (c != null && f == null) {
+                        f = runCatching { c!!.getDeclaredField("isDemoModeAvailable").apply { isAccessible = true } }.getOrNull()
+                        c = c.superclass
+                    }
+                    f
+                }.getOrNull()
+            }
+            track(ctx.module.hook(dispatchDemo).intercept { chain ->
+                val ctrl = chain.thisObject
+                val shouldBypass = (owner != null || inDemo) && HookRegistry.prefs().isEnabled(key)
+                if (!shouldBypass || ctrl == null || trackerField == null || availField == null) {
+                    return@intercept chain.proceed()
+                }
+                val tracker = runCatching { trackerField.get(ctrl) }.getOrNull()
+                    ?: return@intercept chain.proceed()
+                val prev = runCatching { availField.getBoolean(tracker) }.getOrDefault(true)
+                if (prev) return@intercept chain.proceed()
+                runCatching { availField.setBoolean(tracker, true) }
+                try {
+                    chain.proceed()
+                } finally {
+                    runCatching { availField.setBoolean(tracker, false) }
+                }
             })
         }
 
@@ -171,8 +207,8 @@ internal object CleanStatusBarFeature : Feature(Catalog.require(Catalog.CLEAN_ST
     /** 不在演示模式时进入，并记下是谁开的；已经在了就什么都不做（不抢别人的）。 */
     private fun enter(context: Context, who: String) {
         if (inDemo || owner != null) return
-        sendDemo(context, CleanStatusBar.enterCommands)
         owner = who
+        sendDemo(context, CleanStatusBar.enterCommands)
     }
 
     private fun exitIfOwner(context: Context, who: String) {
