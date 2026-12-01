@@ -702,6 +702,8 @@
     <string name="feature_context_music_summary">连接耳机后，在胶囊中推荐音乐应用</string>
     <string name="feature_context_screen_on_title">临时屏幕常亮</string>
     <string name="feature_context_screen_on_summary">屏幕变暗后轻触，提示临时常亮</string>
+    <string name="feature_context_bg_mute_title">后台音频静音</string>
+    <string name="feature_context_bg_mute_summary">多应用同播时建议静音后台，停播自动恢复</string>
 
     <!-- 完美状态栏（clean_statusbar）：演示模式 + 藏通知图标 -->
     <string name="feature_clean_statusbar_title">完美状态栏</string>

@@ -16,6 +16,8 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.passcodeisland.PasscodeIslandW
 import io.github.kotoriinsky.tsuzuri.hook.feature.copydirect.CopyDirectEngine
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.AiCapsuleTimeout
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.AppSuggestion
+import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.BgAudioMuteController
+import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.BgAudioMuteSuggestion
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.DimTouchObserver
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.ScreenOnSuggestion
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.ScreenOnStatus
@@ -121,6 +123,8 @@ object HookRegistry {
         DimTouchObserver,
         ScreenOnSuggestion,
         ScreenOnStatus,
+        BgAudioMuteController,
+        BgAudioMuteSuggestion,
         ShareOrder,
         TextToolbarAiOff,
         CleanStatusBarFeature,

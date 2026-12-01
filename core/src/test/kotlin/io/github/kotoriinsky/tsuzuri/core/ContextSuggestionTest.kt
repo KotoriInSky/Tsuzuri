@@ -76,4 +76,53 @@ class ContextSuggestionTest {
         assertTrue("com.ximalaya.ting.android" in ContextSuggestion.LISTEN_APPS)
         assertFalse("com.google.android.youtube" in ContextSuggestion.LISTEN_APPS)
     }
+
+    @Test
+    fun `多声道同时播放时只挑选不同于前台的第三方后台媒体流`() {
+        val fg = ContextSuggestion.ActiveAudioStream(uid = 10201, packageName = "tv.danmaku.bili", usage = 1)
+        val bg = ContextSuggestion.ActiveAudioStream(uid = 10202, packageName = "com.netease.cloudmusic", usage = 1)
+        val notif = ContextSuggestion.ActiveAudioStream(uid = 10203, packageName = "com.tencent.mm", usage = 5)
+        val sys = ContextSuggestion.ActiveAudioStream(uid = 1000, packageName = "android", usage = 1)
+
+        assertEquals(bg, ContextSuggestion.pickBackgroundAudioToMute(listOf(fg, bg), foregroundUid = 10201))
+        assertEquals(null, ContextSuggestion.pickBackgroundAudioToMute(listOf(fg, notif, sys), foregroundUid = 10201))
+        assertEquals(null, ContextSuggestion.pickBackgroundAudioToMute(listOf(bg), foregroundUid = 10201))
+        assertEquals(null, ContextSuggestion.pickBackgroundAudioToMute(listOf(fg, bg), foregroundUid = 10201, alreadyMutedUid = 10202))
+        assertEquals("静音网易云音乐", ContextSuggestion.bgMuteTitle("网易云音乐"))
+    }
+
+    @Test
+    fun `后台静音在前台停播满阈值或切回原应用或锁屏时自动恢复`() {
+        assertFalse(
+            ContextSuggestion.shouldAutoRestoreBgMute(
+                fgPlaying = true, fgSilentForMs = 0L, foregroundPkg = "tv.danmaku.bili",
+                mutedPkg = "com.netease.cloudmusic", interactive = true, locked = false,
+            ),
+        )
+        assertFalse(
+            ContextSuggestion.shouldAutoRestoreBgMute(
+                fgPlaying = false, fgSilentForMs = 1500L, foregroundPkg = "tv.danmaku.bili",
+                mutedPkg = "com.netease.cloudmusic", interactive = true, locked = false,
+            ),
+        )
+        assertTrue(
+            ContextSuggestion.shouldAutoRestoreBgMute(
+                fgPlaying = false, fgSilentForMs = ContextSuggestion.BG_MUTE_RESTORE_SILENT_MS,
+                foregroundPkg = "tv.danmaku.bili", mutedPkg = "com.netease.cloudmusic",
+                interactive = true, locked = false,
+            ),
+        )
+        assertTrue(
+            ContextSuggestion.shouldAutoRestoreBgMute(
+                fgPlaying = true, fgSilentForMs = 0L, foregroundPkg = "com.netease.cloudmusic",
+                mutedPkg = "com.netease.cloudmusic", interactive = true, locked = false,
+            ),
+        )
+        assertTrue(
+            ContextSuggestion.shouldAutoRestoreBgMute(
+                fgPlaying = true, fgSilentForMs = 0L, foregroundPkg = "tv.danmaku.bili",
+                mutedPkg = "com.netease.cloudmusic", interactive = false, locked = false,
+            ),
+        )
+    }
 }

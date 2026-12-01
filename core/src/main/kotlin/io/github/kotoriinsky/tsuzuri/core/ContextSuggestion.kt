@@ -6,6 +6,65 @@ object ContextSuggestion {
     const val INSTALL = "context_install"
     const val MUSIC = "context_music"
     const val SCREEN_ON = "context_screen_on"
+    const val BG_MUTE = "context_bg_mute"
+
+    /** 多应用同时播音持续超过此时长再弹出建议，过滤瞬时提示音 / 切换衔接。 */
+    const val BG_MUTE_CONFLICT_DEBOUNCE_MS = 600L
+
+    /** 前台应用停止播音连续达到此时长后，自动恢复被临时静音的后台应用。 */
+    const val BG_MUTE_RESTORE_SILENT_MS = 2500L
+
+    /** 活跃媒体/游戏播放流摘要（供纯逻辑挑选与单测使用）。 */
+    data class ActiveAudioStream(
+        val uid: Int,
+        val packageName: String,
+        val usage: Int,
+    )
+
+    /** 仅关注媒体（USAGE_MEDIA=1）与游戏（USAGE_GAME=14）播放流，排除铃声、通知、导航语音与系统音效。 */
+    fun isMediaOrGameUsage(usage: Int): Boolean = usage == 1 || usage == 14
+
+    fun bgMuteTitle(applicationName: String): String = "静音$applicationName"
+
+    /**
+     * 多声道同播冲突判定：前台应用正在播媒体/游戏，且存在另一个第三方后台应用也在播媒体/游戏时，
+     * 返回应建议临时静音的后台播放流；否则返回 null。
+     */
+    fun pickBackgroundAudioToMute(
+        activeStreams: List<ActiveAudioStream>,
+        foregroundUid: Int,
+        alreadyMutedUid: Int? = null,
+    ): ActiveAudioStream? {
+        if (foregroundUid < 10_000) return null
+        val mediaStreams = activeStreams.filter { isMediaOrGameUsage(it.usage) }
+        if (mediaStreams.none { it.uid == foregroundUid }) return null
+        return mediaStreams.firstOrNull {
+            it.uid >= 10_000 &&
+                it.uid != foregroundUid &&
+                it.uid != alreadyMutedUid &&
+                it.packageName.isNotBlank()
+        }
+    }
+
+    /**
+     * 临时静音自动恢复判定：
+     *  1. 息屏或锁屏；
+     *  2. 用户切回被静音的应用本身；
+     *  3. 前台应用停止播音连续达到 [BG_MUTE_RESTORE_SILENT_MS]。
+     */
+    fun shouldAutoRestoreBgMute(
+        fgPlaying: Boolean,
+        fgSilentForMs: Long,
+        foregroundPkg: String?,
+        mutedPkg: String,
+        interactive: Boolean,
+        locked: Boolean,
+    ): Boolean {
+        if (!interactive || locked) return true
+        if (mutedPkg.isNotBlank() && foregroundPkg == mutedPkg) return true
+        if (!fgPlaying && fgSilentForMs >= BG_MUTE_RESTORE_SILENT_MS) return true
+        return false
+    }
 
     fun ownsCue(id: String) = id.startsWith(CUE_PREFIX)
 

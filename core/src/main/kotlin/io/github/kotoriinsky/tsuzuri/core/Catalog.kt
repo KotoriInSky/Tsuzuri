@@ -93,6 +93,7 @@ object Catalog {
     const val CONTEXT_INSTALL = ContextSuggestion.INSTALL
     const val CONTEXT_MUSIC = ContextSuggestion.MUSIC
     const val CONTEXT_SCREEN_ON = ContextSuggestion.SCREEN_ON
+    const val CONTEXT_BG_MUTE = ContextSuggestion.BG_MUTE
 
     /** 建议胶囊统一超时退出：小爱建议（原生/复制直达/场景建议）与传送门胶囊点外部不退出，按统一时长自动消失。 */
     const val SUGGESTION_CAPSULE = "suggestion_capsule"
@@ -1820,6 +1821,14 @@ object Catalog {
             key = CONTEXT_SCREEN_ON,
             group = FeatureGroup.CLIPBOARD,
             scope = listOf(ScopeTarget.SYSTEM_SERVER, ScopeTarget.SYSTEM_UI, ScopeTarget.AI_ENGINE),
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
+        ),
+
+        FeatureSpec(
+            key = CONTEXT_BG_MUTE,
+            group = FeatureGroup.CLIPBOARD,
+            scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.AI_ENGINE),
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
         ),

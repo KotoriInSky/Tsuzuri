@@ -60,6 +60,7 @@ internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
     Catalog.CONTEXT_INSTALL -> FpIcon(FpGlyphs.InstallMobile, PlateColors.Green)
     Catalog.CONTEXT_MUSIC -> FpIcon(FpGlyphs.Headphones, PlateColors.Red)
     Catalog.CONTEXT_SCREEN_ON -> FpIcon(FpGlyphs.LightMode, PlateColors.Orange)
+    Catalog.CONTEXT_BG_MUTE -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.FlipSilent, PlateColors.Purple)
     Catalog.PASSCODE_ISLAND -> FpIcon(FpGlyphs.ContentCopy, PlateColors.Blue)
     // 首页主动智能卡里夹在复制直达（蓝）与场景建议（紫）之间：取橙，图形与控制中心磁贴一致
     Catalog.PICKUP_ISLAND -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.PickupTicket, PlateColors.Orange)
