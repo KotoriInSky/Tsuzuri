@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
+import android.provider.Settings
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
 import io.github.kotoriinsky.tsuzuri.core.Catalog
@@ -195,7 +196,7 @@ internal object BackTapFeature : Feature(Catalog.require(Catalog.BACK_TAP)) {
     ) {
         when (action) {
             "global_recognition" -> triggerGlobalRecognition(ctx, context)
-            "flashlight" -> toggleFlashlight(ctx, context)
+            "flashlight" -> toggleFlashlight(ctx, context, shortcutName)
             "screenshot" -> triggerSystemShortcut(ctx, context, "screen_shot", shortcutName)
             "mute" -> triggerSystemShortcut(ctx, context, "mute", shortcutName)
             "camera" -> triggerSystemShortcut(ctx, context, "launch_camera", shortcutName)
@@ -308,7 +309,54 @@ internal object BackTapFeature : Feature(Catalog.require(Catalog.BACK_TAP)) {
         }
     }
 
-    private fun toggleFlashlight(ctx: HookContext, context: Context) {
+    /**
+     * 优先走小米系统手电筒入口（`ShortCutActionsUtils#triggerFunction("turn_on_torch")` /
+     * `miui.intent.action.TOGGLE_TORCH`），这样才能触发系统手电筒状态机与手电筒超级岛。
+     * 注意反编译实证 `ShortCutActionsUtils#launchTorch(Bundle extra)` 在 `extra != null` 时会读取
+     * `extra_torch_enabled`（缺省 false），因此显式传入翻转后的目标态与 `skip_telecom_check`。
+     * 仅在系统入口全部不可用时才回退底层 `CameraManager.setTorchMode`。
+     */
+    private fun toggleFlashlight(ctx: HookContext, context: Context, shortcutName: String) {
+        val isOpen = runCatching {
+            Settings.Global.getInt(context.contentResolver, "torch_state", 0) != 0
+        }.getOrElse { torchOn.get() }
+        val next = !isOpen
+
+        val byShortcut = runCatching {
+            val cls = Class.forName(SHORTCUT_UTILS_CLS, false, ctx.classLoader)
+            val utils = cls.getMethod("getInstance", Context::class.java).invoke(null, context)
+            val m = cls.getMethod(
+                "triggerFunction",
+                String::class.java,
+                String::class.java,
+                Bundle::class.java,
+                Boolean::class.javaPrimitiveType,
+            )
+            val extras = Bundle().apply {
+                putBoolean("extra_torch_enabled", next)
+                putBoolean("skip_telecom_check", true)
+            }
+            val ok = m.invoke(utils, "turn_on_torch", shortcutName, extras, false) as? Boolean ?: false
+            if (ok) {
+                torchOn.set(next)
+                ctx.log(Log.INFO, "[$TAG] 已通过系统手电筒入口切换：$next ($shortcutName)")
+            }
+            ok
+        }.getOrDefault(false)
+        if (byShortcut) return
+
+        val byBroadcast = runCatching {
+            val intent = Intent("miui.intent.action.TOGGLE_TORCH").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra("miui.intent.extra.IS_ENABLE", next)
+            }
+            context.sendBroadcast(intent)
+            torchOn.set(next)
+            ctx.log(Log.INFO, "[$TAG] 已通过系统广播切换手电筒：$next")
+            true
+        }.getOrDefault(false)
+        if (byBroadcast) return
+
         runCatching {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
             if (!torchCallbackRegistered) {
@@ -328,10 +376,10 @@ internal object BackTapFeature : Feature(Catalog.require(Catalog.BACK_TAP)) {
                 val facing = chars.get(CameraCharacteristics.LENS_FACING)
                 hasFlash && facing == CameraCharacteristics.LENS_FACING_BACK
             } ?: return
-            val next = !torchOn.get()
-            cm.setTorchMode(backCameraId, next)
-            torchOn.set(next)
-            ctx.log(Log.INFO, "[$TAG] 切换手电筒：$next")
+            val fallbackNext = !torchOn.get()
+            cm.setTorchMode(backCameraId, fallbackNext)
+            torchOn.set(fallbackNext)
+            ctx.log(Log.INFO, "[$TAG] 系统入口不可用，回退 CameraManager 切换手电筒：$fallbackNext")
         }.onFailure { t ->
             ctx.log(Log.WARN, "[$TAG] 切换手电筒失败", t)
         }
