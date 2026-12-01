@@ -257,7 +257,7 @@ internal object OtpIslandFeature : Feature(Catalog.require(Catalog.OTP_ISLAND)) 
         }
 
         val appIcon = resolveAppIcon(host, match.packageName)
-        val picObj = JSONObject().put("type", 1).put("pic", PIC_APP)
+        val picObj = JSONObject().put("type", 1).put("pic", PIC_APP).put("picDark", PIC_APP)
 
         val bigIsland = JSONObject()
             .put(
@@ -265,12 +265,7 @@ internal object OtpIslandFeature : Feature(Catalog.require(Catalog.OTP_ISLAND)) 
                 JSONObject()
                     .put("type", 1)
                     .put("picInfo", picObj)
-                    .put(
-                        "textInfo",
-                        JSONObject()
-                            .put("title", match.sender)
-                            .put("narrowFont", true),
-                    ),
+                    .put("textInfo", JSONObject().put("title", "")),
             )
             .put(
                 "textInfo",

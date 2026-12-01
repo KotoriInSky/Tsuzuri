@@ -229,7 +229,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         val islandId = activeNavIslands.computeIfAbsent(sourceKey) { nextNavId.getAndIncrement() }
         val icon = orig.getLargeIcon() ?: resolveAppIcon(host, spec.packageName)
-        val picObj = JSONObject().put("type", 1).put("pic", PIC_NAV)
+        val picObj = JSONObject().put("type", 1).put("pic", PIC_NAV).put("picDark", PIC_NAV)
 
         val bigIsland = JSONObject()
             .put(
@@ -237,17 +237,12 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 JSONObject()
                     .put("type", 1)
                     .put("picInfo", picObj)
-                    .put(
-                        "textInfo",
-                        JSONObject()
-                            .put("title", spec.capsuleText)
-                            .put("narrowFont", true),
-                    ),
+                    .put("textInfo", JSONObject().put("title", "")),
             )
             .put(
                 "textInfo",
                 JSONObject()
-                    .put("title", spec.title.take(10))
+                    .put("title", spec.capsuleText)
                     .put("narrowFont", true),
             )
 
@@ -327,7 +322,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val providerPkg = TransitIsland.metroProviderPackage(provider, lastMetroNativePkg)
         val icon = resolveAppIcon(host, providerPkg)
         val appBitmap = resolveAppBitmap(host, providerPkg)
-        val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO)
+        val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO).put("picDark", PIC_METRO)
         val rightCapsule = TransitIsland.compactCapsuleLines(lines)
         val cardSubtitle = lines.ifBlank { detail }
 
@@ -337,11 +332,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 JSONObject()
                     .put("type", 1)
                     .put("picInfo", picObj)
-                    .put("textInfo", JSONObject().put("title", station).put("narrowFont", true)),
+                    .put("textInfo", JSONObject().put("title", "")),
             )
             .put(
                 "textInfo",
-                JSONObject().put("title", rightCapsule).put("narrowFont", true),
+                JSONObject()
+                    .put("title", rightCapsule)
+                    .put("narrowFont", true)
+                    .put("turnAnim", true),
             )
 
         val smallIsland = JSONObject().put("picInfo", picObj)
