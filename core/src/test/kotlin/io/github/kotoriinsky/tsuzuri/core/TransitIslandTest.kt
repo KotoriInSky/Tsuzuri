@@ -66,6 +66,19 @@ class TransitIslandTest {
 
     @Test
     fun parsesMetroGeofenceWithLineDataColorAndNativeIntent() {
+        // 小米负一屏真实 lineData 格式为 KV JsonObject：{"2号线":"#0052A5","4号线":"#008C95"}
+        val enterKv = TransitIsland.parseMetroDelivery(
+            action = "com.miui.servicedelivery.updateDataSet",
+            deliveryEntityJson = """{"topicName":"metro_qr_code.enter_station","locationName":"西直门站","pkgName":"com.tencent.mm","intentContent":"alipays://test","lineData":"{\"2号线\":\"#0052A5\",\"4号线\":\"#008C95\",\"13号线\":\"#F4DA40\"}"}""",
+        )
+        assertNotNull(enterKv)
+        assertTrue(enterKv.active)
+        assertEquals("西直门站", enterKv.station)
+        assertEquals("2号线 · 4号线 · 13号线", enterKv.lines)
+        assertEquals("#0052A5", enterKv.lineColor)
+        assertEquals("com.tencent.mm", enterKv.nativePkg)
+        assertEquals("2/4/13号线", TransitIsland.compactCapsuleLines(enterKv.lines))
+
         val enter = TransitIsland.parseMetroDelivery(
             action = "com.miui.servicedelivery.updateDataSet",
             deliveryEntityJson = """{"topicName":"metro_qr_code.enter_station","locationName":"西直门站","pkgName":"com.tencent.mm","intentContent":"alipays://test","lineData":"[{\"line\":\"2号线\",\"color\":\"#0052A5\"},{\"line\":\"4号线\",\"color\":\"#008C95\"},{\"line\":\"13号线\",\"color\":\"#F4DA40\"}]"}""",

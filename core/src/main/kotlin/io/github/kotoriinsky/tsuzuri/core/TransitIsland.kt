@@ -70,6 +70,9 @@ object TransitIsland {
     )
     private val LINE_ENTRY_REGEX = Regex("\"line\"\\s*:\\s*\"([^\"]{1,24})\"")
     private val COLOR_ENTRY_REGEX = Regex("\"color\"\\s*:\\s*\"(#[0-9A-Fa-f]{6})\"")
+    /** 小米负一屏真实 lineData 为 KV JsonObject：{"2号线":"#0052A5","4号线":"#008C95"}。 */
+    private val LINE_DATA_OBJECT_REGEX = Regex("\"lineData\"\\s*:\\s*\"?(\\{[^}]{1,512}\\})\"?")
+    private val KV_LINE_COLOR_REGEX = Regex("\"([^\"]{1,24})\"\\s*:\\s*\"(#[0-9A-Fa-f]{6})\"")
     private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
 
     data class NavIslandSpec(
@@ -165,14 +168,27 @@ object TransitIsland {
             ?: "地铁乘车码"
 
         val unescaped = json.replace("\\\"", "\"")
-        val parsedLines = LINE_ENTRY_REGEX.findAll(unescaped)
-            .map { it.groupValues[1].trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(4)
-            .toList()
+        val kvEntries = LINE_DATA_OBJECT_REGEX.find(unescaped)?.groupValues?.getOrNull(1)?.let { objStr ->
+            KV_LINE_COLOR_REGEX.findAll(objStr)
+                .map { it.groupValues[1].trim() to it.groupValues[2].trim() }
+                .filter { it.first.isNotEmpty() }
+                .take(6)
+                .toList()
+        }.orEmpty()
+
+        val parsedLines = if (kvEntries.isNotEmpty()) {
+            kvEntries.map { it.first }.distinct().take(4)
+        } else {
+            LINE_ENTRY_REGEX.findAll(unescaped)
+                .map { it.groupValues[1].trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(4)
+                .toList()
+        }
         val linesSummary = parsedLines.joinToString(" · ")
-        val lineColor = COLOR_ENTRY_REGEX.find(unescaped)?.groupValues?.getOrNull(1).orEmpty()
+        val lineColor = kvEntries.firstOrNull()?.second
+            ?: COLOR_ENTRY_REGEX.find(unescaped)?.groupValues?.getOrNull(1).orEmpty()
 
         val intentUri = extractJsonString(unescaped, "intentContent").orEmpty()
         val nativePkg = extractJsonString(unescaped, "pkgName").orEmpty()
