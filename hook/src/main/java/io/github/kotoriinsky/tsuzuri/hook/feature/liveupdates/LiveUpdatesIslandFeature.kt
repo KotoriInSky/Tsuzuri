@@ -155,6 +155,9 @@ internal object LiveUpdatesIslandFeature : Feature(Catalog.require(Catalog.LIVE_
             progressMax = sumSegmentLengths(extras)
         }
         val indeterminate = extras.getBoolean(LiveUpdatesBridge.EXTRA_PROGRESS_INDETERMINATE, false)
+        val pointCount = countProgressPoints(extras)
+        val usesChrono = extras.getBoolean(LiveUpdatesBridge.EXTRA_USES_CHRONOMETER, false)
+        val chronoDown = extras.getBoolean(LiveUpdatesBridge.EXTRA_CHRONOMETER_COUNT_DOWN, false)
 
         return LiveUpdatesBridge.SourceNotification(
             key = sbn.key.orEmpty(),
@@ -173,9 +176,19 @@ internal object LiveUpdatesIslandFeature : Feature(Catalog.require(Catalog.LIVE_
             progress = progress,
             progressMax = progressMax,
             progressIndeterminate = indeterminate,
+            progressPointCount = pointCount,
+            usesChronometer = usesChrono,
+            chronometerCountDown = chronoDown,
+            whenTimeMs = n.`when`,
             color = n.color,
         )
     }
+
+    /** Android 16+ `Notification.ProgressStyle` 的里程碑节点数（`android.progressPoints`）。 */
+    @Suppress("DEPRECATION")
+    private fun countProgressPoints(extras: Bundle): Int = runCatching {
+        extras.getParcelableArrayList<Bundle>(LiveUpdatesBridge.EXTRA_PROGRESS_POINTS)?.size ?: 0
+    }.getOrDefault(0)
 
     /** Android 16+ `Notification.ProgressStyle` 的总进度由 `android.progressSegments` 各段 length 求和得出。 */
     @Suppress("DEPRECATION")
@@ -219,7 +232,41 @@ internal object LiveUpdatesIslandFeature : Feature(Catalog.require(Catalog.LIVE_
                         .put("picInfo", picObj)
                         .put("textInfo", JSONObject().put("title", "")),
                 )
-                .put("textInfo", JSONObject().put("title", spec.capsuleText))
+            if (spec.timerType != null && spec.timerWhenMs > 0L && !spec.hasExplicitCriticalText) {
+                bigIsland.put(
+                    "sameWidthDigitInfo",
+                    JSONObject()
+                        .put("digit", "")
+                        .put(
+                            "timerInfo",
+                            JSONObject()
+                                .put("timerType", spec.timerType)
+                                .put("timerWhen", spec.timerWhenMs)
+                                .put("timerSystemCurrent", System.currentTimeMillis()),
+                        ),
+                )
+            } else {
+                bigIsland.put("textInfo", JSONObject().put("title", spec.capsuleText))
+            }
+
+            // 小岛：有确定进度时用 combinePicInfo（中心图标 + 外圈环形进度），否则静态图标
+            val smallIsland = if (spec.progressPercent != null) {
+                JSONObject().put(
+                    "combinePicInfo",
+                    JSONObject()
+                        .put("picInfo", picObj)
+                        .put(
+                            "progressInfo",
+                            JSONObject()
+                                .put("progress", spec.progressPercent)
+                                .put("colorReach", accentHex)
+                                .put("colorUnReach", "#33FFFFFF")
+                                .put("isCCW", false),
+                        ),
+                )
+            } else {
+                JSONObject().put("picInfo", picObj)
+            }
 
             val param = JSONObject()
                 .put("protocol", 1)
@@ -243,7 +290,7 @@ internal object LiveUpdatesIslandFeature : Feature(Catalog.require(Catalog.LIVE_
                         .put("islandTimeout", Int.MAX_VALUE)
                         .put("islandProperty", 1)
                         .put("bigIslandArea", bigIsland)
-                        .put("smallIslandArea", JSONObject().put("picInfo", picObj)),
+                        .put("smallIslandArea", smallIsland),
                 )
                 .put(
                     "iconTextInfo",
@@ -256,33 +303,63 @@ internal object LiveUpdatesIslandFeature : Feature(Catalog.require(Catalog.LIVE_
                         .put("content", spec.content),
                 )
 
+            // 展开态 D 区（底栏）：有进度时优先多节点 multiProgressInfo，否则纯净 progressInfo
             if (spec.progressPercent != null) {
-                param.put(
-                    "progressInfo",
-                    JSONObject()
-                        .put("progress", spec.progressPercent)
-                        .put("colorProgress", accentHex)
-                        .put("colorProgressEnd", accentHex),
-                )
+                if (spec.progressPoints > 0) {
+                    param.put(
+                        "multiProgressInfo",
+                        JSONObject()
+                            .put("title", spec.content.ifBlank { spec.capsuleText })
+                            .put("progress", spec.progressPercent)
+                            .put("color", accentHex)
+                            .put("points", spec.progressPoints),
+                    )
+                } else {
+                    param.put(
+                        "progressInfo",
+                        JSONObject()
+                            .put("progress", spec.progressPercent)
+                            .put("colorProgress", accentHex)
+                            .put("colorProgressEnd", accentHex),
+                    )
+                }
             }
 
+            // 展开态操作按钮：无进度条时放 D 区 textButton（最多 2 枚）；
+            // 有进度条时挪到 C 区 actions（避免 TemplateFactoryV3 的 D 区 textButton 吞掉进度条）
             val actionBundle = Bundle()
             val rawActions = orig.actions?.filter { it.actionIntent != null && !it.title.isNullOrBlank() }?.take(2).orEmpty()
             if (rawActions.isNotEmpty()) {
-                val btnArr = JSONArray()
-                rawActions.forEachIndexed { idx, act ->
-                    val actKey = "$ACTION_PREFIX$idx"
+                if (spec.useRightActions) {
+                    // C 区文字按钮（type=2）官方仅允许 1 枚，取第一个主操作
+                    val act = rawActions.first()
+                    val actKey = "${ACTION_PREFIX}0"
                     actionBundle.putParcelable(actKey, act)
-                    btnArr.put(
-                        JSONObject()
-                            .put("type", 0)
-                            .put("actionTitle", act.title.toString())
-                            .put("action", actKey)
-                            .put("actionBgColor", accentHex)
-                            .put("actionTitleColor", "#FFFFFFFF"),
+                    param.put(
+                        "actions",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("type", 2)
+                                .put("action", actKey)
+                                .put("actionTitle", act.title.toString()),
+                        ),
                     )
+                } else {
+                    val btnArr = JSONArray()
+                    rawActions.forEachIndexed { idx, act ->
+                        val actKey = "$ACTION_PREFIX$idx"
+                        actionBundle.putParcelable(actKey, act)
+                        btnArr.put(
+                            JSONObject()
+                                .put("type", 0)
+                                .put("actionTitle", act.title.toString())
+                                .put("action", actKey)
+                                .put("actionBgColor", accentHex)
+                                .put("actionTitleColor", "#FFFFFFFF"),
+                        )
+                    }
+                    param.put("textButton", btnArr)
                 }
-                param.put("textButton", btnArr)
             }
 
             val builder = Notification.Builder(context, CHANNEL)

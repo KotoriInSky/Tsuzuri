@@ -31,12 +31,19 @@ object LiveUpdatesBridge {
     const val EXTRA_TEMPLATE = "android.template"
     const val TEMPLATE_PROGRESS_STYLE = "android.app.Notification\$ProgressStyle"
 
-    /** `ProgressStyle` / 进度条相关 extra 键。 */
+    /** `ProgressStyle` / 进度条与计时器相关 extra 键。 */
     const val EXTRA_PROGRESS = "android.progress"
     const val EXTRA_PROGRESS_MAX = "android.progressMax"
     const val EXTRA_PROGRESS_INDETERMINATE = "android.progressIndeterminate"
     const val EXTRA_PROGRESS_SEGMENTS = "android.progressSegments"
+    const val EXTRA_PROGRESS_POINTS = "android.progressPoints"
     const val EXTRA_PROGRESS_TRACKER_ICON = "android.progressTrackerIcon"
+    const val EXTRA_USES_CHRONOMETER = "android.showChronometer"
+    const val EXTRA_CHRONOMETER_COUNT_DOWN = "android.chronometerCountDown"
+
+    /** 小米超级岛 `timerInfo.timerType`：-1 倒计时，1 正计时（本机 IslandSameWidthDigitViewHolder 实证）。 */
+    const val TIMER_COUNT_DOWN = -1
+    const val TIMER_COUNT_UP = 1
 
     /** 小米原生焦点通知键：已携带则直接放行，不重复上岛。 */
     const val EXTRA_MIUI_FOCUS_PARAM = "miui.focus.param"
@@ -66,6 +73,10 @@ object LiveUpdatesBridge {
         val progress: Int = -1,
         val progressMax: Int = 0,
         val progressIndeterminate: Boolean = false,
+        val progressPointCount: Int = 0,
+        val usesChronometer: Boolean = false,
+        val chronometerCountDown: Boolean = false,
+        val whenTimeMs: Long = 0L,
         val color: Int = 0,
     )
 
@@ -74,15 +85,29 @@ object LiveUpdatesBridge {
         val sourcePackage: String,
         /** 大岛右侧短文本（如 `5 min`、`2 stops`、`65%`）。 */
         val capsuleText: String,
+        /** 是否显式提供了 Google 标准 `shortCriticalText`。 */
+        val hasExplicitCriticalText: Boolean,
         /** 展开态主标题。 */
         val title: String,
         /** 展开态副标题。 */
         val content: String,
         /** 规范化后的 0..100 进度百分比；无确定进度时为 null。 */
         val progressPercent: Int?,
+        /** 里程碑节点数（0..4），>0 时优先走小米 `multiProgressInfo` 多节点进度模板。 */
+        val progressPoints: Int,
+        /** 计时类型（[TIMER_COUNT_DOWN] / [TIMER_COUNT_UP]），非计时器通知为 null。 */
+        val timerType: Int?,
+        /** 计时基准时间戳（毫秒 epoch）。 */
+        val timerWhenMs: Long,
         /** 强调色（ARGB，0 表示走默认主题色）。 */
         val accentColor: Int,
-    )
+    ) {
+        /**
+         * 小米 `TemplateFactoryV3` 的底栏 D 区 `textButton` 优先级高于 `progressInfo` / `multiProgressInfo`。
+         * 因此存在进度条时，操作按钮必须放到 C 区 `actions` 而非 D 区 `textButton`，避免吞掉进度条。
+         */
+        val useRightActions: Boolean get() = progressPercent != null
+    }
 
     fun isPromotedOrProgress(src: SourceNotification): Boolean {
         // Android 16/17 官方 Live Updates 规范要求必须是 ongoing 常驻通知，且不能是分组汇总通知
@@ -117,18 +142,30 @@ object LiveUpdatesBridge {
             ?: src.shortCriticalText?.trim()?.takeIf { it.isNotEmpty() }
             ?: ""
 
-        val rawCapsule = src.shortCriticalText?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitCritical = src.shortCriticalText?.trim()?.takeIf { it.isNotEmpty() }
+        val rawCapsule = explicitCritical
             ?: percent?.let { "$it%" }
             ?: cleanTitle
         val capsuleText = truncate(rawCapsule, MAX_CAPSULE_CHARS)
+
+        val timerType = if (src.usesChronometer && src.whenTimeMs > 0L) {
+            if (src.chronometerCountDown) TIMER_COUNT_DOWN else TIMER_COUNT_UP
+        } else {
+            null
+        }
+        val points = if (percent != null) src.progressPointCount.coerceIn(0, 4) else 0
 
         return IslandSpec(
             sourceKey = src.key,
             sourcePackage = src.packageName,
             capsuleText = capsuleText,
+            hasExplicitCriticalText = explicitCritical != null,
             title = truncate(cleanTitle, MAX_TITLE_CHARS),
             content = truncate(cleanContent, MAX_CONTENT_CHARS),
             progressPercent = percent,
+            progressPoints = points,
+            timerType = timerType,
+            timerWhenMs = if (timerType != null) src.whenTimeMs else 0L,
             accentColor = src.color,
         )
     }

@@ -123,4 +123,36 @@ class LiveUpdatesBridgeTest {
             ),
         )
     }
+
+    @Test
+    fun `多节点进度与倒计时正确映射到 multiProgressInfo、右区按钮与 timerInfo`() {
+        val targetEpoch = 1_800_000_000_000L
+        val src = LiveUpdatesBridge.SourceNotification(
+            key = "0|com.ubercab|9|null|10202",
+            packageName = "com.ubercab",
+            appLabel = "Uber",
+            flags = LiveUpdatesBridge.FLAG_PROMOTED_ONGOING,
+            isOngoing = true,
+            hasMiuiFocus = false,
+            requestPromotedOngoing = true,
+            template = LiveUpdatesBridge.TEMPLATE_PROGRESS_STYLE,
+            shortCriticalText = null,
+            title = "Driver arriving",
+            text = "2 stops away",
+            subText = null,
+            progress = 50,
+            progressMax = 100,
+            progressPointCount = 6,
+            usesChronometer = true,
+            chronometerCountDown = true,
+            whenTimeMs = targetEpoch,
+        )
+        val spec = LiveUpdatesBridge.mapToIsland(src)
+        assertNotNull(spec)
+        assertTrue(spec.useRightActions)
+        assertEquals(4, spec.progressPoints)
+        assertEquals(LiveUpdatesBridge.TIMER_COUNT_DOWN, spec.timerType)
+        assertEquals(targetEpoch, spec.timerWhenMs)
+        assertFalse(spec.hasExplicitCriticalText)
+    }
 }
