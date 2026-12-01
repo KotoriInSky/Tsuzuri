@@ -15,8 +15,11 @@ object LiveUpdatesBridge {
 
     const val KEY = "live_updates_island"
 
-    /** Android 16+ `Notification.FLAG_PROMOTED_ONGOING`（0x20000）。 */
-    const val FLAG_PROMOTED_ONGOING = 0x20000
+    /** Android 16/17 `Notification.FLAG_PROMOTED_ONGOING`（本机 NotificationManagerService:8193 实证 = 262144 = 0x40000）。 */
+    const val FLAG_PROMOTED_ONGOING = 0x40000
+
+    /** `Notification.FLAG_GROUP_SUMMARY`（0x200）：分组汇总通知不是实况活动。 */
+    const val FLAG_GROUP_SUMMARY = 0x200
 
     /** Android 16+ `Notification.EXTRA_REQUEST_PROMOTED_ONGOING`。 */
     const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
@@ -82,10 +85,13 @@ object LiveUpdatesBridge {
     )
 
     fun isPromotedOrProgress(src: SourceNotification): Boolean {
+        // Android 16/17 官方 Live Updates 规范要求必须是 ongoing 常驻通知，且不能是分组汇总通知
+        if (!src.isOngoing) return false
+        if ((src.flags and FLAG_GROUP_SUMMARY) != 0) return false
         if ((src.flags and FLAG_PROMOTED_ONGOING) != 0) return true
         if (src.requestPromotedOngoing) return true
         if (src.template == TEMPLATE_PROGRESS_STYLE) return true
-        if (src.isOngoing && !src.shortCriticalText.isNullOrBlank()) return true
+        if (!src.shortCriticalText.isNullOrBlank()) return true
         return false
     }
 

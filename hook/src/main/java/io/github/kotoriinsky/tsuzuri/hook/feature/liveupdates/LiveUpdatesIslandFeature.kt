@@ -304,7 +304,7 @@ internal object LiveUpdatesIslandFeature : Feature(Catalog.require(Catalog.LIVE_
             manager.notify(islandId, builder.build())
             hookCtx?.log(
                 Log.INFO,
-                "[$TAG] 已同步实况超级岛：pkg=${spec.sourcePackage} id=$islandId capsule=${spec.capsuleText} progress=${spec.progressPercent}",
+                "[$TAG] 已同步实况超级岛：pkg=${spec.sourcePackage} id=$islandId flags=0x${Integer.toHexString(orig.flags)} capsule=${spec.capsuleText} progress=${spec.progressPercent}",
             )
         }.onFailure { t ->
             hookCtx?.log(Log.WARN, "[$TAG] 发布实况超级岛失败 pkg=${spec.sourcePackage}", t)

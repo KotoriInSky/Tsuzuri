@@ -95,4 +95,32 @@ class LiveUpdatesBridgeTest {
         assertTrue(longSpec.capsuleText.length <= 10)
         assertTrue(longSpec.capsuleText.endsWith("…"))
     }
+
+    @Test
+    fun `非 ongoing 聊天通知、旧误判位 0x20000 与分组汇总通知一律不触发`() {
+        val qqMsg = LiveUpdatesBridge.SourceNotification(
+            key = "0|com.tencent.mobileqq|1|null|10393",
+            packageName = "com.tencent.mobileqq",
+            appLabel = "QQ",
+            flags = 0x20000,
+            isOngoing = false,
+            hasMiuiFocus = false,
+            requestPromotedOngoing = false,
+            template = null,
+            shortCriticalText = null,
+            title = "群消息",
+            text = "你好",
+            subText = null,
+        )
+        assertFalse(LiveUpdatesBridge.shouldBridge(qqMsg))
+        assertFalse(LiveUpdatesBridge.shouldBridge(qqMsg.copy(isOngoing = true)))
+        assertFalse(
+            LiveUpdatesBridge.shouldBridge(
+                qqMsg.copy(
+                    isOngoing = true,
+                    flags = LiveUpdatesBridge.FLAG_PROMOTED_ONGOING or LiveUpdatesBridge.FLAG_GROUP_SUMMARY,
+                ),
+            ),
+        )
+    }
 }
