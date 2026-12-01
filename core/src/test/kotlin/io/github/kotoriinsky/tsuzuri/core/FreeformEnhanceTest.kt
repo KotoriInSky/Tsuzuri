@@ -361,4 +361,29 @@ class FreeformEnhanceTest {
             ),
         )
     }
+
+    @Test fun launcherTrampolineChainPassesWithoutFreeform() {
+        val thirdOn = FreeformEnhance.from(Prefs(null)).copy(jumpToThird = true)
+        assertTrue(FreeformJumpPolicy.isLauncherTrampoline(200L, sourceFinishing = false, sourceTransparent = false))
+        assertTrue(FreeformJumpPolicy.isLauncherTrampoline(2200L, sourceFinishing = true, sourceTransparent = false))
+        assertTrue(FreeformJumpPolicy.isLauncherTrampoline(2200L, sourceFinishing = false, sourceTransparent = true))
+        assertFalse(FreeformJumpPolicy.isLauncherTrampoline(2200L, sourceFinishing = false, sourceTransparent = false))
+        assertFalse(FreeformJumpPolicy.isLauncherTrampoline(4000L, sourceFinishing = true, sourceTransparent = true))
+        assertFalse(FreeformJumpPolicy.isLauncherTrampoline(-1L, sourceFinishing = true, sourceTransparent = true))
+
+        // Gemini 壳从桌面冷启后链式拉起 Google 宿主：放行全屏，不进小窗
+        assertEquals(
+            FreeformJumpPolicy.Decision.Pass,
+            FreeformJumpPolicy.decide(
+                thirdOn,
+                FreeformJumpPolicy.Request(
+                    targetPackage = "com.google.android.googlequicksearchbox",
+                    callerPackage = "com.google.android.apps.bard",
+                    sourcePackage = "com.google.android.apps.bard",
+                    sourceWindowingMode = FreeformJumpPolicy.WINDOWING_MODE_FULLSCREEN,
+                    sourceIsLauncherTrampoline = true,
+                ),
+            ),
+        )
+    }
 }

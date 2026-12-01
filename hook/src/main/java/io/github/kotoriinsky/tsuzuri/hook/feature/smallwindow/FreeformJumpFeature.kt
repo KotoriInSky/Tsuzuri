@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Rect
+import android.os.SystemClock
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.FreeformEnhance
@@ -93,6 +94,8 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
     )
 
     private val pkgMetaCache = ConcurrentHashMap<String, PkgMeta>()
+    /** 最近一次从桌面全屏冷启的包名 -> elapsedRealtime，用于识别 Gemini 等链式跳板启动。 */
+    private val recentLauncherLaunches = ConcurrentHashMap<String, Long>()
 
     override fun install(ctx: HookContext): InstallReport {
         val cls = try {
@@ -153,6 +156,7 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         FreeformLightweightRecents.reset()
         super.uninstall()
         pkgMetaCache.clear()
+        recentLauncherLaunches.clear()
         hits.set(0)
         placementOverrides.set(0)
         errors.set(0)
@@ -392,6 +396,37 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         val isGameCaller = (callerMeta?.isGame == true) ||
             (effectiveCaller != null && isMiuiGameMode(m) && effectiveCaller == underFullPkg)
 
+        val nowMs = SystemClock.elapsedRealtime()
+        if ((sourceIsHome || callerIsLauncher) && !targetIsHome && sourceWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) {
+            recordLauncherLaunch(targetPkg, nowMs)
+        }
+        val sourceIsLauncherTrampoline = if (
+            !sourceIsHome &&
+            !callerIsLauncher &&
+            sourceWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM &&
+            effectiveCaller != null &&
+            effectiveCaller != targetPkg
+        ) {
+            val launchedAt = recentLauncherLaunches[effectiveCaller]
+            if (launchedAt != null) {
+                val elapsed = nowMs - launchedAt
+                val sourceFinishing = sourceRecord != null &&
+                    runCatching { m.arFinishing?.getBoolean(sourceRecord) == true }.getOrDefault(false)
+                val sourceTransparent = sourceRecord != null &&
+                    runCatching { m.arOccludesParent?.invoke(sourceRecord) == false }.getOrDefault(false)
+                FreeformJumpPolicy.isLauncherTrampoline(elapsed, sourceFinishing, sourceTransparent).also { hit ->
+                    if (hit) {
+                        // 传递时间窗以覆盖多级链式跳板（A -> B -> C）
+                        recordLauncherLaunch(targetPkg, nowMs)
+                    }
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+
         val req = FreeformJumpPolicy.Request(
             targetPackage = targetPkg,
             targetClassName = targetCls,
@@ -410,6 +445,7 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             isKeyguardLocked = isKeyguardLocked,
             isDesktopMode = isDesktopMode,
             inSplitScreen = inSplitScreen,
+            sourceIsLauncherTrampoline = sourceIsLauncherTrampoline,
         )
 
         val decision = FreeformJumpPolicy.decide(cfg, req)
@@ -441,6 +477,14 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             )
         }
         return finalOpts
+    }
+
+    private fun recordLauncherLaunch(pkg: String, nowMs: Long) {
+        if (recentLauncherLaunches.size >= 64) {
+            val cutoff = nowMs - FreeformJumpPolicy.LAUNCHER_TRAMPOLINE_WINDOW_MS
+            recentLauncherLaunches.entries.removeIf { it.value < cutoff }
+        }
+        recentLauncherLaunches[pkg] = nowMs
     }
 
     private fun createFreeformOptions(m: Members, context: Context, targetPkg: String): ActivityOptions? {
@@ -683,6 +727,8 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
                 arGetTask = findMethod(arCls, "getTask"),
                 arIsActivityTypeHome = findMethod(arCls, "isActivityTypeHome"),
                 arGetDisplayContent = findMethod(arCls, "getDisplayContent"),
+                arFinishing = runCatching { findField(arCls, "finishing") }.getOrNull(),
+                arOccludesParent = runCatching { findMethod(arCls, "occludesParent") }.getOrNull(),
                 taskGetWindowingMode = findMethod(taskCls, "getWindowingMode"),
                 taskIsActivityTypeHome = findMethod(taskCls, "isActivityTypeHome"),
                 taskInSplitScreen = runCatching { findMethod(taskCls, "inSplitScreenWindowingMode") }.getOrNull(),
@@ -788,6 +834,8 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         val arGetTask: Method,
         val arIsActivityTypeHome: Method,
         val arGetDisplayContent: Method,
+        val arFinishing: Field?,
+        val arOccludesParent: Method?,
         val taskGetWindowingMode: Method,
         val taskIsActivityTypeHome: Method,
         val taskInSplitScreen: Method?,

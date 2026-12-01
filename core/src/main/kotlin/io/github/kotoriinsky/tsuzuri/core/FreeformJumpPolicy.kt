@@ -15,6 +15,24 @@ object FreeformJumpPolicy {
     const val WINDOWING_MODE_FULLSCREEN = 1
     const val WINDOWING_MODE_FREEFORM = 5
 
+    /** 桌面冷启后极短时间内的链式跨包启动（如 Gemini 壳 → Google 宿主），视为跳板直接全屏放行。 */
+    const val LAUNCHER_TRAMPOLINE_FAST_MS = 1500L
+
+    /** 桌面冷启后若来源 Activity 正在 finish 或透明无界面，放宽到此时间窗内仍视为跳板。 */
+    const val LAUNCHER_TRAMPOLINE_WINDOW_MS = 3000L
+
+    /** 判定本次跨包跳转是否为刚从桌面冷启的跳板壳转交。 */
+    fun isLauncherTrampoline(
+        elapsedSinceLauncherMs: Long,
+        sourceFinishing: Boolean,
+        sourceTransparent: Boolean,
+    ): Boolean {
+        if (elapsedSinceLauncherMs < 0L || elapsedSinceLauncherMs > LAUNCHER_TRAMPOLINE_WINDOW_MS) {
+            return false
+        }
+        return elapsedSinceLauncherMs <= LAUNCHER_TRAMPOLINE_FAST_MS || sourceFinishing || sourceTransparent
+    }
+
     private const val SETTINGS_PACKAGE = "com.android.settings"
 
     /** 与 Flyme `mSkipSettingList` 对齐：这些系统设置页依赖全屏交互或特殊授权，不改小窗。 */
@@ -133,6 +151,7 @@ object FreeformJumpPolicy {
         val isKeyguardLocked: Boolean = false,
         val isDesktopMode: Boolean = false,
         val inSplitScreen: Boolean = false,
+        val sourceIsLauncherTrampoline: Boolean = false,
     )
 
     fun decide(config: FreeformEnhance.Config, req: Request): Decision {
@@ -183,6 +202,10 @@ object FreeformJumpPolicy {
 
         // 以下四类均针对非小窗、非桌面的前台应用发起的跳转
         if (req.sourceIsHome || req.sourceWindowingMode == WINDOWING_MODE_FREEFORM) {
+            return Decision.Pass
+        }
+        // 刚从桌面冷启的壳 / 跳板应用链式拉起真正宿主（如 Gemini → Google），全屏放行
+        if (req.sourceIsLauncherTrampoline) {
             return Decision.Pass
         }
 
