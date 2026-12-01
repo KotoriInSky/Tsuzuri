@@ -348,7 +348,8 @@ internal object OtpIslandFeature : Feature(Catalog.require(Catalog.OTP_ISLAND)) 
 
         val pics = Bundle().apply { putParcelable(PIC_APP, appIcon) }
         val focusExtras = Bundle().apply {
-            putString("miui.focus.param", param.toString())
+            putBoolean("show_notification", false)
+            putString("miui.focus.param", JSONObject().put("param_v2", param).toString())
             putBundle("miui.focus.pics", pics)
             putBundle("miui.focus.actions", actionBundle)
             putString("miui.targetPkg", match.packageName)

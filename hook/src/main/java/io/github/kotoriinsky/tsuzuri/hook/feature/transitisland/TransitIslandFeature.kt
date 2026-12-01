@@ -283,7 +283,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         val pics = Bundle().apply { putParcelable(PIC_NAV, icon) }
         val focusExtras = Bundle().apply {
-            putString("miui.focus.param", param.toString())
+            putBoolean("show_notification", false)
+            putString("miui.focus.param", JSONObject().put("param_v2", param).toString())
             putBundle("miui.focus.pics", pics)
             putString("miui.targetPkg", spec.packageName)
         }
@@ -389,7 +390,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         val pics = Bundle().apply { putParcelable(PIC_METRO, icon) }
         val focusExtras = Bundle().apply {
-            putString("miui.focus.param", param.toString())
+            putBoolean("show_notification", false)
+            putString("miui.focus.param", JSONObject().put("param_v2", param).toString())
             putBundle("miui.focus.pics", pics)
             putBundle("miui.focus.actions", actionBundle)
             putString("miui.targetPkg", providerPkg)
