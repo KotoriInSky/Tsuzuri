@@ -24,6 +24,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.text.TextUtils
 import android.util.Log
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
@@ -338,13 +339,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 JSONObject()
                     .put("type", 1)
                     .put("picInfo", picObj)
-                    .put("textInfo", JSONObject().put("title", station).put("narrowFont", true)),
+                    .put("textInfo", JSONObject().put("title", station).put("narrowFont", false)),
             )
             .put(
                 "textInfo",
                 JSONObject()
                     .put("title", rightCapsule)
-                    .put("narrowFont", true),
+                    .put("narrowFont", false),
             )
 
         val smallIsland = JSONObject().put("picInfo", picObj)
@@ -492,6 +493,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 if (raw != fullText) {
                     tv.text = fullText
                 }
+                // 关闭系统自动缩字，保持固定最大号胶囊字号（14sp），超宽部分交给平滑滚动展示
+                runCatching { tv.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE) }
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 val measured = tv.paint.measureText(fullText)
                 if (measured > limitPx) {
                     tv.maxWidth = limitPx
