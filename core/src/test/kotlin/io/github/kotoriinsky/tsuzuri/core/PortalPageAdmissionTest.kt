@@ -118,4 +118,33 @@ class PortalPageAdmissionTest {
             ),
         )
     }
+
+    @Test
+    fun subscreenAndSystemShellPackagesNeverReceiveFallback() {
+        for (pkg in listOf("com.xiaomi.subscreencenter", "com.android.systemui", "com.miui.aod", "com.miui.home")) {
+            assertEquals(
+                PortalPageAdmission.Verdict.KEEP_ROM,
+                PortalPageAdmission.decide(
+                    enabled = true,
+                    textTargetEnabled = true,
+                    pageConfigPresent = false,
+                    features = PortalPageAdmission.ListState.ABSENT,
+                    catchers = PortalPageAdmission.ListState.ABSENT,
+                    packageName = pkg,
+                ),
+                pkg,
+            )
+        }
+        assertEquals(
+            PortalPageAdmission.Verdict.INJECT_TEXT_FALLBACK,
+            PortalPageAdmission.decide(
+                enabled = true,
+                textTargetEnabled = true,
+                pageConfigPresent = false,
+                features = PortalPageAdmission.ListState.ABSENT,
+                catchers = PortalPageAdmission.ListState.ABSENT,
+                packageName = "com.example.reader",
+            ),
+        )
+    }
 }

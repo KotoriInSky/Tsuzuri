@@ -63,12 +63,20 @@ object PortalAppCompat : Feature(Catalog.require(Catalog.SCREEN_TEXT)) {
             )
         }
 
+        val getPkgName = runCatching { tokenClass.getMethod("getPkgName") }.getOrNull()
+
         return try {
             val method = methods.single().apply { isAccessible = true }
             track(
                 ctx.module.hook(method).intercept { chain ->
                     val original = chain.proceed()
                     try {
+                        val token = chain.args.getOrNull(0)
+                        val pkgName = if (token != null && getPkgName != null) {
+                            runCatching { getPkgName.invoke(token) as? String }.getOrNull()
+                        } else {
+                            null
+                        }
                         val state = compat.inspect(original)
                         val verdict = PortalPageAdmission.decide(
                             enabled = true,
@@ -76,6 +84,7 @@ object PortalAppCompat : Feature(Catalog.require(Catalog.SCREEN_TEXT)) {
                             pageConfigPresent = state.present,
                             features = state.features,
                             catchers = state.catchers,
+                            packageName = pkgName,
                         )
                         if (verdict == PortalPageAdmission.Verdict.INJECT_TEXT_FALLBACK) {
                             val replacement = compat.buildTextFallback()
