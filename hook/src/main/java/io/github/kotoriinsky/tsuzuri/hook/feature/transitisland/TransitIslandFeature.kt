@@ -21,9 +21,12 @@ import android.os.Handler
 import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.text.TextUtils
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.widget.RemoteViews
+import android.widget.TextView
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
@@ -440,12 +443,88 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .onSuccess {
                 main.removeCallbacks(metroExpireRunnable)
                 main.postDelayed(metroExpireRunnable, METRO_AUTO_EXPIRE_MS)
+                // 大岛弹出后与缩回胶囊后各巡检一次，对超长站名/线路 TextView 启用原生跑马灯并限定短岛最大宽
+                scheduleCapsuleMarquee(host, station, rightCapsule)
                 hookCtx?.log(
                     Log.INFO,
                     "$TAG: 已挂出地铁乘车码岛 station=$station badges=${lineItems.size} customRv=${customExpandRv != null} provider=$provider",
                 )
             }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁乘车码岛失败", it) }
+    }
+
+    private fun scheduleCapsuleMarquee(host: Context, leftText: String, rightText: String) {
+        val density = host.resources.displayMetrics.density
+        val leftMaxPx = (56f * density).toInt()
+        val rightMaxPx = (64f * density).toInt()
+        val fadePx = (8f * density).toInt()
+        val delays = longArrayOf(200L, 800L, 2500L, 4500L)
+        for (delay in delays) {
+            main.postDelayed({
+                applyIslandMarquee(leftText, rightText, leftMaxPx, rightMaxPx, fadePx)
+            }, delay)
+        }
+    }
+
+    private fun applyIslandMarquee(
+        leftText: String,
+        rightText: String,
+        leftMaxPx: Int,
+        rightMaxPx: Int,
+        fadePx: Int,
+    ) {
+        val views = getWindowManagerViews()
+        var matched = 0
+        for (root in views) {
+            val name = root.javaClass.name
+            if (!name.contains("Island", ignoreCase = true) && !name.contains("Focus", ignoreCase = true)) continue
+            walkTextViews(root) { tv ->
+                // 只作用于小米胶囊态专用的 TimerTextEffectView，绝不压缩展开态大岛标题
+                if (!tv.javaClass.name.contains("TimerTextEffectView")) return@walkTextViews
+                val text = tv.text?.toString()?.trim().orEmpty()
+                if (text.isEmpty()) return@walkTextViews
+                val limitPx = when {
+                    text == leftText -> leftMaxPx
+                    text == rightText -> rightMaxPx
+                    else -> return@walkTextViews
+                }
+                val measured = tv.paint.measureText(text)
+                if (measured > limitPx) {
+                    tv.maxWidth = limitPx
+                    tv.isSingleLine = true
+                    tv.ellipsize = TextUtils.TruncateAt.MARQUEE
+                    tv.marqueeRepeatLimit = -1
+                    tv.isHorizontalFadingEdgeEnabled = true
+                    tv.setFadingEdgeLength(fadePx)
+                    tv.isSelected = true
+                    tv.requestLayout()
+                    matched++
+                }
+            }
+        }
+        if (matched > 0) {
+            hookCtx?.log(Log.INFO, "$TAG: 已启用胶囊跑马灯 matched=$matched left=$leftText right=$rightText")
+        }
+    }
+
+    private fun getWindowManagerViews(): List<View> = runCatching {
+        val wmgCls = Class.forName("android.view.WindowManagerGlobal")
+        val instance = wmgCls.getMethod("getInstance").invoke(null)
+        val field = wmgCls.getDeclaredField("mViews").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(instance) as? List<View>)?.toList().orEmpty()
+    }.getOrDefault(emptyList())
+
+    private fun walkTextViews(view: View, onTextView: (TextView) -> Unit) {
+        if (view is TextView) {
+            onTextView(view)
+            return
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                walkTextViews(view.getChildAt(i), onTextView)
+            }
+        }
     }
 
     private fun buildMetroExpandRemoteViews(

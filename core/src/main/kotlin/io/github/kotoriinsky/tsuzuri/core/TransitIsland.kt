@@ -256,17 +256,17 @@ object TransitIsland {
         return luma >= 168.0
     }
 
-    /** 胶囊右侧紧凑线路文本（例如 `2号线 · 4号线` -> `2/4号线`），无线路时退回 `乘车码`。 */
+    /** 胶囊右侧紧凑线路文本（例如 `2号线 · 4号线` -> `2/4号线`；混有命名线时拼接完整供跑马灯滚动），无线路时退回 `乘车码`。 */
     fun compactCapsuleLines(lines: String): String {
         val parts = lines.split("·", "/", ",", "、").map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.isEmpty()) return "乘车码"
-        if (parts.size == 1) return parts.first().take(8)
+        if (parts.size == 1) return parts.first().take(16)
         val allNumbered = parts.all { it.endsWith("号线") && it.length <= 5 }
         return if (allNumbered) {
             parts.joinToString("/") { it.removeSuffix("号线") } + "号线"
         } else {
-            parts.first().take(8)
-        }.take(10)
+            parts.joinToString("·") { it.removeSuffix("号线") }
+        }.take(24)
     }
 
     /** 校验十六进制颜色，不合法时返回默认品牌蓝。 */
