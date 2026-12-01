@@ -1,5 +1,6 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.transitisland
 
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -25,6 +26,7 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
 import android.widget.RemoteViews
 import android.widget.TextView
 import io.github.kotoriinsky.tsuzuri.core.Catalog
@@ -494,12 +496,12 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 if (measured > limitPx) {
                     tv.maxWidth = limitPx
                     tv.isSingleLine = true
-                    tv.ellipsize = TextUtils.TruncateAt.MARQUEE
-                    tv.marqueeRepeatLimit = -1
+                    tv.setHorizontallyScrolling(true)
+                    tv.ellipsize = null
                     tv.isHorizontalFadingEdgeEnabled = true
                     tv.setFadingEdgeLength(fadePx)
-                    tv.isSelected = true
                     tv.requestLayout()
+                    startSmoothScroll(tv, (measured - limitPx).toInt() + (6 * tv.resources.displayMetrics.density).toInt())
                     matched++
                 }
             }
@@ -507,6 +509,37 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         if (matched > 0) {
             hookCtx?.log(Log.INFO, "$TAG: 已启用胶囊跑马灯 matched=$matched left=$leftText right=$rightText")
         }
+    }
+
+    /**
+     * 超级岛窗口为 FLAG_NOT_FOCUSABLE，系统 TextView.MARQUEE 因 hasWindowFocus()==false 不会启动。
+     * 改用 ValueAnimator 驱动 scrollTo 实现不依赖窗口焦点的平滑往返滚动，视图脱离时自动停止。
+     */
+    private fun startSmoothScroll(tv: TextView, overflowPx: Int) {
+        if (overflowPx <= 4) return
+        val existing = tv.tag as? ValueAnimator
+        if (existing != null && existing.isRunning) return
+        existing?.cancel()
+
+        val pxPerSec = 28f * tv.resources.displayMetrics.density
+        val moveMs = ((overflowPx / pxPerSec) * 1000f).toLong().coerceIn(900L, 4500L)
+        val anim = ValueAnimator.ofInt(0, overflowPx).apply {
+            duration = moveMs
+            startDelay = 900L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = LinearInterpolator()
+            addUpdateListener { a ->
+                if (!tv.isAttachedToWindow) {
+                    a.cancel()
+                    tv.scrollTo(0, 0)
+                    return@addUpdateListener
+                }
+                tv.scrollTo(a.animatedValue as Int, 0)
+            }
+        }
+        tv.tag = anim
+        anim.start()
     }
 
     private fun getDynamicIslandRoots(): List<View> = runCatching {
