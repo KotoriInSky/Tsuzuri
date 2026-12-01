@@ -150,6 +150,7 @@ internal val PROACTIVE_TOP_KEYS: List<String> = listOf(
     Catalog.PASSCODE_ISLAND,
     Catalog.PICKUP_ISLAND,
     Catalog.OTP_ISLAND,
+    Catalog.TRANSIT_ISLAND,
     Catalog.LIVE_UPDATES_ISLAND,
 )
 

@@ -45,6 +45,8 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.pickupisland.PickupReturnServe
 import io.github.kotoriinsky.tsuzuri.hook.feature.liveupdates.LiveUpdatesIslandFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.liveupdates.LiveUpdatesPermissionFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.otpisland.OtpIslandFeature
+import io.github.kotoriinsky.tsuzuri.hook.feature.transitisland.TransitIslandFeature
+import io.github.kotoriinsky.tsuzuri.hook.feature.transitisland.TransitMetroPaFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.shareorder.ShareOrder
 import io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion.ListenPickerFilter
 import io.github.kotoriinsky.tsuzuri.hook.feature.cleanstatusbar.CleanStatusBarFeature
@@ -115,6 +117,8 @@ object HookRegistry {
         LiveUpdatesIslandFeature,
         LiveUpdatesPermissionFeature,
         OtpIslandFeature,
+        TransitIslandFeature,
+        TransitMetroPaFeature,
         VpnHotspotSettingsFeature,
         VpnHotspotTetheringFeature,
         MultiFreeformWhitelist,

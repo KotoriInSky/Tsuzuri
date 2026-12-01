@@ -716,6 +716,19 @@
     <string name="pref_otp_island_dismiss_origin_hint">点岛上复制后顺手划掉原通知</string>
     <string name="pref_otp_island_timeout_sec">自动消失时长</string>
 
+    <string name="feature_transit_island_title">出行上岛</string>
+    <string name="feature_transit_island_summary">地图导航与进地铁乘车码上岛</string>
+    <string name="pref_transit_island_nav_notify">导航与公交通知</string>
+    <string name="pref_transit_island_nav_notify_hint">高德、百度等导航常驻通知映射到超级岛</string>
+    <string name="pref_transit_island_metro_geofence">进地铁弹乘车码</string>
+    <string name="pref_transit_island_metro_geofence_hint">进地铁站自动挂乘车码，离站收起</string>
+    <string name="pref_transit_island_metro_qr_provider">乘车码入口</string>
+    <string name="pref_transit_island_metro_qr_provider_alipay">支付宝乘车码</string>
+    <string name="pref_transit_island_metro_qr_provider_wallet">小米钱包</string>
+    <string name="pref_transit_island_metro_qr_provider_unionpay">云闪付乘车码</string>
+    <string name="pref_transit_island_metro_qr_provider_wechat">微信</string>
+    <string name="pref_transit_island_metro_dep_off">开启「进地铁弹乘车码」后可选</string>
+
     <!-- 完美状态栏（clean_statusbar）：演示模式 + 藏通知图标 -->
     <string name="feature_clean_statusbar_title">完美状态栏</string>
     <string name="feature_clean_statusbar_summary">仅留时间与满电，隐藏多余图标</string>

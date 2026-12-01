@@ -147,6 +147,9 @@ object Catalog {
     /** 验证码超级岛：提取通知中的中英文验证码，自动复制并上岛展示。契约见 [OtpIsland]。 */
     const val OTP_ISLAND = OtpIsland.KEY
 
+    /** 出行上岛：地图/公交导航常驻通知转超级岛 + 进地铁自动弹乘车码岛。契约见 [TransitIsland]。 */
+    const val TRANSIT_ISLAND = TransitIsland.KEY
+
     /** 多语种端侧 OCR（PP-OCRv6 ONNX）：独立可选推理组件 + Tiny/Small/Medium 三档按需加速下载。 */
     const val ONNX_OCR = "onnx_ocr"
 
@@ -1887,6 +1890,40 @@ object Catalog {
                     steps = 10,
                     unit = "秒",
                     recommended = 30f..90f,
+                ),
+            ),
+        ),
+
+        FeatureSpec(
+            key = TRANSIT_ISLAND,
+            group = FeatureGroup.CLIPBOARD,
+            scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.PERSONAL_ASSISTANT),
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
+            prefs = listOf(
+                PrefSpec.Toggle(
+                    key = p(TRANSIT_ISLAND, TransitIsland.PREF_NAV_NOTIFY),
+                    labelKey = "pref.transit_island.nav_notify",
+                    hintKey = "pref.transit_island.nav_notify.hint",
+                    default = TransitIsland.DEFAULT_NAV_NOTIFY,
+                ),
+                PrefSpec.Toggle(
+                    key = p(TRANSIT_ISLAND, TransitIsland.PREF_METRO_GEOFENCE),
+                    labelKey = "pref.transit_island.metro_geofence",
+                    hintKey = "pref.transit_island.metro_geofence.hint",
+                    default = TransitIsland.DEFAULT_METRO_GEOFENCE,
+                ),
+                PrefSpec.Choice(
+                    key = p(TRANSIT_ISLAND, TransitIsland.PREF_METRO_PROVIDER),
+                    labelKey = "pref.transit_island.metro_qr_provider",
+                    default = TransitIsland.DEFAULT_PROVIDER,
+                    options = TransitIsland.PROVIDERS.map {
+                        PrefSpec.Choice.Option(it, "pref.transit_island.metro_qr_provider.$it")
+                    },
+                    dependsOn = PrefDependency(
+                        toggleName = TransitIsland.PREF_METRO_GEOFENCE,
+                        offHintKey = "pref.transit_island.metro_dep_off",
+                    ),
                 ),
             ),
         ),

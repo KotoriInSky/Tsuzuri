@@ -66,6 +66,7 @@ internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
     Catalog.PICKUP_ISLAND -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.PickupTicket, PlateColors.Orange)
     Catalog.LIVE_UPDATES_ISLAND -> FpIcon(Icons.Rounded.Notifications, PlateColors.Green)
     Catalog.OTP_ISLAND -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.OtpShield, PlateColors.Teal)
+    Catalog.TRANSIT_ISLAND -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.TransitNav, PlateColors.Blue)
     // 状态栏（聚合页内三行三色，互不撞色）与杂项
     Catalog.AGG_PAYMENT -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.FingerprintQuick, PlateColors.Orange)
     Catalog.CLEAN_STATUSBAR -> FpIcon(FpGlyphs.SignalCellularAlt, PlateColors.Indigo)

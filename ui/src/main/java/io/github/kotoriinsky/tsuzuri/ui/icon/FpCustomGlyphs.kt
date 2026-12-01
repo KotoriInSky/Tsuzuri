@@ -314,6 +314,25 @@ object FpCustomGlyphs {
             }
         }.build()
     }
+
+    /** 出行上岛（24×24）：纸飞机/导航指针箭头。 */
+    val TransitNav: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Fp.TransitNav",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 3f)
+                lineTo(20f, 20.5f)
+                lineTo(12f, 16.8f)
+                lineTo(4f, 20.5f)
+                close()
+            }
+        }.build()
+    }
 }
 
 private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float) {

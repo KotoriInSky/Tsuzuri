@@ -1,0 +1,590 @@
+package io.github.kotoriinsky.tsuzuri.hook.feature.transitisland
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.util.Log
+import android.widget.RemoteViews
+import io.github.kotoriinsky.tsuzuri.core.Catalog
+import io.github.kotoriinsky.tsuzuri.core.Keys
+import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
+import io.github.kotoriinsky.tsuzuri.core.TransitIsland
+import io.github.kotoriinsky.tsuzuri.hook.Feature
+import io.github.kotoriinsky.tsuzuri.hook.HookContext
+import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
+import io.github.kotoriinsky.tsuzuri.hook.InstallReport
+import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.SystemUiEnv
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 出行上岛（SystemUI 侧，[Catalog.TRANSIT_ISLAND]）。
+ *
+ *  1. 地图/公交常驻通知转超级岛：接管高德、百度、腾讯、Google Maps 等未自带 `miui.focus.param`
+ *     的常驻导航/公交通知（含 `RemoteViews` 文本提取兜底），透传 `miui.targetPkg` 与 `contentIntent`；
+ *  2. 地铁进站乘车码超级岛：接收负一屏 `aireco` 转发的进出站围栏广播，挂出「地铁乘车码」超级岛，
+ *     支持一键直达支付宝/小米钱包/云闪付/微信乘车码，离站或 20 分钟后自动收起。
+ */
+internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_ISLAND)) {
+
+    private const val TAG = "FP-TransitIsland"
+    private const val LISTENER = "com.android.systemui.statusbar.notification.MiuiNotificationListener"
+    private const val LISTENER_AOSP = "com.android.systemui.statusbar.NotificationListener"
+    private const val CHANNEL = "tsuzuri_transit_island"
+    private const val PIC_NAV = "transit_nav_icon"
+    private const val PIC_METRO = "transit_metro_icon"
+    private const val ACTION_METRO_OPEN = "miui.focus.action_metro_open"
+    private const val ACTION_METRO_CLOSE = "miui.focus.action_metro_close"
+    private const val BROADCAST_BTN = "io.github.kotoriinsky.tsuzuri.TRANSIT_ISLAND_BTN"
+    private const val SENDER_PERMISSION = "android.permission.STATUS_BAR_SERVICE"
+    private const val EXTRA_OP = "op"
+    private const val OP_OPEN_METRO = "open_metro"
+    private const val OP_CLOSE_METRO = "close_metro"
+    private const val BASE_NAV_ID = 0x547400
+    private const val METRO_ISLAND_ID = 0x5474FF
+    private const val METRO_AUTO_EXPIRE_MS = 20L * 60L * 1000L
+
+    private val main = Handler(Looper.getMainLooper())
+    private val nextNavId = AtomicInteger(BASE_NAV_ID)
+    private val activeNavIslands = ConcurrentHashMap<String, Int>()
+    private val appIconCache = ConcurrentHashMap<String, Icon>()
+
+    @Volatile private var hostContext: Context? = null
+    @Volatile private var hookCtx: HookContext? = null
+    @Volatile private var metroReceiver: BroadcastReceiver? = null
+    @Volatile private var btnReceiver: BroadcastReceiver? = null
+    private val metroExpireRunnable = Runnable { cancelMetroIsland() }
+
+    override val installId: String = "${Catalog.TRANSIT_ISLAND}.sysui"
+
+    override fun supportsProcess(processName: String, isSystemServer: Boolean): Boolean =
+        !isSystemServer && processName == ScopeTarget.SYSTEM_UI.packageName
+
+    override fun install(ctx: HookContext): InstallReport {
+        val host = SystemUiEnv.context() ?: return InstallReport(0, notes = listOf("系统界面尚未就绪"))
+        hostContext = host
+        hookCtx = ctx
+
+        var listenerCls: Class<*>? = null
+        for (name in listOf(LISTENER, LISTENER_AOSP)) {
+            listenerCls = runCatching { Class.forName(name, false, ctx.classLoader) }.getOrNull()
+            if (listenerCls != null) break
+        }
+        if (listenerCls == null) {
+            return InstallReport(0, missing = listOf(LISTENER, LISTENER_AOSP))
+        }
+
+        registerReceivers(host)
+
+        var hooked = 0
+        val missing = mutableListOf<String>()
+
+        val onPosted = findMethod(
+            listenerCls,
+            "onNotificationPosted",
+            StatusBarNotification::class.java,
+            NotificationListenerService.RankingMap::class.java,
+        ) ?: findMethod(listenerCls, "onNotificationPosted", StatusBarNotification::class.java)
+
+        if (onPosted != null) {
+            track(ctx.module.hook(onPosted).intercept { chain ->
+                val res = chain.proceed()
+                val sbn = chain.args.getOrNull(0) as? StatusBarNotification
+                if (sbn != null) {
+                    runCatching { onNotificationPosted(sbn) }
+                        .onFailure { ctx.log(Log.WARN, "$TAG: 处理地图通知失败", it) }
+                }
+                res
+            })
+            hooked++
+        } else {
+            missing.add("onNotificationPosted")
+        }
+
+        val onRemoved = findMethod(
+            listenerCls,
+            "onNotificationRemoved",
+            StatusBarNotification::class.java,
+            NotificationListenerService.RankingMap::class.java,
+            Int::class.javaPrimitiveType!!,
+        ) ?: findMethod(
+            listenerCls,
+            "onNotificationRemoved",
+            StatusBarNotification::class.java,
+            NotificationListenerService.RankingMap::class.java,
+        ) ?: findMethod(listenerCls, "onNotificationRemoved", StatusBarNotification::class.java)
+
+        if (onRemoved != null) {
+            track(ctx.module.hook(onRemoved).intercept { chain ->
+                val res = chain.proceed()
+                val sbn = chain.args.getOrNull(0) as? StatusBarNotification
+                if (sbn != null) {
+                    runCatching { cancelNavIsland(sbn.key) }
+                }
+                res
+            })
+            hooked++
+        } else {
+            missing.add("onNotificationRemoved")
+        }
+
+        return InstallReport(hooked, missing)
+    }
+
+    override fun uninstall() {
+        val ctx = hostContext
+        metroReceiver?.let { r -> runCatching { ctx?.unregisterReceiver(r) } }
+        btnReceiver?.let { r -> runCatching { ctx?.unregisterReceiver(r) } }
+        metroReceiver = null
+        btnReceiver = null
+        main.removeCallbacks(metroExpireRunnable)
+
+        val ids = activeNavIslands.values.toList()
+        activeNavIslands.clear()
+        appIconCache.clear()
+        main.post {
+            val nm = ctx?.getSystemService(NotificationManager::class.java)
+            for (id in ids) runCatching { nm?.cancel(id) }
+            runCatching { nm?.cancel(METRO_ISLAND_ID) }
+        }
+        hookCtx = null
+        super.uninstall()
+    }
+
+    private fun onNotificationPosted(sbn: StatusBarNotification) {
+        val prefs = HookRegistry.prefs()
+        if (!prefs.isEnabled(Catalog.TRANSIT_ISLAND)) return
+        val navOn = prefs.rawBoolean(
+            Keys.pref(Catalog.TRANSIT_ISLAND, TransitIsland.PREF_NAV_NOTIFY),
+            TransitIsland.DEFAULT_NAV_NOTIFY,
+        )
+        if (!navOn) return
+        if (sbn.packageName !in TransitIsland.MAP_PACKAGES) return
+
+        val n = sbn.notification ?: return
+        val extras = n.extras ?: Bundle.EMPTY
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val text = bigText?.takeIf { it.isNotBlank() }
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+
+        // 高德/百度部分导航通知使用自定义 RemoteViews，必要时补抽其中的文本
+        val extraLines = if (title.isNullOrBlank() || text.isNullOrBlank()) {
+            extractRemoteViewsTexts(n.bigContentView ?: n.contentView)
+        } else {
+            emptyList()
+        }
+
+        val spec = TransitIsland.parseMapNotification(
+            packageName = sbn.packageName,
+            title = title,
+            text = text,
+            subText = subText,
+            extraLines = extraLines,
+            isOngoing = sbn.isOngoing || (n.flags and Notification.FLAG_ONGOING_EVENT) != 0,
+            isGroupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0,
+            hasExistingFocus = extras.containsKey("miui.focus.param"),
+        ) ?: run {
+            cancelNavIsland(sbn.key)
+            return
+        }
+
+        val host = hostContext ?: return
+        val sourceKey = sbn.key
+        main.post { postNavIsland(host, sourceKey, n, spec) }
+    }
+
+    private fun postNavIsland(
+        host: Context,
+        sourceKey: String,
+        orig: Notification,
+        spec: TransitIsland.NavIslandSpec,
+    ) {
+        val nm = host.getSystemService(NotificationManager::class.java) ?: return
+        ensureChannel(nm)
+
+        val islandId = activeNavIslands.computeIfAbsent(sourceKey) { nextNavId.getAndIncrement() }
+        val icon = orig.getLargeIcon() ?: resolveAppIcon(host, spec.packageName)
+        val picObj = JSONObject().put("type", 1).put("pic", PIC_NAV)
+
+        val bigIsland = JSONObject()
+            .put(
+                "imageTextInfoLeft",
+                JSONObject()
+                    .put("type", 1)
+                    .put("picInfo", picObj)
+                    .put(
+                        "textInfo",
+                        JSONObject()
+                            .put("title", spec.capsuleText)
+                            .put("narrowFont", true),
+                    ),
+            )
+            .put(
+                "textInfo",
+                JSONObject()
+                    .put("title", spec.title.take(10))
+                    .put("narrowFont", true),
+            )
+
+        val smallIsland = JSONObject().put("picInfo", picObj)
+
+        val param = JSONObject()
+            .put("protocol", 1)
+            .put("updatable", true)
+            .put("enableFloat", true)
+            .put("timeout", Int.MAX_VALUE)
+            .put("isShowNotification", false)
+            .put("islandFirstFloat", true)
+            .put("business", "tsuzuri_nav_${spec.packageName}")
+            .put("notifyId", "com.android.systemui.$CHANNEL.$islandId")
+            .put("content", spec.subtitle)
+            .put("ticker", spec.capsuleText)
+            .put("aodTitle", spec.capsuleText)
+            .put("tickerPic", PIC_NAV)
+            .put("tickerPicDark", PIC_NAV)
+            .put("aodPic", PIC_NAV)
+            .put(
+                "param_island",
+                JSONObject()
+                    .put("islandPriority", 2)
+                    .put("islandTimeout", Int.MAX_VALUE)
+                    .put("islandProperty", 1)
+                    .put("bigIslandArea", bigIsland)
+                    .put("smallIslandArea", smallIsland),
+            )
+            .put(
+                "iconTextInfo",
+                JSONObject()
+                    .put(
+                        "animIconInfo",
+                        JSONObject().put("type", 0).put("src", PIC_NAV).put("srcDark", PIC_NAV),
+                    )
+                    .put("title", spec.title)
+                    .put("content", spec.subtitle),
+            )
+
+        val pics = Bundle().apply { putParcelable(PIC_NAV, icon) }
+        val focusExtras = Bundle().apply {
+            putString("miui.focus.param", param.toString())
+            putBundle("miui.focus.pics", pics)
+            putString("miui.targetPkg", spec.packageName)
+        }
+
+        val notif = Notification.Builder(host, CHANNEL)
+            .setSmallIcon(icon)
+            .setContentTitle(spec.title)
+            .setContentText(spec.subtitle)
+            .setContentIntent(orig.contentIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setExtras(focusExtras)
+            .build()
+
+        runCatching { nm.notify(islandId, notif) }
+            .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送导航超级岛失败", it) }
+    }
+
+    private fun postMetroIsland(host: Context, station: String, detail: String) {
+        val nm = host.getSystemService(NotificationManager::class.java) ?: return
+        ensureChannel(nm)
+
+        val provider = HookRegistry.prefs().rawString(
+            Keys.pref(Catalog.TRANSIT_ISLAND, TransitIsland.PREF_METRO_PROVIDER),
+            TransitIsland.DEFAULT_PROVIDER,
+        ) ?: TransitIsland.DEFAULT_PROVIDER
+        val providerPkg = TransitIsland.metroProviderPackage(provider)
+        val icon = resolveAppIcon(host, providerPkg)
+        val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO)
+
+        val bigIsland = JSONObject()
+            .put(
+                "imageTextInfoLeft",
+                JSONObject()
+                    .put("type", 1)
+                    .put("picInfo", picObj)
+                    .put("textInfo", JSONObject().put("title", station).put("narrowFont", true)),
+            )
+            .put(
+                "textInfo",
+                JSONObject().put("title", "乘车码").put("narrowFont", true),
+            )
+
+        val smallIsland = JSONObject().put("picInfo", picObj)
+
+        val openPi = buildBtnPendingIntent(host, METRO_ISLAND_ID * 2, OP_OPEN_METRO)
+        val closePi = buildBtnPendingIntent(host, METRO_ISLAND_ID * 2 + 1, OP_CLOSE_METRO)
+
+        val actionBundle = Bundle().apply {
+            putParcelable(ACTION_METRO_OPEN, Notification.Action.Builder(null, "亮码", openPi).build())
+            putParcelable(ACTION_METRO_CLOSE, Notification.Action.Builder(null, "关闭", closePi).build())
+        }
+        val btnArr = JSONArray()
+            .put(
+                JSONObject()
+                    .put("type", 0)
+                    .put("action", ACTION_METRO_OPEN)
+                    .put("actionTitle", "亮码")
+                    .put("actionBgColor", "#1677FF")
+                    .put("actionBgColorDark", "#1677FF")
+                    .put("actionTitleColor", "#FFFFFF")
+                    .put("actionTitleColorDark", "#FFFFFF"),
+            )
+            .put(
+                JSONObject()
+                    .put("type", 0)
+                    .put("action", ACTION_METRO_CLOSE)
+                    .put("actionTitle", "关闭"),
+            )
+
+        val param = JSONObject()
+            .put("protocol", 1)
+            .put("updatable", true)
+            .put("enableFloat", true)
+            .put("timeout", METRO_AUTO_EXPIRE_MS.toInt())
+            .put("isShowNotification", false)
+            .put("islandFirstFloat", true)
+            .put("business", "tsuzuri_metro_qr")
+            .put("notifyId", "com.android.systemui.$CHANNEL.$METRO_ISLAND_ID")
+            .put("content", detail)
+            .put("ticker", "$station · 乘车码")
+            .put("aodTitle", "地铁乘车码")
+            .put("tickerPic", PIC_METRO)
+            .put("tickerPicDark", PIC_METRO)
+            .put("aodPic", PIC_METRO)
+            .put(
+                "param_island",
+                JSONObject()
+                    .put("islandPriority", 2)
+                    .put("islandTimeout", METRO_AUTO_EXPIRE_MS.toInt())
+                    .put("islandProperty", 1)
+                    .put("bigIslandArea", bigIsland)
+                    .put("smallIslandArea", smallIsland),
+            )
+            .put(
+                "iconTextInfo",
+                JSONObject()
+                    .put("animIconInfo", JSONObject().put("type", 0).put("src", PIC_METRO).put("srcDark", PIC_METRO))
+                    .put("title", station)
+                    .put("content", detail),
+            )
+            .put("textButton", btnArr)
+
+        val pics = Bundle().apply { putParcelable(PIC_METRO, icon) }
+        val focusExtras = Bundle().apply {
+            putString("miui.focus.param", param.toString())
+            putBundle("miui.focus.pics", pics)
+            putBundle("miui.focus.actions", actionBundle)
+            putString("miui.targetPkg", providerPkg)
+        }
+
+        val notif = Notification.Builder(host, CHANNEL)
+            .setSmallIcon(icon)
+            .setContentTitle(station)
+            .setContentText(detail)
+            .setContentIntent(openPi)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setExtras(focusExtras)
+            .build()
+
+        runCatching { nm.notify(METRO_ISLAND_ID, notif) }
+            .onSuccess {
+                main.removeCallbacks(metroExpireRunnable)
+                main.postDelayed(metroExpireRunnable, METRO_AUTO_EXPIRE_MS)
+                hookCtx?.log(Log.INFO, "$TAG: 已挂出地铁乘车码岛 station=$station provider=$provider")
+            }
+            .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁乘车码岛失败", it) }
+    }
+
+    private fun registerReceivers(host: Context) {
+        if (metroReceiver == null) {
+            val rcv = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action != TransitIsland.ACTION_METRO_EVENT) return
+                    val sender = runCatching { sentFromPackage }.getOrNull()
+                    if (sender != null && sender != ScopeTarget.PERSONAL_ASSISTANT.packageName &&
+                        sender != ScopeTarget.SYSTEM_UI.packageName
+                    ) {
+                        return
+                    }
+                    val prefs = HookRegistry.prefs()
+                    if (!prefs.isEnabled(Catalog.TRANSIT_ISLAND)) return
+                    val metroOn = prefs.rawBoolean(
+                        Keys.pref(Catalog.TRANSIT_ISLAND, TransitIsland.PREF_METRO_GEOFENCE),
+                        TransitIsland.DEFAULT_METRO_GEOFENCE,
+                    )
+                    if (!metroOn) return
+
+                    val active = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_ACTIVE, false)
+                    if (!active) {
+                        cancelMetroIsland()
+                        return
+                    }
+                    val station = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)
+                        ?.takeIf { it.isNotBlank() } ?: "地铁乘车码"
+                    val detail = intent.getStringExtra(TransitIsland.EXTRA_METRO_DETAIL)
+                        ?.takeIf { it.isNotBlank() } ?: "点击快速亮码进出站"
+                    postMetroIsland(host, station, detail)
+                }
+            }
+            runCatching {
+                host.registerReceiver(rcv, IntentFilter(TransitIsland.ACTION_METRO_EVENT), Context.RECEIVER_EXPORTED)
+                metroReceiver = rcv
+            }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 注册地铁围栏接收器失败", it) }
+        }
+
+        if (btnReceiver == null) {
+            val rcv = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action != BROADCAST_BTN) return
+                    when (intent.getStringExtra(EXTRA_OP)) {
+                        OP_OPEN_METRO -> openMetroProvider(host)
+                        OP_CLOSE_METRO -> cancelMetroIsland()
+                    }
+                }
+            }
+            runCatching {
+                host.registerReceiver(rcv, IntentFilter(BROADCAST_BTN), SENDER_PERMISSION, main, Context.RECEIVER_NOT_EXPORTED)
+                btnReceiver = rcv
+            }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 注册按钮接收器失败", it) }
+        }
+    }
+
+    private fun openMetroProvider(host: Context) {
+        val provider = HookRegistry.prefs().rawString(
+            Keys.pref(Catalog.TRANSIT_ISLAND, TransitIsland.PREF_METRO_PROVIDER),
+            TransitIsland.DEFAULT_PROVIDER,
+        ) ?: TransitIsland.DEFAULT_PROVIDER
+        val uri = TransitIsland.metroProviderUri(provider)
+        val pkg = TransitIsland.metroProviderPackage(provider)
+        val launched = if (uri != null) {
+            runCatching {
+                val i = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                host.startActivity(i)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!launched) {
+            runCatching {
+                val launch = host.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (launch != null) host.startActivity(launch)
+            }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 打开乘车码应用失败 pkg=$pkg", it) }
+        }
+    }
+
+    private fun buildBtnPendingIntent(host: Context, requestCode: Int, op: String): PendingIntent {
+        val intent = Intent(BROADCAST_BTN)
+            .setPackage(host.packageName)
+            .putExtra(EXTRA_OP, op)
+        return PendingIntent.getBroadcast(
+            host,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun cancelNavIsland(sourceKey: String) {
+        val id = activeNavIslands.remove(sourceKey) ?: return
+        main.post {
+            runCatching { hostContext?.getSystemService(NotificationManager::class.java)?.cancel(id) }
+        }
+    }
+
+    private fun cancelMetroIsland() {
+        main.removeCallbacks(metroExpireRunnable)
+        main.post {
+            runCatching { hostContext?.getSystemService(NotificationManager::class.java)?.cancel(METRO_ISLAND_ID) }
+        }
+    }
+
+    private fun extractRemoteViewsTexts(rv: RemoteViews?): List<String> {
+        if (rv == null) return emptyList()
+        val out = mutableListOf<String>()
+        runCatching {
+            val actionsField = RemoteViews::class.java.getDeclaredField("mActions").apply { isAccessible = true }
+            val actions = actionsField.get(rv) as? List<*> ?: return emptyList()
+            for (action in actions) {
+                if (action == null) continue
+                val cls = action.javaClass
+                val methodName = runCatching {
+                    cls.getDeclaredField("methodName").apply { isAccessible = true }.get(action) as? String
+                }.getOrNull() ?: continue
+                if (methodName != "setText") continue
+                val value = runCatching {
+                    cls.getDeclaredField("value").apply { isAccessible = true }.get(action) as? CharSequence
+                }.getOrNull()?.toString()?.trim()
+                if (!value.isNullOrEmpty() && value !in out) {
+                    out.add(value)
+                    if (out.size >= 6) break
+                }
+            }
+        }
+        return out
+    }
+
+    private fun ensureChannel(nm: NotificationManager) {
+        if (nm.getNotificationChannel(CHANNEL) != null) return
+        val ch = NotificationChannel(CHANNEL, "出行超级岛", NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(null, null)
+            enableVibration(false)
+            enableLights(false)
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun resolveAppIcon(host: Context, pkg: String): Icon {
+        appIconCache[pkg]?.let { return it }
+        val icon = runCatching {
+            val d = host.packageManager.getApplicationIcon(pkg)
+            val size = 96
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            d.setBounds(0, 0, size, size)
+            d.draw(canvas)
+            Icon.createWithBitmap(bmp)
+        }.getOrElse {
+            Icon.createWithResource(host, android.R.drawable.ic_menu_directions)
+        }
+        if (appIconCache.size > 16) appIconCache.clear()
+        appIconCache[pkg] = icon
+        return icon
+    }
+
+    private fun findMethod(cls: Class<*>, name: String, vararg params: Class<*>): java.lang.reflect.Method? {
+        var c: Class<*>? = cls
+        while (c != null) {
+            try {
+                return c.getDeclaredMethod(name, *params).apply { isAccessible = true }
+            } catch (_: NoSuchMethodException) {
+                c = c.superclass
+            }
+        }
+        return null
+    }
+}
