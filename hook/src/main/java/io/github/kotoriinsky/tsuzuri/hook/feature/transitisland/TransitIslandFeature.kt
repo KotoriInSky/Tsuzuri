@@ -419,6 +419,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             putBundle("miui.focus.actions", actionBundle)
             putString("miui.targetPkg", providerPkg)
             if (customExpandRv != null) {
+                // DynamicIslandUtils:437 — 带 miui.focus.rv 时缩小态改读扁平的 miui.focus.param.custom
+                putString("miui.focus.param.custom", param.toString())
                 putParcelable("miui.focus.rv", customExpandRv)
                 putParcelable("miui.focus.rv.island.expand", customExpandRv)
             }
