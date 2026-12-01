@@ -320,8 +320,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             TransitIsland.DEFAULT_PROVIDER,
         ) ?: TransitIsland.DEFAULT_PROVIDER
         val providerPkg = TransitIsland.metroProviderPackage(provider, lastMetroNativePkg)
-        val icon = resolveAppIcon(host, providerPkg)
-        val appBitmap = resolveAppBitmap(host, providerPkg)
+        val iconPkg = TransitIsland.metroProviderIconPackage(provider, lastMetroNativePkg)
+        val icon = resolveAppIcon(host, iconPkg)
+        val appBitmap = resolveAppBitmap(host, iconPkg)
         val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO).put("picDark", PIC_METRO)
         val rightCapsule = TransitIsland.compactCapsuleLines(lines)
         val cardSubtitle = lines.ifBlank { detail }
@@ -332,14 +333,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 JSONObject()
                     .put("type", 1)
                     .put("picInfo", picObj)
-                    .put("textInfo", JSONObject().put("title", "")),
+                    .put("textInfo", JSONObject().put("title", station).put("narrowFont", true)),
             )
             .put(
                 "textInfo",
                 JSONObject()
                     .put("title", rightCapsule)
-                    .put("narrowFont", true)
-                    .put("turnAnim", true),
+                    .put("narrowFont", true),
             )
 
         val smallIsland = JSONObject().put("picInfo", picObj)

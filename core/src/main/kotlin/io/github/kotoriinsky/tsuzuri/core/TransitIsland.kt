@@ -281,7 +281,7 @@ object TransitIsland {
         else -> null
     }
 
-    /** 乘车码提供方的兜底包名。 */
+    /** 乘车码提供方的兜底启动包名。 */
     fun metroProviderPackage(provider: String, nativePkg: String = ""): String = when (provider) {
         PROVIDER_AUTO -> nativePkg.ifBlank { "com.eg.android.AlipayGphone" }
         PROVIDER_ALIPAY -> "com.eg.android.AlipayGphone"
@@ -289,6 +289,13 @@ object TransitIsland {
         PROVIDER_WALLET -> "com.miui.tsmclient"
         PROVIDER_UNIONPAY -> "com.unionpay"
         else -> "com.eg.android.AlipayGphone"
+    }
+
+    /** 乘车码提供方的图标包名（小米交通卡后台服务 com.miui.tsmclient 无桌面图标，改取小米钱包图标）。 */
+    fun metroProviderIconPackage(provider: String, nativePkg: String = ""): String = when (provider) {
+        PROVIDER_WALLET -> "com.mipay.wallet"
+        PROVIDER_AUTO -> if (nativePkg == "com.miui.tsmclient") "com.mipay.wallet" else metroProviderPackage(provider, nativePkg)
+        else -> metroProviderPackage(provider, nativePkg)
     }
 
     private fun buildCapsule(combined: String, fallbackTitle: String): String {
