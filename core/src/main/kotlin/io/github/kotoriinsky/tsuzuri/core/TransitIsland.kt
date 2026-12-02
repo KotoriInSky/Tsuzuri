@@ -35,10 +35,15 @@ object TransitIsland {
         PROVIDER_UNIONPAY,
     )
 
-    /** 负一屏转发给 SystemUI 的地铁进出站内部广播。 */
+    /** 负一屏或海外围栏转发给 SystemUI 的地铁进出站内部广播。 */
     const val ACTION_METRO_EVENT = "io.github.kotoriinsky.tsuzuri.METRO_GEOFENCE_EVENT"
     /** SystemUI 请求负一屏通过原生能力（如小爱微信乘车码小程序）亮码的内部广播。 */
     const val ACTION_METRO_LAUNCH = "io.github.kotoriinsky.tsuzuri.METRO_QR_LAUNCH"
+    /** 海外地铁围栏模拟坐标测试广播（仅用于开发/真机验证）。 */
+    const val ACTION_OVERSEAS_TEST_LOC = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_TEST_LOC"
+
+    /** 海外地铁纯提醒模式 topic（大岛隐藏国内乘车码亮码按钮，仅保留到站与线路色提醒）。 */
+    const val TOPIC_METRO_OVERSEAS = "metro_overseas"
 
     const val EXTRA_METRO_ACTIVE = "active"
     const val EXTRA_METRO_STATION = "station"

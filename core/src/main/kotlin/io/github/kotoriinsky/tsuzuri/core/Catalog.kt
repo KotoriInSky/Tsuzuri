@@ -1897,7 +1897,7 @@ object Catalog {
         FeatureSpec(
             key = TRANSIT_ISLAND,
             group = FeatureGroup.CLIPBOARD,
-            scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.PERSONAL_ASSISTANT),
+            scope = listOf(ScopeTarget.SYSTEM_UI, ScopeTarget.PERSONAL_ASSISTANT, ScopeTarget.SYSTEM_SERVER),
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
             prefs = listOf(

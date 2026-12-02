@@ -1,0 +1,110 @@
+package io.github.kotoriinsky.tsuzuri.core
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class OverseasMetroIndexTest {
+
+    private val sampleJson = """
+        {
+          "version": 1,
+          "cities": [
+            {
+              "id": "hk",
+              "name": "香港",
+              "bounds": [22.15, 113.80, 22.56, 114.45],
+              "stations": [
+                {"n": "中环站", "lat": 22.28190, "lon": 114.15810, "l": [["荃湾线", "#E2231A"], ["港岛线", "#007DC5"]]},
+                {"n": "金钟站", "lat": 22.27900, "lon": 114.16460, "l": [["荃湾线", "#E2231A"], ["港岛线", "#007DC5"], ["南港岛线", "#BAC429"], ["东铁线", "#53B7E8"]]}
+              ]
+            },
+            {
+              "id": "tokyo",
+              "name": "东京",
+              "bounds": [35.50, 139.55, 35.82, 139.95],
+              "stations": [
+                {"n": "新宿", "lat": 35.68960, "lon": 139.70057, "l": [["丸之内线", "#F62E36"], ["新宿线", "#6CBB5A"], ["大江户线", "#B6007A"]]}
+              ]
+            }
+          ]
+        }
+    """.trimIndent()
+
+    @Test
+    fun parseAndBoundsFiltering() {
+        val index = OverseasMetroIndex.parseJson(sampleJson)
+        assertEquals(2, index.cities.size)
+        assertEquals(3, index.stationCount)
+
+        // 国内南京南站坐标应快速过滤返回 null
+        assertNull(index.findCity(31.9690, 118.7980))
+        assertNull(index.nearestStation(31.9690, 118.7980))
+
+        // 香港中环命中
+        val hk = index.findCity(22.2819, 114.1581)
+        assertNotNull(hk)
+        assertEquals("hk", hk!!.id)
+
+        val (nearest, dist) = index.nearestStation(22.2820, 114.1582)!!
+        assertEquals("中环站", nearest.name)
+        assertTrue(dist < 30.0)
+        assertEquals(2, nearest.lines.size)
+        assertEquals("#E2231A", nearest.primaryColor)
+    }
+
+    @Test
+    fun geofenceTrackerHysteresisAndSwitch() {
+        val index = OverseasMetroIndex.parseJson(sampleJson)
+        val tracker = OverseasMetroIndex.GeofenceTracker(index)
+
+        // 1. 低精度漂移定位被忽略
+        assertNull(tracker.onLocation(22.2819, 114.1581, accuracyM = 200f))
+        assertNull(tracker.currentStation)
+
+        // 2. 正常精度进入中环站 180m 内 -> Enter
+        val enter1 = tracker.onLocation(22.2821, 114.1581, accuracyM = 20f)
+        assertTrue(enter1 is OverseasMetroIndex.GeofenceTransition.Enter)
+        assertEquals("中环站", (enter1 as OverseasMetroIndex.GeofenceTransition.Enter).station.name)
+
+        // 3. 在 250m 处徘徊（大于进站 180m，但小于离站 360m）-> 保持不抖动
+        assertNull(tracker.onLocation(22.2841, 114.1581, accuracyM = 15f))
+        assertEquals("中环站", tracker.currentStation?.name)
+
+        // 4. 坐车到金钟站 180m 内 -> 直接切换为金钟站 Enter
+        val switchToAdmiralty = tracker.onLocation(22.2791, 114.1645, accuracyM = 15f)
+        assertTrue(switchToAdmiralty is OverseasMetroIndex.GeofenceTransition.Enter)
+        assertEquals("金钟站", (switchToAdmiralty as OverseasMetroIndex.GeofenceTransition.Enter).station.name)
+
+        // 5. 离开金钟站超过 360m -> Exit
+        val exit = tracker.onLocation(22.2740, 114.1646, accuracyM = 20f)
+        assertTrue(exit is OverseasMetroIndex.GeofenceTransition.Exit)
+        assertEquals("金钟站", (exit as OverseasMetroIndex.GeofenceTransition.Exit).previous.name)
+        assertNull(tracker.currentStation)
+    }
+
+    @Test
+    fun nearbyStationsOrderedByDistance() {
+        val index = OverseasMetroIndex.parseJson(sampleJson)
+        val nearby = index.nearbyStations(22.2819, 114.1581, maxRadiusM = 5000.0, limit = 10)
+        assertEquals(2, nearby.size)
+        assertEquals("中环站", nearby[0].first.name)
+        assertEquals("金钟站", nearby[1].first.name)
+    }
+
+    @Test
+    fun bundledOverseasAssetValidAndQueryable() {
+        val assetFile = java.io.File("../app/src/main/assets/transit/overseas_metro.json")
+        assertTrue(assetFile.isFile, "缺少离线资产文件: ${assetFile.absolutePath}")
+        val index = OverseasMetroIndex.parseJson(assetFile.readText(Charsets.UTF_8))
+        assertEquals(9, index.cities.size)
+        assertTrue(index.stationCount >= 100, "站点数量异常: ${index.stationCount}")
+
+        assertEquals("中环站", index.nearestStation(22.2819, 114.1581)?.first?.name)
+        assertEquals("新宿", index.nearestStation(35.6896, 139.7006)?.first?.name)
+        assertEquals("King's Cross St. Pancras", index.nearestStation(51.5308, -0.1238)?.first?.name)
+        assertNull(index.findCity(31.9690, 118.7980))
+    }
+}
