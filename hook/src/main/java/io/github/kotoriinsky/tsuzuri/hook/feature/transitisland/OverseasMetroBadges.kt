@@ -574,30 +574,33 @@ internal object OverseasMetroBadges {
                     stroke.strokeJoin = Paint.Join.ROUND
                 }
                 CustomKind.CN_SUZHOU -> {
-                    // 苏州：白底圆 + 红蓝双色回纹「互 / S」相向双轨
+                    // 苏州：白底圆 + 斜体流线型左上深蓝与右下酒红相向双轨 S
+                    val navy = 0xFF0F3B78.toInt()
+                    val wine = 0xFF8A243C.toInt()
                     fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
                     stroke.strokeCap = Paint.Cap.BUTT
-                    stroke.strokeJoin = Paint.Join.MITER
-                    stroke.strokeWidth = s * 0.092f
-                    stroke.color = 0xFFE60012.toInt()
-                    val topTrack = Path().apply {
-                        moveTo(s * 0.72f, s * 0.28f)
-                        lineTo(s * 0.30f, s * 0.28f)
-                        lineTo(s * 0.30f, s * 0.47f)
-                        lineTo(s * 0.62f, s * 0.47f)
-                    }
-                    canvas.drawPath(topTrack, stroke)
-                    stroke.color = 0xFF0066B3.toInt()
-                    val botTrack = Path().apply {
-                        moveTo(s * 0.28f, s * 0.72f)
-                        lineTo(s * 0.70f, s * 0.72f)
-                        lineTo(s * 0.70f, s * 0.53f)
-                        lineTo(s * 0.38f, s * 0.53f)
-                    }
-                    canvas.drawPath(botTrack, stroke)
-                    stroke.strokeCap = Paint.Cap.ROUND
                     stroke.strokeJoin = Paint.Join.ROUND
+                    stroke.strokeWidth = s * 0.095f
+                    stroke.color = navy
+                    val topTrain = Path().apply {
+                        moveTo(s * 0.78f, s * 0.27f)
+                        lineTo(s * 0.43f, s * 0.27f)
+                        cubicTo(s * 0.28f, s * 0.27f, s * 0.18f, s * 0.41f, s * 0.22f, s * 0.51f)
+                        cubicTo(s * 0.24f, s * 0.55f, s * 0.30f, s * 0.55f, s * 0.38f, s * 0.55f)
+                        lineTo(s * 0.58f, s * 0.55f)
+                    }
+                    canvas.drawPath(topTrain, stroke)
+                    stroke.color = wine
+                    val botTrain = Path().apply {
+                        moveTo(s * 0.22f, s * 0.73f)
+                        lineTo(s * 0.57f, s * 0.73f)
+                        cubicTo(s * 0.72f, s * 0.73f, s * 0.82f, s * 0.59f, s * 0.78f, s * 0.49f)
+                        cubicTo(s * 0.76f, s * 0.45f, s * 0.70f, s * 0.45f, s * 0.62f, s * 0.45f)
+                        lineTo(s * 0.42f, s * 0.45f)
+                    }
+                    canvas.drawPath(botTrain, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
                 }
                 CustomKind.CN_TIANJIN -> {
                     // 天津：正红圆底 + 白色横带与收窄竖道（红铆钉 + 白 T / 天）
@@ -731,26 +734,41 @@ internal object OverseasMetroBadges {
                     canvas.drawPath(roof, stroke)
                 }
                 CustomKind.CN_HEFEI -> {
-                    // 合肥：白底圆 + 正红「人」字顶 + 深灰圆角隧道口构成「合」
-                    val red = 0xFFD71920.toInt()
-                    val dark = 0xFF22262E.toInt()
+                    // 合肥：白底圆 + 红色双层圆角隧道拱内嵌圆润地铁车头
+                    val red = 0xFFC9372C.toInt()
                     fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.strokeCap = Paint.Cap.ROUND
-                    stroke.strokeJoin = Paint.Join.ROUND
                     stroke.color = red
-                    stroke.strokeWidth = s * 0.092f
-                    val roof = Path().apply {
-                        moveTo(s * 0.19f, s * 0.48f)
-                        lineTo(cx, s * 0.21f)
-                        lineTo(s * 0.81f, s * 0.48f)
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeJoin = Paint.Join.ROUND
+                    // 外层粗隧道拱
+                    stroke.strokeWidth = s * 0.082f
+                    val outerArch = Path().apply {
+                        moveTo(s * 0.18f, s * 0.75f)
+                        lineTo(s * 0.19f, s * 0.45f)
+                        cubicTo(s * 0.20f, s * 0.25f, s * 0.31f, s * 0.23f, cx, s * 0.23f)
+                        cubicTo(s * 0.69f, s * 0.23f, s * 0.80f, s * 0.25f, s * 0.81f, s * 0.45f)
+                        lineTo(s * 0.82f, s * 0.75f)
                     }
-                    canvas.drawPath(roof, stroke)
-                    stroke.strokeWidth = s * 0.072f
-                    canvas.drawLine(s * 0.33f, s * 0.48f, s * 0.67f, s * 0.48f, stroke)
-                    stroke.color = dark
-                    stroke.strokeWidth = s * 0.078f
-                    canvas.drawRoundRect(RectF(s * 0.28f, s * 0.57f, s * 0.72f, s * 0.78f), s * 0.07f, s * 0.07f, stroke)
+                    canvas.drawPath(outerArch, stroke)
+                    // 内层细隧道拱
+                    stroke.strokeWidth = s * 0.044f
+                    val innerArch = Path().apply {
+                        moveTo(s * 0.29f, s * 0.75f)
+                        lineTo(s * 0.30f, s * 0.48f)
+                        cubicTo(s * 0.31f, s * 0.35f, s * 0.38f, s * 0.34f, cx, s * 0.34f)
+                        cubicTo(s * 0.62f, s * 0.34f, s * 0.69f, s * 0.35f, s * 0.70f, s * 0.48f)
+                        lineTo(s * 0.71f, s * 0.75f)
+                    }
+                    canvas.drawPath(innerArch, stroke)
+                    // 居中红色车头 + 白色前窗 + 双圆车灯
+                    fill.color = red
+                    canvas.drawRoundRect(RectF(s * 0.36f, s * 0.42f, s * 0.64f, s * 0.75f), s * 0.09f, s * 0.09f, fill)
+                    fill.color = Color.WHITE
+                    canvas.drawRoundRect(RectF(s * 0.42f, s * 0.47f, s * 0.58f, s * 0.62f), s * 0.04f, s * 0.04f, fill)
+                    canvas.drawCircle(s * 0.43f, s * 0.69f, s * 0.032f, fill)
+                    canvas.drawCircle(s * 0.57f, s * 0.69f, s * 0.032f, fill)
+                    stroke.strokeCap = Paint.Cap.ROUND
                 }
                 CustomKind.CN_NINGBO -> {
                     // 宁波：海洋蓝实心圆 + 倾斜白色几何「甬」字负形
