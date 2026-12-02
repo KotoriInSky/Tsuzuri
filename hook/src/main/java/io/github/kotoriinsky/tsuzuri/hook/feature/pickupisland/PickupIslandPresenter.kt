@@ -32,10 +32,10 @@ import org.json.JSONObject
  * 在 SystemUI 里代发取码岛（与口令上岛同理：以 SystemUI 身份发，不碰超级岛白名单）。
  *
  * 展开态固定用官方模版 11「强调图文 + 识别图形 1 + 按钮组件 2」（用户 2026-11-29 定）：
- *  - `highlightInfo`：码号大字；左侧功能图标 = 品类（饮品 / 餐食 / 快递 / 票券，模块自绘矢量图）；
- *    下方辅助文本 = 门店 / 驿站（认得出才有）；
+ *  - `highlightInfo`：码号大字 + 功能图标 = 品类（饮品 / 餐食 / 快递 / 票券，模块自绘矢量图）；
+ *    不放 `content`（实测模板 11 的 `content` 与 `title` 同行水平排布，放门店名会把偏长码号挤省略）；
  *  - `picInfo` type 1：右上品牌图标（小程序取 Task 图标，原生 App 取应用图标）；
- *  - `hintInfo` type 2：底栏「品牌 · 状态」+ 唯一按钮「已取」。
+ *  - `hintInfo` type 2：底栏「品牌（· 门店）」+ 状态 + 唯一按钮「已取」。
  * 摘要态：小岛只放品牌图标；大岛 A 区品牌图标、B 区码号（窄字体，超长取尾段）。
  * 点卡片 = 用小窗拉起记下的原 Task（回到取码页）；原 Task 没了就请 system_server 重放上岛时记下的原页
  * （[PickupReturnServer]：微信小程序回小程序首页，支付宝小程序走 appId Scheme，原生 App 回那一页）；
@@ -457,6 +457,7 @@ internal object PickupIslandPresenter {
                     ),
             )
             .put("smallIslandArea", JSONObject().put("picInfo", iconPic))
+        val footer = if (place.isNullOrBlank()) brand else "$brand · $place"
         val v2 = JSONObject()
             .put("protocol", 1)
             .put("business", "tsuzuri_pickup")
@@ -470,11 +471,11 @@ internal object PickupIslandPresenter {
             .put("aodPic", KEY_ICON)
             .put("param_island", island)
             // ── 展开态：模版 11 ──
+            // highlightInfo.title 与 content 同行水平排布，不塞门店名以免把偏长码号挤省略
             .put(
                 "highlightInfo",
                 JSONObject()
                     .put("title", if (extra > 0) "$code $plus" else code)
-                    .apply { if (place != null) put("content", place) }
                     .put("picFunction", KEY_GLYPH)
                     .put("picFunctionDark", KEY_GLYPH_DARK),
             )
@@ -483,7 +484,7 @@ internal object PickupIslandPresenter {
                 "hintInfo",
                 JSONObject()
                     .put("type", 2)
-                    .put("content", brand)
+                    .put("content", footer)
                     .put("title", status)
                     .put(
                         "actionInfo",
