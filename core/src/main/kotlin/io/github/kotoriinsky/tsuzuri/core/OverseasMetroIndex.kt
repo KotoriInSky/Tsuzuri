@@ -2,6 +2,7 @@ package io.github.kotoriinsky.tsuzuri.core
 
 import kotlin.math.asin
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -47,14 +48,44 @@ class OverseasMetroIndex(
 
     val stationCount: Int = cities.sumOf { it.stations.size }
 
-    fun findCity(lat: Double, lon: Double): OverseasCity? =
-        cities.firstOrNull { it.bounds.contains(lat, lon) }
+    /** 1°×1° 经纬度空间网格分桶索引，支撑全球万级站点 O(1) 近邻查询。 */
+    private val grid: Map<Long, List<OverseasStation>> = buildMap {
+        val buckets = HashMap<Long, ArrayList<OverseasStation>>()
+        for (city in cities) {
+            for (st in city.stations) {
+                val key = cellKey(floor(st.lat).toInt(), floor(st.lon).toInt())
+                buckets.getOrPut(key) { ArrayList() }.add(st)
+            }
+        }
+        putAll(buckets)
+    }
+
+    private fun candidatesAround(lat: Double, lon: Double): List<OverseasStation> {
+        val baseLat = floor(lat).toInt()
+        val baseLon = floor(lon).toInt()
+        var out: ArrayList<OverseasStation>? = null
+        for (dLat in -1..1) {
+            for (dLon in -1..1) {
+                val list = grid[cellKey(baseLat + dLat, baseLon + dLon)] ?: continue
+                if (out == null) out = ArrayList(list.size)
+                out.addAll(list)
+            }
+        }
+        return out ?: emptyList()
+    }
+
+    fun findCity(lat: Double, lon: Double): OverseasCity? {
+        val nearest = nearestStation(lat, lon) ?: return null
+        if (nearest.second > 30_000.0) return null
+        return cities.firstOrNull { it.id == nearest.first.cityId }
+    }
 
     fun nearestStation(lat: Double, lon: Double): Pair<OverseasStation, Double>? {
-        val city = findCity(lat, lon) ?: return null
+        val candidates = candidatesAround(lat, lon)
+        if (candidates.isEmpty()) return null
         var best: OverseasStation? = null
         var bestDist = Double.MAX_VALUE
-        for (st in city.stations) {
+        for (st in candidates) {
             val d = haversineMeters(lat, lon, st.lat, st.lon)
             if (d < bestDist) {
                 bestDist = d
@@ -73,8 +104,9 @@ class OverseasMetroIndex(
         maxRadiusM: Double = 5_000.0,
         limit: Int = 20,
     ): List<Pair<OverseasStation, Double>> {
-        val city = findCity(lat, lon) ?: return emptyList()
-        return city.stations
+        val candidates = candidatesAround(lat, lon)
+        if (candidates.isEmpty()) return emptyList()
+        return candidates
             .mapNotNull { st ->
                 val d = haversineMeters(lat, lon, st.lat, st.lon)
                 if (d <= maxRadiusM) st to d else null
@@ -146,6 +178,9 @@ class OverseasMetroIndex(
         const val ENTER_RADIUS_M = 180.0
         const val EXIT_RADIUS_M = 360.0
         const val MAX_ACCURACY_M = 120f
+
+        private fun cellKey(latBucket: Int, lonBucket: Int): Long =
+            (latBucket.toLong() shl 32) or (lonBucket.toLong() and 0xffffffffL)
 
         fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val r = 6_371_000.0

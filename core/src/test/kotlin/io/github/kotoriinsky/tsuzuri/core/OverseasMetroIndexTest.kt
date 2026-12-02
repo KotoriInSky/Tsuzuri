@@ -99,12 +99,14 @@ class OverseasMetroIndexTest {
         val assetFile = java.io.File("../app/src/main/assets/transit/overseas_metro.json")
         assertTrue(assetFile.isFile, "缺少离线资产文件: ${assetFile.absolutePath}")
         val index = OverseasMetroIndex.parseJson(assetFile.readText(Charsets.UTF_8))
-        assertEquals(9, index.cities.size)
-        assertTrue(index.stationCount >= 2000, "站点数量异常: ${index.stationCount}")
+        assertEquals(72, index.cities.size)
+        assertTrue(index.stationCount >= 7000, "站点数量异常: ${index.stationCount}")
 
         assertEquals("中环站", index.nearestStation(22.2819, 114.1581)?.first?.name)
         assertEquals("新宿", index.nearestStation(35.6896, 139.7006)?.first?.name)
         assertTrue(index.nearestStation(51.5308, -0.1238)?.first?.name?.contains("King's Cross") == true)
+        assertEquals("berlin", index.nearestStation(52.5219, 13.4132)?.first?.cityId)
+        assertEquals("sydney", index.nearestStation(-33.8688, 151.2093)?.first?.cityId)
         assertNull(index.findCity(31.9690, 118.7980))
     }
 }
