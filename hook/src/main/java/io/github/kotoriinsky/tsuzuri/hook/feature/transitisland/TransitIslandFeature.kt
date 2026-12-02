@@ -25,6 +25,7 @@ import android.service.notification.StatusBarNotification
 import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
@@ -504,7 +505,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 }
 
                 val beforePx = tv.textSize
-                val beforeScaleX = tv.textScaleX
+                val beforeGravity = tv.gravity
+                val beforeFilters = tv.filters?.size ?: 0
                 val targetPx = TypedValue.applyDimension(
                     TypedValue.COMPLEX_UNIT_SP,
                     CAPSULE_TEXT_SIZE_SP,
@@ -516,21 +518,25 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 if (singlePx > limitPx) {
                     val loopText = "$fullText$MARQUEE_GAP$fullText"
                     val cyclePx = tv.paint.measureText("$fullText$MARQUEE_GAP").toInt().coerceAtLeast(1)
-                    if (tv.text?.toString() != loopText) {
-                        tv.text = loopText
-                    }
+                    // 先清字数限制与右对齐，再开启单行水平滚动并写入双份循环文本，避免被截断或右对齐偏移
+                    if (tv.filters.isNotEmpty()) tv.filters = emptyArray()
                     tv.maxWidth = limitPx
+                    tv.maxEms = Int.MAX_VALUE
+                    tv.gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     tv.isSingleLine = true
                     tv.setHorizontallyScrolling(true)
                     tv.ellipsize = null
                     tv.isHorizontalFadingEdgeEnabled = true
                     tv.setFadingEdgeLength(fadePx)
+                    if (tv.text?.toString() != loopText || tv.text !is String) {
+                        tv.text = loopText
+                    }
                     tv.requestLayout()
                     startSeamlessLoopScroll(tv, fullText, cyclePx, targetPx)
                     matched++
                     hookCtx?.log(
                         Log.INFO,
-                        "$TAG: 胶囊循环滚动 text=$fullText beforePx=${beforePx.toInt()} targetPx=${targetPx.toInt()} textScaleX=$beforeScaleX viewScaleX=${tv.scaleX} singlePx=${singlePx.toInt()} limitPx=$limitPx cyclePx=$cyclePx",
+                        "$TAG: 胶囊循环滚动 text=$fullText beforePx=${beforePx.toInt()} targetPx=${targetPx.toInt()} beforeGrav=$beforeGravity filters=$beforeFilters actualLen=${tv.text?.length}/${loopText.length} singlePx=${singlePx.toInt()} limitPx=$limitPx cyclePx=$cyclePx",
                     )
                 } else {
                     prevState?.animator?.cancel()
