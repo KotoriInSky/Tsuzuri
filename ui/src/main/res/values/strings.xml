@@ -730,10 +730,9 @@
     <string name="pref_transit_island_metro_qr_provider_unionpay">云闪付乘车码</string>
     <string name="pref_transit_island_metro_dep_off">开启「进地铁弹乘车码」后可选</string>
     <string name="transit_overseas_update_title">更新海外站点</string>
-    <string name="transit_overseas_update_summary">%1$d 城 · %2$d 站</string>
     <string name="transit_overseas_update_action">更新</string>
     <string name="transit_overseas_updating">更新中…</string>
-    <string name="transit_overseas_updated">已更新（%1$d 城 · %2$d 站）</string>
+    <string name="transit_overseas_updated">已更新</string>
     <string name="transit_overseas_update_failed">更新失败，请稍后重试</string>
 
     <!-- 完美状态栏（clean_statusbar）：演示模式 + 藏通知图标 -->

@@ -587,22 +587,15 @@ private fun OverseasMetroUpdateCard() {
     val kit = LocalFpKit.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var info by remember { mutableStateOf<io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.LocalInfo?>(null) }
     var updating by remember { mutableStateOf(false) }
     var lastResult by remember { mutableStateOf<io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.UpdateResult?>(null) }
 
-    LaunchedEffect(Unit) {
-        info = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.readInfo(context)
-        }
-    }
-
-    val summaryText = when (val r = lastResult) {
+    val summaryText = when (lastResult) {
         is io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.UpdateResult.Success ->
-            fpString("transit.overseas.updated", r.cities, r.stations)
+            fpString("transit.overseas.updated")
         is io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.UpdateResult.Failure ->
             fpString("transit.overseas.update.failed")
-        null -> info?.let { fpString("transit.overseas.update.summary", it.cities, it.stations) }
+        null -> null
     }
     kit.Card {
         kit.ActionRow(
@@ -620,13 +613,6 @@ private fun OverseasMetroUpdateCard() {
                     }
                     updating = false
                     lastResult = result
-                    if (result is io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.UpdateResult.Success) {
-                        info = io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.LocalInfo(
-                            result.cities,
-                            result.stations,
-                            true,
-                        )
-                    }
                 }
             },
         )
