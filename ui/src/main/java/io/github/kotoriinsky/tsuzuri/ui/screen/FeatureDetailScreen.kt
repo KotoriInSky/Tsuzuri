@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.ImageBitmap
 import io.github.kotoriinsky.tsuzuri.core.IndexAppFilter
@@ -327,6 +329,11 @@ fun FeatureDetailScreen(featureKey: String, padding: PaddingValues, onNavigate: 
             kit.VSpace(12.dp)
             CopyDirectTryIt(prefs, enabled = prefs.isEnabled(spec) && scopeReady)
         }
+        // 出行上岛：支持从内置多镜像手动更新海外地铁离线站点数据
+        if (spec.key == Catalog.TRANSIT_ISLAND) {
+            kit.VSpace(12.dp)
+            OverseasMetroUpdateCard()
+        }
         // 只在本特性确实有改动时（已开启、任意参数偏离默认值或存在该特性下的自定义键）才显示「恢复默认」，
         // 与类别页 / 分组页一致，避免未改动或零参数页底部常驻红色警告卡。
         val hasFeatureChanges = prefs.isEnabled(spec) ||
@@ -571,6 +578,57 @@ internal fun SideIndexNameIconSection(spec: FeatureSpec, onNavigate: (Dest) -> U
             trailingText = null,
             onClick = { onNavigate(if (withName) Dest.SideIndexOverrides(listSpec) else Dest.FanIconOverrides(listSpec)) },
             navigates = true,
+        )
+    }
+}
+
+@Composable
+private fun OverseasMetroUpdateCard() {
+    val kit = LocalFpKit.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var info by remember { mutableStateOf<io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.LocalInfo?>(null) }
+    var updating by remember { mutableStateOf(false) }
+    var lastResult by remember { mutableStateOf<io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.UpdateResult?>(null) }
+
+    LaunchedEffect(Unit) {
+        info = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.readInfo(context)
+        }
+    }
+
+    val summaryText = when (val r = lastResult) {
+        is io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.UpdateResult.Success ->
+            fpString("transit.overseas.updated", r.cities, r.stations)
+        is io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.UpdateResult.Failure ->
+            fpString("transit.overseas.update.failed")
+        null -> info?.let { fpString("transit.overseas.update.summary", it.cities, it.stations) }
+    }
+    kit.Card {
+        kit.ActionRow(
+            title = fpString("transit.overseas.update.title"),
+            summary = summaryText,
+            trailingText = fpString(if (updating) "transit.overseas.updating" else "transit.overseas.update.action"),
+            enabled = !updating,
+            onClick = {
+                if (updating) return@ActionRow
+                updating = true
+                lastResult = null
+                scope.launch {
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.updateFromMirrors(context)
+                    }
+                    updating = false
+                    lastResult = result
+                    if (result is io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.UpdateResult.Success) {
+                        info = io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroStore.LocalInfo(
+                            result.cities,
+                            result.stations,
+                            true,
+                        )
+                    }
+                }
+            },
         )
     }
 }

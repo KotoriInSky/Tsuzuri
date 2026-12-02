@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Binder
 import android.os.Handler
 import android.os.Looper
@@ -71,6 +72,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     private var passiveListener: LocationListener? = null
     private var proximityReceiver: BroadcastReceiver? = null
     private var testReceiver: BroadcastReceiver? = null
+    private var reloadReceiver: BroadcastReceiver? = null
     private val activeFenceIntents = ArrayList<PendingIntent>()
     private var lastFenceBuildLat = Double.NaN
     private var lastFenceBuildLon = Double.NaN
@@ -105,6 +107,8 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         proximityReceiver = null
         testReceiver?.let { r -> runCatching { c?.unregisterReceiver(r) } }
         testReceiver = null
+        reloadReceiver?.let { r -> runCatching { c?.unregisterReceiver(r) } }
+        reloadReceiver = null
         tracker?.reset()
         super.uninstall()
     }
@@ -118,32 +122,48 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         )
     }
 
-    private fun ensureIndexLoaded(c: Context, onReady: (() -> Unit)? = null) {
-        if (index != null) {
+    private fun ensureIndexLoaded(c: Context, forceReload: Boolean = false, onReady: (() -> Unit)? = null) {
+        if (!forceReload && index != null) {
             onReady?.invoke()
             return
         }
         if (loading) return
         loading = true
         io.execute {
-            val parsed = runCatching {
-                val modCtx = c.createPackageContext(MOD_PKG, Context.CONTEXT_IGNORE_SECURITY)
-                modCtx.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    .let { OverseasMetroIndex.parseJson(it) }
-            }.onFailure {
-                hookCtx?.log(Log.WARN, "$TAG: 加载海外地铁离线资产失败", it)
-            }.getOrNull()
+            val loaded = runCatching { readMetroJson(c) }
+                .onFailure { hookCtx?.log(Log.WARN, "$TAG: 加载海外地铁离线资产失败", it) }
+                .getOrNull()
+            val parsed = loaded?.first?.let { OverseasMetroIndex.parseJson(it) }
+            val source = loaded?.second ?: "none"
             loading = false
             if (parsed != null && parsed.stationCount > 0) {
                 index = parsed
                 tracker = OverseasMetroIndex.GeofenceTracker(parsed)
                 hookCtx?.log(
                     Log.INFO,
-                    "$TAG: 已加载海外地铁离线索引 cities=${parsed.cities.size} stations=${parsed.stationCount}",
+                    "$TAG: 已加载海外地铁离线索引 source=$source cities=${parsed.cities.size} stations=${parsed.stationCount}",
                 )
                 if (onReady != null) main.post(onReady)
             }
         }
+    }
+
+    private fun readMetroJson(c: Context): Pair<String, String> {
+        val token = Binder.clearCallingIdentity()
+        val fromProvider = try {
+            val uri = Uri.parse("content://${TransitIsland.OVERSEAS_PROVIDER_AUTHORITY}/overseas_metro.json")
+            c.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+        if (!fromProvider.isNullOrBlank()) {
+            return fromProvider to "provider"
+        }
+        val modCtx = c.createPackageContext(MOD_PKG, Context.CONTEXT_IGNORE_SECURITY)
+        val fromAsset = modCtx.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return fromAsset to "asset"
     }
 
     private fun registerPassiveLocation(c: Context) {
@@ -232,6 +252,30 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                 c.registerReceiver(rcv, IntentFilter(TransitIsland.ACTION_OVERSEAS_TEST_LOC), Context.RECEIVER_EXPORTED)
                 testReceiver = rcv
             }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 注册测试定位接收器失败", it) }
+        }
+
+        if (reloadReceiver == null) {
+            val rcv = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action != TransitIsland.ACTION_OVERSEAS_RELOAD) return
+                    val sender = runCatching { sentFromPackage }.getOrNull()
+                    if (sender != null && sender != MOD_PKG && sender != "android") return
+                    val lm = c.getSystemService(LocationManager::class.java)
+                    val token = Binder.clearCallingIdentity()
+                    try {
+                        clearProximityAlerts(lm)
+                    } finally {
+                        Binder.restoreCallingIdentity(token)
+                    }
+                    tracker?.reset()
+                    ensureIndexLoaded(c, forceReload = true)
+                    hookCtx?.log(Log.INFO, "$TAG: 收到热重载请求，正在刷新海外地铁离线索引")
+                }
+            }
+            runCatching {
+                c.registerReceiver(rcv, IntentFilter(TransitIsland.ACTION_OVERSEAS_RELOAD), Context.RECEIVER_EXPORTED)
+                reloadReceiver = rcv
+            }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 注册热重载接收器失败", it) }
         }
     }
 

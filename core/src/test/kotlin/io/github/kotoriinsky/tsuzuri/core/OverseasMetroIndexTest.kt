@@ -103,10 +103,32 @@ class OverseasMetroIndexTest {
         assertTrue(index.stationCount >= 7000, "站点数量异常: ${index.stationCount}")
 
         assertEquals("中环站", index.nearestStation(22.2819, 114.1581)?.first?.name)
+        assertEquals("香港", index.nearestStation(22.2819, 114.1581)?.first?.cityName)
         assertEquals("新宿", index.nearestStation(35.6896, 139.7006)?.first?.name)
         assertTrue(index.nearestStation(51.5308, -0.1238)?.first?.name?.contains("King's Cross") == true)
         assertEquals("berlin", index.nearestStation(52.5219, 13.4132)?.first?.cityId)
+        assertEquals("柏林", index.nearestStation(52.5219, 13.4132)?.first?.cityName)
         assertEquals("sydney", index.nearestStation(-33.8688, 151.2093)?.first?.cityId)
-        assertNull(index.findCity(31.9690, 118.7980))
+
+        // 国内坐标严禁误命中（防与小米负一屏原生国内围栏重叠）
+        assertNull(index.findCity(31.9690, 118.7980)) // 南京
+        assertNull(index.findCity(39.9042, 116.4074)) // 北京
+        // 深圳福田/市民中心不在任何港铁站 180m 进站围栏内
+        val sz = index.nearestStation(22.5431, 114.0579)
+        assertTrue(sz == null || sz.second > 500.0, "深圳福田不应命中海外站: $sz")
+
+        // 全量数据合法性守卫
+        val hexRe = Regex("^#[0-9A-Fa-f]{6}$")
+        for (city in index.cities) {
+            assertTrue(city.name.isNotBlank(), "城市中文名为空: ${city.id}")
+            for (st in city.stations) {
+                assertTrue(st.name.isNotBlank(), "站名为空: ${city.id}")
+                assertTrue(st.lines.isNotEmpty(), "线路为空: ${city.id}/${st.name}")
+                for (line in st.lines) {
+                    assertTrue(line.name.isNotBlank(), "线路名为空: ${city.id}/${st.name}")
+                    assertTrue(hexRe.matches(line.color), "非法线路色: ${city.id}/${st.name}/${line.color}")
+                }
+            }
+        }
     }
 }

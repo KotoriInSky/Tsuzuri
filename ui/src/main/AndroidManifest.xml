@@ -160,6 +160,13 @@
             android:enabled="true"
             android:grantUriPermissions="true" />
 
+        <!-- 海外地铁离线站点数据只读出口：供 system_server 读取模块内通过镜像手动更新后的站点索引 -->
+        <provider
+            android:name="io.github.kotoriinsky.tsuzuri.ui.state.OverseasMetroProvider"
+            android:authorities="io.github.kotoriinsky.tsuzuri.overseasmetro"
+            android:exported="true"
+            android:enabled="true" />
+
         <!--
           传送门编辑/分享的临时图片出口：源图只写进模块私有 filesDir，
           通过一次性 content URI 交给编辑器或分享目标，不进入 MediaStore。

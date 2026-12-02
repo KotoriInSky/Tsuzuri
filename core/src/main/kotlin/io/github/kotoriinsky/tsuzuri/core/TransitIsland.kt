@@ -41,6 +41,18 @@ object TransitIsland {
     const val ACTION_METRO_LAUNCH = "io.github.kotoriinsky.tsuzuri.METRO_QR_LAUNCH"
     /** 海外地铁围栏模拟坐标测试广播（仅用于开发/真机验证）。 */
     const val ACTION_OVERSEAS_TEST_LOC = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_TEST_LOC"
+    /** 模块内更新海外地铁离线包后，通知 system_server 热重载索引的广播。 */
+    const val ACTION_OVERSEAS_RELOAD = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_RELOAD"
+    /** 模块向 system_server 只读提供已更新海外地铁 JSON 的 ContentProvider Authority。 */
+    const val OVERSEAS_PROVIDER_AUTHORITY = "io.github.kotoriinsky.tsuzuri.overseasmetro"
+
+    /** 海外地铁离线数据手动更新多镜像源（按国内可达性从优到次自动回退）。 */
+    val OVERSEAS_MIRROR_URLS: List<String> = listOf(
+        "https://cdn.jsdelivr.net/gh/KotoriInSky/Tsuzuri@main/app/src/main/assets/transit/overseas_metro.json",
+        "https://fastly.jsdelivr.net/gh/KotoriInSky/Tsuzuri@main/app/src/main/assets/transit/overseas_metro.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/KotoriInSky/Tsuzuri/main/app/src/main/assets/transit/overseas_metro.json",
+        "https://raw.githubusercontent.com/KotoriInSky/Tsuzuri/main/app/src/main/assets/transit/overseas_metro.json",
+    )
 
     /** 海外地铁纯提醒模式 topic（大岛隐藏国内乘车码亮码按钮，仅保留到站与线路色提醒）。 */
     const val TOPIC_METRO_OVERSEAS = "metro_overseas"

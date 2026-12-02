@@ -55,3 +55,4 @@ tools/*
 !tools/verify-release.sh
 !tools/migrate-config.py
 !tools/make_icon_from_bitmap.py
+!tools/fetch_global_overseas_metro.py
