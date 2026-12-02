@@ -323,6 +323,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         detail: String,
         reminderOnly: Boolean = false,
         cityId: String = "",
+        cityName: String = "",
     ) {
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(nm)
@@ -353,6 +354,11 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO).put("picDark", PIC_METRO)
         val rightCapsule = TransitIsland.compactCapsuleLines(lines)
         val cardSubtitle = lines.ifBlank { detail }
+        val expandTitle = if (cityName.isNotEmpty() && !station.contains(cityName)) {
+            "$station · $cityName"
+        } else {
+            station
+        }
 
         val bigIsland = JSONObject()
             .put(
@@ -429,14 +435,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 "iconTextInfo",
                 JSONObject()
                     .put("animIconInfo", JSONObject().put("type", 0).put("src", PIC_METRO).put("srcDark", PIC_METRO))
-                    .put("title", station)
+                    .put("title", expandTitle)
                     .put("content", cardSubtitle),
             )
             .put("textButton", btnArr)
 
         val customExpandRv = buildMetroExpandRemoteViews(
             host = host,
-            station = station,
+            station = expandTitle,
             lineItems = lineItems,
             appBitmap = appBitmap,
             openPi = openPi,
@@ -796,12 +802,22 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     )
                     val topic = intent.getStringExtra(TransitIsland.EXTRA_METRO_TOPIC).orEmpty().trim()
                     val cityId = intent.getStringExtra(TransitIsland.EXTRA_METRO_CITY).orEmpty().trim()
+                    val cityName = intent.getStringExtra(TransitIsland.EXTRA_METRO_CITY_NAME).orEmpty().trim()
                     val reminderOnly = topic == TransitIsland.TOPIC_METRO_OVERSEAS
                     val detail = intent.getStringExtra(TransitIsland.EXTRA_METRO_DETAIL)
                         ?.takeIf { it.isNotBlank() } ?: if (reminderOnly) "附近地铁站" else "点击快速亮码进出站"
                     lastMetroIntentUri = intent.getStringExtra(TransitIsland.EXTRA_METRO_INTENT_URI).orEmpty().trim()
                     lastMetroNativePkg = intent.getStringExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG).orEmpty().trim()
-                    postMetroIsland(host, station, lines, lineItems, detail, reminderOnly = reminderOnly, cityId = cityId)
+                    postMetroIsland(
+                        host = host,
+                        station = station,
+                        lines = lines,
+                        lineItems = lineItems,
+                        detail = detail,
+                        reminderOnly = reminderOnly,
+                        cityId = cityId,
+                        cityName = cityName,
+                    )
                 }
             }
             runCatching {

@@ -29,6 +29,7 @@ class OverseasMetroIndex(
 
     data class OverseasStation(
         val cityId: String,
+        val cityName: String,
         val name: String,
         val lat: Double,
         val lon: Double,
@@ -226,7 +227,7 @@ class OverseasMetroIndex(
                         TransitIsland.LineBadge(ln, TransitIsland.resolveAccentColor(col))
                     }
                     if (lines.isNotEmpty()) {
-                        stations.add(OverseasStation(id, stName, lat, lon, lines))
+                        stations.add(OverseasStation(id, name, stName, lat, lon, lines))
                     }
                 }
                 if (stations.isNotEmpty()) {
