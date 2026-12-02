@@ -53,6 +53,7 @@ object TransitIsland {
     const val EXTRA_METRO_LINE_ITEMS = "line_items"
     const val EXTRA_METRO_DETAIL = "detail"
     const val EXTRA_METRO_TOPIC = "topic"
+    const val EXTRA_METRO_CITY = "city"
     const val EXTRA_METRO_INTENT_URI = "intent_uri"
     const val EXTRA_METRO_NATIVE_PKG = "native_pkg"
 

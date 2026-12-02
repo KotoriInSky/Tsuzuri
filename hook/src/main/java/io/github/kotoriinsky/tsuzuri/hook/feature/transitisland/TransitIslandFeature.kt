@@ -322,6 +322,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         lineItems: List<TransitIsland.LineBadge>,
         detail: String,
         reminderOnly: Boolean = false,
+        cityId: String = "",
     ) {
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(nm)
@@ -332,9 +333,15 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         ) ?: TransitIsland.DEFAULT_PROVIDER
         val providerPkg = if (reminderOnly) host.packageName else TransitIsland.metroProviderPackage(provider, lastMetroNativePkg)
         val iconPkg = TransitIsland.metroProviderIconPackage(provider, lastMetroNativePkg)
-        val primaryColorHex = lineItems.firstOrNull()?.color ?: "#1677FF"
+        val firstLine = lineItems.firstOrNull()
+        val primaryColorHex = firstLine?.color ?: "#1677FF"
         val appBitmap = if (reminderOnly) {
-            renderMetroBadgeBitmap(host.resources.displayMetrics.density, primaryColorHex)
+            renderMetroBadgeBitmap(
+                density = host.resources.displayMetrics.density,
+                cityId = cityId,
+                firstLineName = firstLine?.name.orEmpty(),
+                colorHex = primaryColorHex,
+            )
         } else {
             resolveAppBitmap(host, iconPkg)
         }
@@ -710,28 +717,163 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         hookCtx?.log(Log.WARN, "$TAG: 构造方案 B 展开态 RemoteViews 失败，退回官方模板", it)
     }.getOrNull()
 
-    /** 海外纯提醒模式用的矢量地铁圆角徽章图标（随首条线路官方色着色）。 */
-    private fun renderMetroBadgeBitmap(density: Float, colorHex: String): Bitmap {
-        val size = (28f * density.coerceAtLeast(2f)).toInt()
+    /**
+     * 方案 A：按海外城市绘制标志性极简几何地铁徽章（纯 Canvas 矢量，零位图依赖）。
+     */
+    private fun renderMetroBadgeBitmap(
+        density: Float,
+        cityId: String,
+        firstLineName: String,
+        colorHex: String,
+    ): Bitmap {
+        val d = density.coerceAtLeast(2f)
+        val size = (28f * d).toInt()
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        val s = size.toFloat()
+        val cx = s / 2f
+        val cy = s / 2f
         val hex = TransitIsland.resolveAccentColor(colorHex)
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = runCatching { Color.parseColor(hex) }.getOrDefault(0xFF1677FF.toInt())
-        }
-        canvas.drawCircle(size / 2f, size / 2f, size / 2f, bgPaint)
+        val lineColor = runCatching { Color.parseColor(hex) }.getOrDefault(0xFF1677FF.toInt())
 
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (TransitIsland.isLightHexColor(hex)) 0xFF111111.toInt() else Color.WHITE
-            textSize = size * 0.56f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
         }
-        val fm = textPaint.fontMetrics
-        val baseline = size / 2f - (fm.ascent + fm.descent) / 2f
-        canvas.drawText("M", size / 2f, baseline, textPaint)
+
+        fun drawCenteredText(label: String, textColor: Int, ratio: Float) {
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = textColor
+                textSize = s * ratio
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = tp.fontMetrics
+            canvas.drawText(label, cx, cy - (fm.ascent + fm.descent) / 2f, tp)
+        }
+
+        fun drawRingWithCode(ringColor: Int, code: String, textColor: Int = 0xFF1A1A1A.toInt()) {
+            fillPaint.color = Color.WHITE
+            canvas.drawCircle(cx, cy, s * 0.48f, fillPaint)
+            strokePaint.color = ringColor
+            strokePaint.strokeWidth = s * 0.16f
+            canvas.drawCircle(cx, cy, s * 0.40f, strokePaint)
+            drawCenteredText(code, textColor, if (code.length >= 2) 0.36f else 0.44f)
+        }
+
+        fun drawTrainGlyph(bgColor: Int, isLightBg: Boolean) {
+            fillPaint.color = bgColor
+            canvas.drawCircle(cx, cy, s * 0.49f, fillPaint)
+            val fg = if (isLightBg) 0xFF111111.toInt() else Color.WHITE
+            fillPaint.color = fg
+            val body = RectF(s * 0.27f, s * 0.21f, s * 0.73f, s * 0.69f)
+            canvas.drawRoundRect(body, s * 0.11f, s * 0.11f, fillPaint)
+            // 车窗挖空
+            fillPaint.color = bgColor
+            canvas.drawRoundRect(RectF(s * 0.34f, s * 0.29f, s * 0.66f, s * 0.47f), s * 0.04f, s * 0.04f, fillPaint)
+            // 双车灯
+            canvas.drawCircle(s * 0.38f, s * 0.59f, s * 0.045f, fillPaint)
+            canvas.drawCircle(s * 0.62f, s * 0.59f, s * 0.045f, fillPaint)
+            // 底部轨道线
+            strokePaint.color = fg
+            strokePaint.strokeWidth = s * 0.065f
+            canvas.drawLine(s * 0.38f, s * 0.72f, s * 0.30f, s * 0.81f, strokePaint)
+            canvas.drawLine(s * 0.62f, s * 0.72f, s * 0.70f, s * 0.81f, strokePaint)
+        }
+
+        when (cityId.lowercase()) {
+            "london" -> {
+                // 经典 Underground Roundel：白底衬托 + 红环 + 横穿深蓝条
+                fillPaint.color = Color.WHITE
+                canvas.drawCircle(cx, cy, s * 0.48f, fillPaint)
+                strokePaint.color = 0xFFDC241F.toInt()
+                strokePaint.strokeWidth = s * 0.17f
+                canvas.drawCircle(cx, cy, s * 0.34f, strokePaint)
+                fillPaint.color = 0xFF0019A8.toInt()
+                canvas.drawRoundRect(RectF(s * 0.04f, s * 0.39f, s * 0.96f, s * 0.61f), s * 0.04f, s * 0.04f, fillPaint)
+            }
+            "nyc" -> {
+                // 经典 NYC Subway Bullet：首线官方色实心圆 + 粗体线路代号
+                fillPaint.color = lineColor
+                canvas.drawCircle(cx, cy, s * 0.49f, fillPaint)
+                val code = firstLineName.takeWhile { it.isLetterOrDigit() }.ifEmpty { "M" }.take(2)
+                val fg = if (TransitIsland.isLightHexColor(hex)) 0xFF111111.toInt() else Color.WHITE
+                drawCenteredText(code, fg, if (code.length >= 2) 0.44f else 0.56f)
+            }
+            "paris" -> {
+                // 巴黎 Métro 圆牌：白底 + 深蓝细环 + 深蓝粗体 M
+                fillPaint.color = Color.WHITE
+                canvas.drawCircle(cx, cy, s * 0.48f, fillPaint)
+                strokePaint.color = 0xFF003CA6.toInt()
+                strokePaint.strokeWidth = s * 0.09f
+                canvas.drawCircle(cx, cy, s * 0.43f, strokePaint)
+                drawCenteredText("M", 0xFF003CA6.toInt(), 0.52f)
+            }
+            "tokyo" -> {
+                // 东京地铁色环：白底 + 首线官方色粗环 + 线路字母
+                drawRingWithCode(lineColor, resolveTokyoLineLetter(firstLineName))
+            }
+            "seoul" -> {
+                // 首尔地铁色环：白底 + 首线官方色粗环 + 线路数字
+                val num = Regex("\\d+").find(firstLineName)?.value?.take(2) ?: "S"
+                drawRingWithCode(lineColor, num)
+            }
+            "hk" -> {
+                // 港铁风格：标志性深红圆底 + 白色对称双弧与竖轴
+                fillPaint.color = 0xFFAC1D37.toInt()
+                canvas.drawCircle(cx, cy, s * 0.49f, fillPaint)
+                strokePaint.color = Color.WHITE
+                strokePaint.strokeWidth = s * 0.085f
+                canvas.drawArc(RectF(s * 0.24f, s * 0.14f, s * 0.76f, s * 0.46f), 20f, 140f, false, strokePaint)
+                canvas.drawArc(RectF(s * 0.24f, s * 0.54f, s * 0.76f, s * 0.86f), 200f, 140f, false, strokePaint)
+                canvas.drawLine(cx, s * 0.30f, cx, s * 0.70f, strokePaint)
+            }
+            "taipei" -> {
+                // 台北捷运风格：经典北捷蓝底 + 白色双流线弧 + 青绿点缀
+                fillPaint.color = 0xFF0070BD.toInt()
+                canvas.drawCircle(cx, cy, s * 0.49f, fillPaint)
+                strokePaint.color = Color.WHITE
+                strokePaint.strokeWidth = s * 0.095f
+                canvas.drawArc(RectF(s * 0.18f, s * 0.24f, s * 0.62f, s * 0.68f), 200f, 150f, false, strokePaint)
+                canvas.drawArc(RectF(s * 0.38f, s * 0.34f, s * 0.82f, s * 0.78f), 20f, 150f, false, strokePaint)
+                fillPaint.color = 0xFF00A859.toInt()
+                canvas.drawCircle(s * 0.72f, s * 0.30f, s * 0.075f, fillPaint)
+            }
+            "osaka" -> {
+                // 大阪 Osaka Metro 风格：深蓝圆底 + 白色圆润粗体 M
+                fillPaint.color = 0xFF003B8E.toInt()
+                canvas.drawCircle(cx, cy, s * 0.49f, fillPaint)
+                strokePaint.color = 0x66FFFFFF
+                strokePaint.strokeWidth = s * 0.055f
+                canvas.drawCircle(cx, cy, s * 0.40f, strokePaint)
+                drawCenteredText("M", Color.WHITE, 0.50f)
+            }
+            "singapore" -> {
+                drawTrainGlyph(lineColor, TransitIsland.isLightHexColor(hex))
+            }
+            else -> {
+                drawTrainGlyph(lineColor, TransitIsland.isLightHexColor(hex))
+            }
+        }
         return bmp
+    }
+
+    private fun resolveTokyoLineLetter(lineName: String): String = when {
+        lineName.contains("银座") || lineName.contains("銀座") -> "G"
+        lineName.contains("丸之内") || lineName.contains("丸ノ内") -> "M"
+        lineName.contains("日比谷") -> "H"
+        lineName.contains("东西") || lineName.contains("東西") -> "T"
+        lineName.contains("千代田") -> "C"
+        lineName.contains("有乐町") || lineName.contains("有楽町") -> "Y"
+        lineName.contains("半藏门") || lineName.contains("半蔵門") -> "Z"
+        lineName.contains("南北") -> "N"
+        lineName.contains("副都心") -> "F"
+        lineName.contains("浅草") || lineName.contains("淺草") -> "A"
+        lineName.contains("三田") -> "I"
+        lineName.contains("新宿") -> "S"
+        lineName.contains("大江户") || lineName.contains("大江戸") -> "E"
+        else -> "M"
     }
 
     /** 用 Canvas 矢量高清绘制横排多色地铁线路圆角胶囊条。 */
@@ -812,12 +954,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         fallbackColor = lineColor,
                     )
                     val topic = intent.getStringExtra(TransitIsland.EXTRA_METRO_TOPIC).orEmpty().trim()
+                    val cityId = intent.getStringExtra(TransitIsland.EXTRA_METRO_CITY).orEmpty().trim()
                     val reminderOnly = topic == TransitIsland.TOPIC_METRO_OVERSEAS
                     val detail = intent.getStringExtra(TransitIsland.EXTRA_METRO_DETAIL)
                         ?.takeIf { it.isNotBlank() } ?: if (reminderOnly) "附近地铁站" else "点击快速亮码进出站"
                     lastMetroIntentUri = intent.getStringExtra(TransitIsland.EXTRA_METRO_INTENT_URI).orEmpty().trim()
                     lastMetroNativePkg = intent.getStringExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG).orEmpty().trim()
-                    postMetroIsland(host, station, lines, lineItems, detail, reminderOnly = reminderOnly)
+                    postMetroIsland(host, station, lines, lineItems, detail, reminderOnly = reminderOnly, cityId = cityId)
                 }
             }
             runCatching {

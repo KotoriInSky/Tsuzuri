@@ -41,6 +41,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     private const val MOD_PKG = "io.github.kotoriinsky.tsuzuri"
     private const val ACTION_PROXIMITY = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_PROXIMITY"
     private const val EXTRA_ST_ID = "st_id"
+    private const val EXTRA_ST_CITY = "st_city"
     private const val EXTRA_ST_NAME = "st_name"
     private const val EXTRA_ST_LAT = "st_lat"
     private const val EXTRA_ST_LON = "st_lon"
@@ -182,6 +183,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                         sendMetroEvent(
                             c = c,
                             active = true,
+                            cityId = intent.getStringExtra(EXTRA_ST_CITY).orEmpty(),
                             station = stName,
                             lines = intent.getStringExtra(EXTRA_ST_LINES).orEmpty(),
                             color = intent.getStringExtra(EXTRA_ST_COLOR).orEmpty(),
@@ -195,7 +197,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                         val cur = tracker?.currentStation
                         if (cur == null || cur.name == stName || lat.isNaN() || lon.isNaN()) {
                             tracker?.reset()
-                            sendMetroEvent(c, active = false, station = stName, lines = "", color = "", items = "")
+                            sendMetroEvent(c, active = false, cityId = "", station = stName, lines = "", color = "", items = "")
                             hookCtx?.log(Log.INFO, "$TAG: 系统围栏触发离站 station=$stName")
                         }
                     }
@@ -213,7 +215,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                     if (intent.action != TransitIsland.ACTION_OVERSEAS_TEST_LOC) return
                     if (intent.getBooleanExtra("reset", false)) {
                         tracker?.reset()
-                        sendMetroEvent(c, active = false, station = "", lines = "", color = "", items = "")
+                        sendMetroEvent(c, active = false, cityId = "", station = "", lines = "", color = "", items = "")
                         return
                     }
                     val lat = intent.getFloatExtra("lat", Float.NaN).toDouble()
@@ -261,6 +263,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                 sendMetroEvent(
                     c = c,
                     active = true,
+                    cityId = st.cityId,
                     station = st.name,
                     lines = st.linesSummary,
                     color = st.primaryColor,
@@ -275,6 +278,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                 sendMetroEvent(
                     c = c,
                     active = false,
+                    cityId = transition.previous.cityId,
                     station = transition.previous.name,
                     lines = "",
                     color = "",
@@ -306,6 +310,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                 val intent = Intent(ACTION_PROXIMITY)
                     .setPackage(c.packageName)
                     .putExtra(EXTRA_ST_ID, st.id)
+                    .putExtra(EXTRA_ST_CITY, st.cityId)
                     .putExtra(EXTRA_ST_NAME, st.name)
                     .putExtra(EXTRA_ST_LAT, st.lat)
                     .putExtra(EXTRA_ST_LON, st.lon)
@@ -346,6 +351,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     private fun sendMetroEvent(
         c: Context,
         active: Boolean,
+        cityId: String,
         station: String,
         lines: String,
         color: String,
@@ -354,6 +360,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         val intent = Intent(TransitIsland.ACTION_METRO_EVENT)
             .setPackage(ScopeTarget.SYSTEM_UI.packageName)
             .putExtra(TransitIsland.EXTRA_METRO_ACTIVE, active)
+            .putExtra(TransitIsland.EXTRA_METRO_CITY, cityId)
             .putExtra(TransitIsland.EXTRA_METRO_STATION, station)
             .putExtra(TransitIsland.EXTRA_METRO_LINES, lines)
             .putExtra(TransitIsland.EXTRA_METRO_LINE_COLOR, color)
