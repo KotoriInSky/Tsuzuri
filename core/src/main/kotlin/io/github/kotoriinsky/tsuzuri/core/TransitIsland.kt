@@ -43,6 +43,8 @@ object TransitIsland {
     const val ACTION_OVERSEAS_TEST_LOC = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_TEST_LOC"
     /** 模块内更新海外地铁离线包后，通知 system_server 热重载索引的广播。 */
     const val ACTION_OVERSEAS_RELOAD = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_RELOAD"
+    /** system_server 被动定位命中内地地铁城市时，仅在城市切换时向 SystemUI 同步的轻量城市提示广播。 */
+    const val ACTION_DOMESTIC_CITY_HINT = "io.github.kotoriinsky.tsuzuri.DOMESTIC_CITY_HINT"
     /** 模块向 system_server 只读提供已更新海外地铁 JSON 的 ContentProvider Authority。 */
     const val OVERSEAS_PROVIDER_AUTHORITY = "io.github.kotoriinsky.tsuzuri.overseasmetro"
 
@@ -119,7 +121,71 @@ object TransitIsland {
         val topic: String = "",
         val intentUri: String = "",
         val nativePkg: String = "",
+        val city: String = "",
     )
+
+    data class DomesticCity(
+        val id: String,
+        val zhName: String,
+        val lat: Double,
+        val lon: Double,
+        val radiusKm: Double = 65.0,
+        val keywords: List<String> = emptyList(),
+    )
+
+    /**
+     * 中国内地全部 45 座已开通城市轨道交通城市表（中心坐标 + 覆盖半径 + 高区分度站/线关键词）。
+     * 邻近都市圈（广佛、深莞、沪苏、锡常、杭绍等）在 [findDomesticCityByLocation] 中按最近中心距离裁决。
+     */
+    val DOMESTIC_CITIES: List<DomesticCity> = listOf(
+        DomesticCity("beijing", "北京", 39.9042, 116.4074, 85.0, listOf("西二旗", "昌平线", "亦庄线", "房山线", "大兴")),
+        DomesticCity("shanghai", "上海", 31.2304, 121.4737, 70.0, listOf("人民广场", "徐家汇", "陆家嘴", "浦江线", "磁浮")),
+        DomesticCity("guangzhou", "广州", 23.1291, 113.2644, 65.0, listOf("APM", "珠江新城", "体育西", "广州塔")),
+        DomesticCity("shenzhen", "深圳", 22.5431, 114.0579, 55.0, listOf("车公庙", "福田", "前海湾", "宝安中心")),
+        DomesticCity("nanjing", "南京", 32.0603, 118.7969, 65.0, listOf("S1号线", "S3号线", "S8号线", "新街口")),
+        DomesticCity("chongqing", "重庆", 29.5630, 106.5516, 75.0, listOf("李子坝", "较场口", "观音桥")),
+        DomesticCity("chengdu", "成都", 30.5728, 104.0668, 70.0, listOf("春熙路", "天府广场", "犀浦")),
+        DomesticCity("hangzhou", "杭州", 30.2741, 120.1551, 60.0, listOf("凤起路", "武林广场", "钱江世纪城")),
+        DomesticCity("wuhan", "武汉", 30.5928, 114.3055, 70.0, listOf("光谷", "江汉路", "阳逻线")),
+        DomesticCity("xian", "西安", 34.3416, 108.9398, 65.0, listOf("钟楼", "小寨", "大雁塔")),
+        DomesticCity("suzhou", "苏州", 31.2989, 120.5853, 55.0, listOf("东方之门", "广济南路")),
+        DomesticCity("tianjin", "天津", 39.0842, 117.2009, 70.0, listOf("津滨", "营口道")),
+        DomesticCity("changsha", "长沙", 28.2282, 112.9388, 60.0, listOf("五一广场", "橘子洲")),
+        DomesticCity("zhengzhou", "郑州", 34.7466, 113.6254, 65.0, listOf("二七广场", "紫荆山")),
+        DomesticCity("qingdao", "青岛", 36.0671, 120.3826, 70.0, listOf("五四广场", "蓝谷快线")),
+        DomesticCity("xiamen", "厦门", 24.4798, 118.0894, 50.0, listOf("镇海路", "吕厝")),
+        DomesticCity("hefei", "合肥", 31.8206, 117.2272, 60.0, listOf("大东门", "三孝口")),
+        DomesticCity("ningbo", "宁波", 29.8683, 121.5440, 60.0, listOf("鼓楼", "东门口")),
+        DomesticCity("shenyang", "沈阳", 41.8057, 123.4315, 65.0, listOf("青年大街", "中街")),
+        DomesticCity("dalian", "大连", 38.9140, 121.6147, 70.0, listOf("西安路", "青泥洼桥")),
+        DomesticCity("harbin", "哈尔滨", 45.8038, 126.5350, 65.0, listOf("博物馆", "中央大街")),
+        DomesticCity("changchun", "长春", 43.8171, 125.3235, 65.0, listOf("解放大路", "卫星广场")),
+        DomesticCity("jinan", "济南", 36.6512, 117.1201, 65.0, listOf("八涧堡", "王府庄")),
+        DomesticCity("wuxi", "无锡", 31.4912, 120.3119, 45.0, listOf("三阳广场", "市民中心")),
+        DomesticCity("changzhou", "常州", 31.8112, 119.9741, 45.0, listOf("文化宫", "南大街")),
+        DomesticCity("xuzhou", "徐州", 34.2044, 117.2841, 55.0, listOf("彭城广场")),
+        DomesticCity("nantong", "南通", 31.9802, 120.8943, 50.0, listOf("和平桥")),
+        DomesticCity("fuzhou", "福州", 26.0745, 119.2965, 60.0, listOf("南门兜", "东街口")),
+        DomesticCity("nanchang", "南昌", 28.6820, 115.8579, 60.0, listOf("八一广场", "秋水广场")),
+        DomesticCity("kunming", "昆明", 24.8801, 102.8329, 65.0, listOf("东风广场", "环城南路")),
+        DomesticCity("guiyang", "贵阳", 26.6470, 106.6302, 60.0, listOf("喷水池", "林城西路")),
+        DomesticCity("nanning", "南宁", 22.8170, 108.3665, 60.0, listOf("朝阳广场", "金湖广场")),
+        DomesticCity("shijiazhuang", "石家庄", 38.0428, 114.5149, 60.0, listOf("北国商城", "新百广场")),
+        DomesticCity("taiyuan", "太原", 37.8706, 112.5489, 55.0, listOf("大南门", "府西街")),
+        DomesticCity("hohhot", "呼和浩特", 40.8426, 111.7492, 55.0, listOf("新华广场")),
+        DomesticCity("lanzhou", "兰州", 36.0611, 103.8343, 55.0, listOf("东方红广场", "西关")),
+        DomesticCity("urumqi", "乌鲁木齐", 43.8256, 87.6168, 60.0, listOf("南门", "八楼")),
+        DomesticCity("foshan", "佛山", 23.0215, 113.1214, 45.0, listOf("祖庙", "千灯湖", "广佛线")),
+        DomesticCity("dongguan", "东莞", 23.0207, 113.7518, 45.0, listOf("鸿福路", "虎门火车站")),
+        DomesticCity("luoyang", "洛阳", 34.6197, 112.4540, 50.0, listOf("解放路", "王城公园")),
+        DomesticCity("wuhu", "芜湖", 31.3529, 118.4331, 45.0, listOf("鸠兹广场")),
+        DomesticCity("shaoxing", "绍兴", 30.0298, 120.5803, 45.0, listOf("城市广场", "鲁迅故里")),
+        DomesticCity("wenzhou", "温州", 27.9938, 120.6994, 55.0, listOf("S1线", "S2线", "惠民路")),
+        DomesticCity("jinhua", "金华", 29.0791, 119.6474, 55.0, listOf("金义东", "八一南街")),
+        DomesticCity("taizhou", "台州", 28.6564, 121.4208, 55.0, listOf("台州火车站")),
+    )
+
+    private val DOMESTIC_CITY_IDS: Set<String> = DOMESTIC_CITIES.map { it.id }.toSet()
 
     /**
      * 解析地图/公交常驻通知。
@@ -224,6 +290,10 @@ object TransitIsland {
 
         val intentUri = extractJsonString(unescaped, "intentContent").orEmpty()
         val nativePkg = extractJsonString(unescaped, "pkgName").orEmpty()
+        val rawCity = extractJsonString(unescaped, "cityName")
+            ?: extractJsonString(unescaped, "city")
+            ?: ""
+        val city = matchDomesticCityName(rawCity)
         val detail = linesSummary.ifEmpty {
             extractJsonString(json, "subTitle")
                 ?: extractJsonString(json, "content")
@@ -240,6 +310,7 @@ object TransitIsland {
             topic = topic,
             intentUri = intentUri,
             nativePkg = nativePkg,
+            city = city,
         )
     }
 
@@ -314,39 +385,71 @@ object TransitIsland {
     fun metroProviderIconPackage(provider: String, nativePkg: String = ""): String =
         metroProviderPackage(provider, nativePkg)
 
+    /** 将中英文城市名（如「北京市」「南京」「shenzhen」）归一化为 45 城标准 cityId；未命中返回空串。 */
+    fun matchDomesticCityName(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        val lower = t.lowercase()
+        if (lower in DOMESTIC_CITY_IDS) return lower
+        for (c in DOMESTIC_CITIES) {
+            if (t.contains(c.zhName) || lower == c.id) return c.id
+        }
+        return ""
+    }
+
     /**
-     * 国内地铁广播未显式传 cityId 时，按站名、特色线路名与跳转 URI 轻量推断内地城市键，
-     * 用于渲染对应城市地铁几何徽章（未命中时返回空字符串，自动回退通用地铁列车徽章）。
+     * 按经纬度查询所处的中国内地地铁城市（45 城中心坐标 + 覆盖半径，重叠都市圈取最近中心）。
+     * 用于 `system_server` 被动定位城市兜底，零网络零额外耗电。
+     */
+    fun findDomesticCityByLocation(lat: Double, lon: Double): String {
+        if (lat.isNaN() || lon.isNaN()) return ""
+        var bestId = ""
+        var bestDist = Double.MAX_VALUE
+        for (c in DOMESTIC_CITIES) {
+            val d = haversineKm(lat, lon, c.lat, c.lon)
+            if (d <= c.radiusKm && d < bestDist) {
+                bestDist = d
+                bestId = c.id
+            }
+        }
+        return bestId
+    }
+
+    /**
+     * 国内地铁广播解析城市 ID，优先级：
+     *  1. 显式 cityId / 负一屏下发的 `cityName`
+     *  2. 站名、特色线路名、跳转 URI 匹配 45 城关键词
+     *  3. `system_server` 被动定位缓存的城市 ID 兜底
      */
     fun inferDomesticCityId(
         explicitCity: String,
         station: String,
         lines: String,
         intentUri: String = "",
+        cachedGeoCity: String = "",
     ): String {
-        if (explicitCity.isNotBlank()) return explicitCity.trim().lowercase()
-        val hay = "$station $lines $intentUri"
-        return when {
-            hay.contains("南京") || hay.contains("S1号线") || hay.contains("S3号线") || hay.contains("S8号线") -> "nanjing"
-            hay.contains("广州") || hay.contains("APM") || hay.contains("广佛") || hay.contains("珠江新城") || hay.contains("体育西") -> "guangzhou"
-            hay.contains("北京") || hay.contains("西二旗") || hay.contains("昌平线") || hay.contains("亦庄线") || hay.contains("房山线") || hay.contains("大兴") -> "beijing"
-            hay.contains("上海") || hay.contains("人民广场") || hay.contains("徐家汇") || hay.contains("陆家嘴") || hay.contains("浦江线") || hay.contains("磁浮") -> "shanghai"
-            hay.contains("深圳") || hay.contains("车公庙") || hay.contains("福田") || hay.contains("前海湾") || hay.contains("宝安中心") -> "shenzhen"
-            hay.contains("重庆") || hay.contains("李子坝") || hay.contains("较场口") || hay.contains("观音桥") -> "chongqing"
-            hay.contains("成都") || hay.contains("春熙路") || hay.contains("天府广场") || hay.contains("犀浦") -> "chengdu"
-            hay.contains("杭州") || hay.contains("凤起路") || hay.contains("武林广场") || hay.contains("钱江世纪城") -> "hangzhou"
-            hay.contains("武汉") || hay.contains("光谷") || hay.contains("江汉路") || hay.contains("阳逻线") -> "wuhan"
-            hay.contains("西安") || hay.contains("钟楼") || hay.contains("小寨") -> "xian"
-            hay.contains("苏州") || hay.contains("东方之门") -> "suzhou"
-            hay.contains("天津") || hay.contains("津滨") -> "tianjin"
-            hay.contains("长沙") || hay.contains("五一广场") -> "changsha"
-            hay.contains("郑州") || hay.contains("二七广场") -> "zhengzhou"
-            hay.contains("青岛") || hay.contains("五四广场") -> "qingdao"
-            hay.contains("厦门") -> "xiamen"
-            hay.contains("合肥") -> "hefei"
-            hay.contains("宁波") -> "ningbo"
-            else -> ""
+        val explicit = explicitCity.trim()
+        if (explicit.isNotEmpty()) {
+            return matchDomesticCityName(explicit).ifEmpty { explicit.lowercase() }
         }
+        val hay = "$station $lines $intentUri"
+        for (c in DOMESTIC_CITIES) {
+            if (hay.contains(c.zhName)) return c.id
+            for (kw in c.keywords) {
+                if (hay.contains(kw)) return c.id
+            }
+        }
+        return matchDomesticCityName(cachedGeoCity)
+    }
+
+    private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = kotlin.math.sin(dLat / 2) * kotlin.math.sin(dLat / 2) +
+            kotlin.math.cos(Math.toRadians(lat1)) * kotlin.math.cos(Math.toRadians(lat2)) *
+            kotlin.math.sin(dLon / 2) * kotlin.math.sin(dLon / 2)
+        return 2 * r * kotlin.math.asin(kotlin.math.sqrt(a.coerceIn(0.0, 1.0)))
     }
 
     private fun buildCapsule(combined: String, fallbackTitle: String): String {

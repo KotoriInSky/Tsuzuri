@@ -105,4 +105,56 @@ class TransitIslandTest {
         assertNotNull(exit)
         assertFalse(exit.active)
     }
+
+    @Test
+    fun domesticCityTableAndLocationResolutionCoverAll45Cities() {
+        assertEquals(45, TransitIsland.DOMESTIC_CITIES.size)
+        assertEquals(45, TransitIsland.DOMESTIC_CITIES.map { it.id }.toSet().size)
+
+        // 每个城市的中心坐标必须命中自身
+        for (city in TransitIsland.DOMESTIC_CITIES) {
+            assertEquals(city.id, TransitIsland.findDomesticCityByLocation(city.lat, city.lon))
+            assertEquals(city.id, TransitIsland.matchDomesticCityName("${city.zhName}市"))
+            assertEquals(city.id, TransitIsland.matchDomesticCityName(city.id))
+        }
+
+        // 邻近都市圈精确裁决（广佛、深莞、沪苏、杭绍、锡常）
+        assertEquals("guangzhou", TransitIsland.findDomesticCityByLocation(23.1064, 113.3245)) // 广州塔
+        assertEquals("foshan", TransitIsland.findDomesticCityByLocation(23.0300, 113.1120)) // 佛山祖庙
+        assertEquals("shenzhen", TransitIsland.findDomesticCityByLocation(22.5362, 114.0289)) // 深圳车公庙
+        assertEquals("dongguan", TransitIsland.findDomesticCityByLocation(23.0147, 113.7463)) // 东莞鸿福路
+        assertEquals("shanghai", TransitIsland.findDomesticCityByLocation(31.2397, 121.4998)) // 上海陆家嘴
+        assertEquals("suzhou", TransitIsland.findDomesticCityByLocation(31.3179, 120.6805)) // 苏州东方之门
+        assertEquals("hangzhou", TransitIsland.findDomesticCityByLocation(30.2640, 120.1636)) // 杭州凤起路
+        assertEquals("shaoxing", TransitIsland.findDomesticCityByLocation(30.0020, 120.5820)) // 绍兴鲁迅故里
+        assertEquals("", TransitIsland.findDomesticCityByLocation(35.6812, 139.7671)) // 东京站不应命中内地
+
+        // 普通站（无城市名、无特色线）靠被动定位缓存兜底命中
+        assertEquals(
+            "beijing",
+            TransitIsland.inferDomesticCityId(
+                explicitCity = "",
+                station = "国贸站",
+                lines = "1号线 / 10号线",
+                cachedGeoCity = "beijing",
+            ),
+        )
+        assertEquals(
+            "shenyang",
+            TransitIsland.inferDomesticCityId(
+                explicitCity = "",
+                station = "沈阳站",
+                lines = "1号线",
+                cachedGeoCity = "",
+            ),
+        )
+
+        // parseMetroDelivery 正确提取并归一化 cityName
+        val withCity = TransitIsland.parseMetroDelivery(
+            action = "com.miui.servicedelivery.updateDataSet",
+            deliveryEntityJson = """{"topicName":"metro_qr_code.enter_station","locationName":"国贸站","cityName":"北京市","lineData":"{\"1号线\":\"#C23A30\"}"}""",
+        )
+        assertNotNull(withCity)
+        assertEquals("beijing", withCity.city)
+    }
 }

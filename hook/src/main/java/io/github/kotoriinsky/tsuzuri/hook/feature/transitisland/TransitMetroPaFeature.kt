@@ -71,12 +71,13 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
                     .putExtra(TransitIsland.EXTRA_METRO_LINE_ITEMS, TransitIsland.encodeLineItems(event.lineItems))
                     .putExtra(TransitIsland.EXTRA_METRO_DETAIL, event.detail)
                     .putExtra(TransitIsland.EXTRA_METRO_TOPIC, event.topic)
+                    .putExtra(TransitIsland.EXTRA_METRO_CITY, event.city)
                     .putExtra(TransitIsland.EXTRA_METRO_INTENT_URI, event.intentUri)
                     .putExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG, event.nativePkg)
                 context.sendBroadcast(forward)
                 ctx.log(
                     Log.INFO,
-                    "$TAG: 转发地铁围栏事件 active=${event.active} station=${event.station} lines=${event.lines}",
+                    "$TAG: 转发地铁围栏事件 active=${event.active} station=${event.station} city=${event.city} lines=${event.lines}",
                 )
             }.onFailure {
                 ctx.log(Log.WARN, "$TAG: 解析地铁围栏广播失败", it)

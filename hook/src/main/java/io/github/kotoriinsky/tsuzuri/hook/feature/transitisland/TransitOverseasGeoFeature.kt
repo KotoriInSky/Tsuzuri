@@ -76,6 +76,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     private val activeFenceIntents = ArrayList<PendingIntent>()
     private var lastFenceBuildLat = Double.NaN
     private var lastFenceBuildLon = Double.NaN
+    @Volatile private var lastDomesticCityId: String = ""
 
     override val installId: String = "${Catalog.TRANSIT_ISLAND}.overseas"
 
@@ -183,6 +184,9 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                 )
                 passiveListener = listener
                 hookCtx?.log(Log.INFO, "$TAG: 已注册被动定位监听")
+                runCatching { lm.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) }
+                    .getOrNull()
+                    ?.let { loc -> maybeSyncDomesticCityHint(c, loc.latitude, loc.longitude) }
             }
         } catch (t: Throwable) {
             hookCtx?.log(Log.WARN, "$TAG: 注册被动定位监听失败", t)
@@ -287,6 +291,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         forceBypassEnableCheck: Boolean = false,
     ) {
         if (!forceBypassEnableCheck && !isFeatureActive()) return
+        maybeSyncDomesticCityHint(c, lat, lon)
         val idx = index
         val tr = tracker
         if (idx == null || tr == null) {
@@ -420,6 +425,23 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
             .putExtra(TransitIsland.EXTRA_METRO_TOPIC, TransitIsland.TOPIC_METRO_OVERSEAS)
         runCatching { c.sendBroadcast(intent) }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 转发海外地铁事件失败", it) }
+    }
+
+    private fun maybeSyncDomesticCityHint(c: Context, lat: Double, lon: Double) {
+        val city = TransitIsland.findDomesticCityByLocation(lat, lon)
+        if (city.isEmpty() || city == lastDomesticCityId) return
+        lastDomesticCityId = city
+        val intent = Intent(TransitIsland.ACTION_DOMESTIC_CITY_HINT)
+            .setPackage(ScopeTarget.SYSTEM_UI.packageName)
+            .putExtra(TransitIsland.EXTRA_METRO_CITY, city)
+        val token = Binder.clearCallingIdentity()
+        try {
+            runCatching { c.sendBroadcast(intent) }
+                .onFailure { hookCtx?.log(Log.WARN, "$TAG: 同步内地城市提示失败", it) }
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+        hookCtx?.log(Log.INFO, "$TAG: 已同步内地地铁城市提示 city=$city")
     }
 
     private fun systemContext(): Context? = runCatching {

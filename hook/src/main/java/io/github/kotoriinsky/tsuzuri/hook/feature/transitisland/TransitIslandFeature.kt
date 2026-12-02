@@ -85,6 +85,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     @Volatile private var btnReceiver: BroadcastReceiver? = null
     @Volatile private var lastMetroIntentUri: String = ""
     @Volatile private var lastMetroNativePkg: String = ""
+    @Volatile private var lastDomesticGeoCity: String = ""
     private val metroExpireRunnable = Runnable { cancelMetroIsland() }
 
     override val installId: String = "${Catalog.TRANSIT_ISLAND}.sysui"
@@ -339,7 +340,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val resolvedCityId = if (reminderOnly) {
             cityId
         } else {
-            TransitIsland.inferDomesticCityId(cityId, station, lines, lastMetroIntentUri)
+            TransitIsland.inferDomesticCityId(cityId, station, lines, lastMetroIntentUri, lastDomesticGeoCity)
         }
         // 右上角与胶囊左侧统一展示城市地铁标志性几何徽章；国内乘车码 App 图标内嵌至「亮码」按钮内共存
         val badgeBitmap = OverseasMetroBadges.render(
@@ -778,8 +779,16 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         if (metroReceiver == null) {
             val rcv = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
-                    if (intent.action != TransitIsland.ACTION_METRO_EVENT) return
                     val sender = runCatching { sentFromPackage }.getOrNull()
+                    if (intent.action == TransitIsland.ACTION_DOMESTIC_CITY_HINT) {
+                        if (sender != null && sender != "android" && sender != ScopeTarget.SYSTEM_UI.packageName) return
+                        val hinted = intent.getStringExtra(TransitIsland.EXTRA_METRO_CITY).orEmpty().trim()
+                        if (hinted.isNotEmpty()) {
+                            lastDomesticGeoCity = hinted
+                        }
+                        return
+                    }
+                    if (intent.action != TransitIsland.ACTION_METRO_EVENT) return
                     if (sender != null && sender != ScopeTarget.PERSONAL_ASSISTANT.packageName &&
                         sender != ScopeTarget.SYSTEM_UI.packageName &&
                         sender != "android"
@@ -829,7 +838,11 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 }
             }
             runCatching {
-                host.registerReceiver(rcv, IntentFilter(TransitIsland.ACTION_METRO_EVENT), Context.RECEIVER_EXPORTED)
+                val filter = IntentFilter().apply {
+                    addAction(TransitIsland.ACTION_METRO_EVENT)
+                    addAction(TransitIsland.ACTION_DOMESTIC_CITY_HINT)
+                }
+                host.registerReceiver(rcv, filter, Context.RECEIVER_EXPORTED)
                 metroReceiver = rcv
             }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 注册地铁围栏接收器失败", it) }
         }
