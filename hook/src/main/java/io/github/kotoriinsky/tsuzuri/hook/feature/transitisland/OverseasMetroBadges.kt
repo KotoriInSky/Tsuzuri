@@ -291,197 +291,451 @@ internal object OverseasMetroBadges {
                     drawText("M", Color.WHITE, 0.50f)
                 }
                 CustomKind.CN_BEIJING -> {
-                    // 北京：深蓝底 + 白色开口双环隧道拱
-                    fill.color = 0xFF00529B.toInt()
+                    // 北京：白底圆 + 深蓝外环 G 与居中圆角 D
+                    val blue = 0xFF004A98.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawArc(RectF(s * 0.18f, s * 0.18f, s * 0.82f, s * 0.82f), 25f, 310f, false, stroke)
-                    canvas.drawArc(RectF(s * 0.32f, s * 0.32f, s * 0.68f, s * 0.68f), 195f, 240f, false, stroke)
-                    canvas.drawLine(cx, cy, s * 0.72f, cy, stroke)
+                    stroke.color = blue
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeWidth = s * 0.088f
+                    canvas.drawArc(RectF(s * 0.14f, s * 0.14f, s * 0.86f, s * 0.86f), 6f, 330f, false, stroke)
+                    canvas.drawLine(s * 0.64f, cy, s * 0.88f, cy, stroke)
+                    val dPath = Path().apply {
+                        moveTo(s * 0.35f, s * 0.34f)
+                        lineTo(s * 0.51f, s * 0.34f)
+                        arcTo(RectF(s * 0.38f, s * 0.34f, s * 0.65f, s * 0.66f), -90f, 180f, false)
+                        lineTo(s * 0.35f, s * 0.66f)
+                        close()
+                    }
+                    stroke.strokeWidth = s * 0.082f
+                    stroke.strokeJoin = Paint.Join.MITER
+                    canvas.drawPath(dPath, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeJoin = Paint.Join.ROUND
                 }
                 CustomKind.CN_SHANGHAI -> {
-                    // 上海：正红底 + 相向双弧拱门几何标
-                    fill.color = 0xFFE4002B.toInt()
+                    // 上海：白底圆 + 正红上下开口环 + 中央双峰 M
+                    val red = 0xFFE60012.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.09f
-                    canvas.drawArc(RectF(s * 0.18f, s * 0.24f, s * 0.56f, s * 0.78f), 195f, 155f, false, stroke)
-                    canvas.drawArc(RectF(s * 0.44f, s * 0.24f, s * 0.82f, s * 0.78f), 190f, 155f, false, stroke)
-                    canvas.drawLine(s * 0.22f, s * 0.50f, s * 0.22f, s * 0.72f, stroke)
-                    canvas.drawLine(s * 0.78f, s * 0.50f, s * 0.78f, s * 0.72f, stroke)
+                    stroke.color = red
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeJoin = Paint.Join.MITER
+                    stroke.strokeWidth = s * 0.095f
+                    canvas.drawArc(RectF(s * 0.14f, s * 0.14f, s * 0.86f, s * 0.86f), 178f, 166f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.14f, s * 0.14f, s * 0.86f, s * 0.86f), -2f, 166f, false, stroke)
+                    val mPath = Path().apply {
+                        moveTo(s * 0.15f, s * 0.53f)
+                        lineTo(s * 0.30f, s * 0.53f)
+                        lineTo(s * 0.40f, s * 0.40f)
+                        lineTo(cx, s * 0.51f)
+                        lineTo(s * 0.60f, s * 0.40f)
+                        lineTo(s * 0.70f, s * 0.53f)
+                        lineTo(s * 0.85f, s * 0.53f)
+                    }
+                    stroke.strokeWidth = s * 0.092f
+                    canvas.drawPath(mPath, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeJoin = Paint.Join.ROUND
                 }
                 CustomKind.CN_GUANGZHOU -> {
-                    // 广州：羊角红底 + 白色极简对称双弧羊角
-                    fill.color = 0xFFC8102E.toInt()
+                    // 广州：白底圆 + 羊角红对称双外翻弧「羊角 Y」
+                    val red = 0xFFC8102E.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.095f
-                    canvas.drawArc(RectF(s * 0.16f, s * 0.24f, s * 0.50f, s * 0.72f), 255f, 120f, false, stroke)
-                    canvas.drawArc(RectF(s * 0.50f, s * 0.24f, s * 0.84f, s * 0.72f), 165f, 120f, false, stroke)
-                    canvas.drawLine(cx, s * 0.46f, cx, s * 0.78f, stroke)
+                    stroke.color = red
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeWidth = s * 0.092f
+                    val leftHorn = Path().apply {
+                        moveTo(s * 0.22f, s * 0.25f)
+                        cubicTo(s * 0.35f, s * 0.26f, s * 0.42f, s * 0.37f, s * 0.42f, s * 0.52f)
+                        lineTo(s * 0.42f, s * 0.77f)
+                    }
+                    val rightHorn = Path().apply {
+                        moveTo(s * 0.78f, s * 0.25f)
+                        cubicTo(s * 0.65f, s * 0.26f, s * 0.58f, s * 0.37f, s * 0.58f, s * 0.52f)
+                        lineTo(s * 0.58f, s * 0.77f)
+                    }
+                    canvas.drawPath(leftHorn, stroke)
+                    canvas.drawPath(rightHorn, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
                 }
                 CustomKind.CN_SHENZHEN -> {
-                    // 深圳：翡翠绿底 + 白色外半弧与中央横贯轨道线
-                    fill.color = 0xFF00A859.toInt()
+                    // 深圳：白底圆 + 翡翠绿上下双半圆与双平行竖轨
+                    val green = 0xFF00A859.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.09f
-                    canvas.drawArc(RectF(s * 0.24f, s * 0.24f, s * 0.76f, s * 0.76f), 205f, 130f, false, stroke)
-                    canvas.drawArc(RectF(s * 0.24f, s * 0.24f, s * 0.76f, s * 0.76f), 25f, 130f, false, stroke)
-                    canvas.drawLine(s * 0.20f, cy, s * 0.80f, cy, stroke)
+                    stroke.color = green
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeWidth = s * 0.088f
+                    canvas.drawArc(RectF(s * 0.22f, s * 0.04f, s * 0.78f, s * 0.46f), 15f, 150f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.22f, s * 0.54f, s * 0.78f, s * 0.96f), 195f, 150f, false, stroke)
+                    canvas.drawLine(s * 0.41f, s * 0.16f, s * 0.41f, s * 0.84f, stroke)
+                    canvas.drawLine(s * 0.59f, s * 0.16f, s * 0.59f, s * 0.84f, stroke)
+                    stroke.strokeWidth = s * 0.075f
+                    canvas.drawLine(s * 0.41f, cy, s * 0.59f, cy, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
                 }
                 CustomKind.CN_NANJING -> {
-                    // 南京：梅花红底 + 极简五瓣梅花几何标
-                    fill.color = 0xFFD6001C.toInt()
-                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    // 南京：白底圆 + 正红五瓣梅花 + 白色倒 U 拱与出头竖柱
+                    val red = 0xFFD6001C.toInt()
                     fill.color = Color.WHITE
-                    val orbit = s * 0.19f
-                    val petalR = s * 0.115f
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    fill.color = red
+                    val orbit = s * 0.205f
+                    val petalR = s * 0.175f
                     for (k in 0 until 5) {
                         val rad = Math.toRadians(-90.0 + k * 72.0)
                         val px = cx + (kotlin.math.cos(rad) * orbit).toFloat()
-                        val py = cy + (kotlin.math.sin(rad) * orbit).toFloat()
+                        val py = s * 0.51f + (kotlin.math.sin(rad) * orbit).toFloat()
                         canvas.drawCircle(px, py, petalR, fill)
                     }
-                    fill.color = 0xFFD6001C.toInt()
-                    canvas.drawCircle(cx, cy, s * 0.105f, fill)
-                    fill.color = Color.WHITE
-                    canvas.drawCircle(cx, cy, s * 0.045f, fill)
+                    canvas.drawCircle(cx, s * 0.51f, s * 0.21f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeWidth = s * 0.072f
+                    canvas.drawArc(RectF(s * 0.30f, s * 0.35f, s * 0.70f, s * 0.75f), 150f, 240f, false, stroke)
+                    canvas.drawLine(cx, s * 0.24f, cx, s * 0.72f, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
                 }
                 CustomKind.CN_CHONGQING -> {
-                    // 重庆：山城绿底 + 白色圆环与明黄斜穿单轨
-                    fill.color = 0xFF007A33.toInt()
+                    // 重庆：白底圆 + 深绿斜体 CRT 列车剪影
+                    val green = 0xFF007A33.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawArc(RectF(s * 0.22f, s * 0.22f, s * 0.78f, s * 0.78f), 40f, 280f, false, stroke)
-                    stroke.color = 0xFFF4DA40.toInt()
-                    stroke.strokeWidth = s * 0.095f
-                    canvas.drawLine(s * 0.20f, s * 0.68f, s * 0.80f, s * 0.32f, stroke)
+                    stroke.color = green
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeJoin = Paint.Join.MITER
+                    stroke.strokeWidth = s * 0.068f
+                    val cPath = Path().apply {
+                        moveTo(s * 0.34f, s * 0.37f)
+                        lineTo(s * 0.22f, s * 0.37f)
+                        lineTo(s * 0.14f, s * 0.63f)
+                        lineTo(s * 0.30f, s * 0.63f)
+                    }
+                    val rPath = Path().apply {
+                        moveTo(s * 0.39f, s * 0.64f)
+                        lineTo(s * 0.47f, s * 0.37f)
+                        lineTo(s * 0.61f, s * 0.37f)
+                        lineTo(s * 0.58f, s * 0.50f)
+                        lineTo(s * 0.44f, s * 0.50f)
+                    }
+                    canvas.drawPath(cPath, stroke)
+                    canvas.drawPath(rPath, stroke)
+                    canvas.drawLine(s * 0.53f, s * 0.50f, s * 0.58f, s * 0.64f, stroke)
+                    canvas.drawLine(s * 0.67f, s * 0.37f, s * 0.87f, s * 0.37f, stroke)
+                    canvas.drawLine(s * 0.76f, s * 0.37f, s * 0.69f, s * 0.64f, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeJoin = Paint.Join.ROUND
                 }
                 CustomKind.CN_CHENGDU -> {
-                    // 成都：天府蓝底 + 白色双流线波浪 + 翡翠绿点
-                    fill.color = 0xFF0072CE.toInt()
+                    // 成都：白底圆 + 清秀蓝流线型飞驰列车与蜀山波浪
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawArc(RectF(s * 0.18f, s * 0.24f, s * 0.62f, s * 0.62f), 190f, 160f, false, stroke)
-                    canvas.drawArc(RectF(s * 0.38f, s * 0.38f, s * 0.82f, s * 0.76f), 10f, 160f, false, stroke)
-                    fill.color = 0xFF00A859.toInt()
-                    canvas.drawCircle(cx, cy, s * 0.075f, fill)
+                    fill.color = 0xFF0072CE.toInt()
+                    val wave = Path().apply {
+                        moveTo(s * 0.14f, s * 0.60f)
+                        cubicTo(s * 0.18f, s * 0.38f, s * 0.34f, s * 0.31f, s * 0.52f, s * 0.38f)
+                        cubicTo(s * 0.66f, s * 0.44f, s * 0.78f, s * 0.51f, s * 0.88f, s * 0.56f)
+                        cubicTo(s * 0.70f, s * 0.52f, s * 0.52f, s * 0.45f, s * 0.37f, s * 0.48f)
+                        cubicTo(s * 0.29f, s * 0.50f, s * 0.25f, s * 0.58f, s * 0.30f, s * 0.64f)
+                        lineTo(s * 0.18f, s * 0.64f)
+                        close()
+                    }
+                    canvas.drawPath(wave, fill)
+                    fill.color = 0xFF38A1E5.toInt()
+                    val inner = Path().apply {
+                        moveTo(s * 0.28f, s * 0.57f)
+                        cubicTo(s * 0.36f, s * 0.47f, s * 0.52f, s * 0.46f, s * 0.83f, s * 0.56f)
+                        cubicTo(s * 0.58f, s * 0.52f, s * 0.42f, s * 0.52f, s * 0.28f, s * 0.57f)
+                        close()
+                    }
+                    canvas.drawPath(inner, fill)
                 }
                 CustomKind.CN_HANGZHOU -> {
-                    // 杭州：杭铁红底 + 西湖双拱桥流线
-                    fill.color = 0xFFD71920.toInt()
+                    // 杭州：白底圆 + 正红细外环 + 居中粗体小写 hm
+                    val red = 0xFFE60012.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawArc(RectF(s * 0.18f, s * 0.32f, s * 0.54f, s * 0.76f), 180f, 180f, false, stroke)
-                    canvas.drawArc(RectF(s * 0.46f, s * 0.32f, s * 0.82f, s * 0.76f), 180f, 180f, false, stroke)
-                    canvas.drawLine(s * 0.20f, s * 0.68f, s * 0.80f, s * 0.68f, stroke)
+                    stroke.color = red
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeWidth = s * 0.062f
+                    canvas.drawArc(RectF(s * 0.14f, s * 0.14f, s * 0.86f, s * 0.86f), 102f, 156f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.14f, s * 0.14f, s * 0.86f, s * 0.86f), -78f, 156f, false, stroke)
+                    stroke.strokeWidth = s * 0.088f
+                    canvas.drawLine(s * 0.32f, s * 0.24f, s * 0.32f, s * 0.72f, stroke)
+                    val mArch = Path().apply {
+                        moveTo(s * 0.32f, s * 0.52f)
+                        arcTo(RectF(s * 0.32f, s * 0.42f, s * 0.52f, s * 0.62f), 180f, 180f, false)
+                        lineTo(s * 0.52f, s * 0.72f)
+                        moveTo(s * 0.52f, s * 0.52f)
+                        arcTo(RectF(s * 0.52f, s * 0.42f, s * 0.72f, s * 0.62f), 180f, 180f, false)
+                        lineTo(s * 0.72f, s * 0.72f)
+                    }
+                    canvas.drawPath(mArch, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
                 }
                 CustomKind.CN_WUHAN -> {
-                    // 武汉：江城蓝底 + 两江双峰折线轨
-                    fill.color = 0xFF0078C8.toInt()
+                    // 武汉：白底圆 + 上红粗体 M + 下深蓝 WH 倒影三段水波
+                    val red = 0xFFE60012.toInt()
+                    val navy = 0xFF002E8A.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    val p = Path().apply {
-                        moveTo(s * 0.20f, s * 0.34f)
-                        lineTo(s * 0.35f, s * 0.68f)
-                        lineTo(cx, s * 0.42f)
-                        lineTo(s * 0.65f, s * 0.68f)
-                        lineTo(s * 0.80f, s * 0.34f)
+                    stroke.color = red
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeJoin = Paint.Join.MITER
+                    stroke.strokeWidth = s * 0.092f
+                    val mPath = Path().apply {
+                        moveTo(s * 0.23f, s * 0.59f)
+                        lineTo(s * 0.23f, s * 0.24f)
+                        lineTo(cx, s * 0.54f)
+                        lineTo(s * 0.77f, s * 0.24f)
+                        lineTo(s * 0.77f, s * 0.59f)
                     }
-                    canvas.drawPath(p, stroke)
+                    canvas.drawPath(mPath, stroke)
+                    stroke.color = navy
+                    stroke.strokeWidth = s * 0.062f
+                    val wPath = Path().apply {
+                        moveTo(s * 0.22f, s * 0.69f)
+                        lineTo(s * 0.34f, s * 0.69f)
+                        lineTo(cx, s * 0.61f)
+                        lineTo(s * 0.66f, s * 0.69f)
+                        lineTo(s * 0.78f, s * 0.69f)
+                    }
+                    canvas.drawPath(wPath, stroke)
+                    stroke.strokeWidth = s * 0.058f
+                    canvas.drawLine(s * 0.22f, s * 0.78f, s * 0.38f, s * 0.78f, stroke)
+                    canvas.drawLine(s * 0.43f, s * 0.78f, s * 0.57f, s * 0.78f, stroke)
+                    canvas.drawLine(s * 0.62f, s * 0.78f, s * 0.78f, s * 0.78f, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeJoin = Paint.Join.ROUND
                 }
                 CustomKind.CN_XIAN -> {
-                    // 西安：古都朱红底 + 城门双拱轮廓
-                    fill.color = 0xFFB81C22.toInt()
-                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    // 西安：经典中国红圆角方印「城墙章」+ 白色城垛双拱门
+                    val red = 0xFFC8102E.toInt()
+                    fill.color = red
+                    val pad = s * 0.06f
+                    canvas.drawRoundRect(RectF(pad, pad, s - pad, s - pad), s * 0.20f, s * 0.20f, fill)
                     stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawLine(s * 0.22f, s * 0.34f, s * 0.78f, s * 0.34f, stroke)
-                    canvas.drawArc(RectF(s * 0.28f, s * 0.44f, s * 0.72f, s * 0.86f), 180f, 180f, false, stroke)
-                    canvas.drawLine(s * 0.28f, s * 0.65f, s * 0.28f, s * 0.72f, stroke)
-                    canvas.drawLine(s * 0.72f, s * 0.65f, s * 0.72f, s * 0.72f, stroke)
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeJoin = Paint.Join.MITER
+                    stroke.strokeWidth = s * 0.070f
+                    val wall = Path().apply {
+                        moveTo(pad, s * 0.62f)
+                        lineTo(s * 0.20f, s * 0.62f)
+                        lineTo(s * 0.20f, s * 0.47f)
+                        lineTo(s * 0.43f, s * 0.47f)
+                        lineTo(s * 0.43f, s * 0.62f)
+                        lineTo(s * 0.57f, s * 0.62f)
+                        lineTo(s * 0.57f, s * 0.47f)
+                        lineTo(s * 0.80f, s * 0.47f)
+                        lineTo(s * 0.80f, s * 0.62f)
+                        lineTo(s - pad, s * 0.62f)
+                    }
+                    canvas.drawPath(wall, stroke)
+                    stroke.strokeWidth = s * 0.052f
+                    canvas.drawArc(RectF(s * 0.25f, s * 0.53f, s * 0.38f, s * 0.71f), 180f, 180f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.62f, s * 0.53f, s * 0.75f, s * 0.71f), 180f, 180f, false, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeJoin = Paint.Join.ROUND
                 }
                 CustomKind.CN_SUZHOU -> {
-                    // 苏州：园林绿底 + 对称双环花窗
-                    fill.color = 0xFF008C45.toInt()
+                    // 苏州：白底圆 + 红蓝双色回纹「互 / S」相向双轨
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.08f
-                    canvas.drawCircle(s * 0.40f, s * 0.42f, s * 0.16f, stroke)
-                    canvas.drawCircle(s * 0.60f, s * 0.58f, s * 0.16f, stroke)
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeJoin = Paint.Join.MITER
+                    stroke.strokeWidth = s * 0.092f
+                    stroke.color = 0xFFE60012.toInt()
+                    val topTrack = Path().apply {
+                        moveTo(s * 0.72f, s * 0.28f)
+                        lineTo(s * 0.30f, s * 0.28f)
+                        lineTo(s * 0.30f, s * 0.47f)
+                        lineTo(s * 0.62f, s * 0.47f)
+                    }
+                    canvas.drawPath(topTrack, stroke)
+                    stroke.color = 0xFF0066B3.toInt()
+                    val botTrack = Path().apply {
+                        moveTo(s * 0.28f, s * 0.72f)
+                        lineTo(s * 0.70f, s * 0.72f)
+                        lineTo(s * 0.70f, s * 0.53f)
+                        lineTo(s * 0.38f, s * 0.53f)
+                    }
+                    canvas.drawPath(botTrack, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeJoin = Paint.Join.ROUND
                 }
                 CustomKind.CN_TIANJIN -> {
-                    // 天津：津门红底 + 海河双环交汇
-                    fill.color = 0xFFDA291C.toInt()
+                    // 天津：正红圆底 + 白色横带与收窄竖道（红铆钉 + 白 T / 天）
+                    val red = 0xFFD6001C.toInt()
+                    val clip = Path().apply { addCircle(cx, cy, s * 0.49f, Path.Direction.CW) }
+                    canvas.save()
+                    canvas.clipPath(clip)
+                    fill.color = red
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawCircle(cx, s * 0.42f, s * 0.20f, stroke)
-                    canvas.drawLine(s * 0.24f, s * 0.72f, s * 0.76f, s * 0.72f, stroke)
+                    fill.color = Color.WHITE
+                    canvas.drawRect(RectF(0f, s * 0.42f, s * 0.44f, s * 0.52f), fill)
+                    canvas.drawRect(RectF(s * 0.56f, s * 0.42f, s, s * 0.52f), fill)
+                    val shaft = Path().apply {
+                        moveTo(s * 0.44f, s * 0.52f)
+                        lineTo(s * 0.56f, s * 0.52f)
+                        lineTo(s * 0.63f, s)
+                        lineTo(s * 0.37f, s)
+                        close()
+                    }
+                    canvas.drawPath(shaft, fill)
+                    canvas.restore()
                 }
                 CustomKind.CN_CHANGSHA -> {
-                    // 长沙：星城红底 + 极简星芒轨道标
-                    fill.color = 0xFFE60012.toInt()
+                    // 长沙：白底圆 + 上红新月弧 + 中间深蓝流线快车 S + 下蓝半弧
+                    val red = 0xFFE60012.toInt()
+                    val navy = 0xFF0A1F8F.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawLine(cx, s * 0.22f, cx, s * 0.78f, stroke)
-                    canvas.drawLine(s * 0.24f, s * 0.36f, s * 0.76f, s * 0.64f, stroke)
-                    canvas.drawLine(s * 0.76f, s * 0.36f, s * 0.24f, s * 0.64f, stroke)
+                    stroke.color = red
+                    stroke.strokeWidth = s * 0.088f
+                    canvas.drawArc(RectF(s * 0.18f, s * 0.15f, s * 0.82f, s * 0.72f), 195f, 150f, false, stroke)
+                    stroke.color = navy
+                    canvas.drawArc(RectF(s * 0.18f, s * 0.28f, s * 0.82f, s * 0.85f), 15f, 150f, false, stroke)
+                    fill.color = navy
+                    val train = Path().apply {
+                        moveTo(s * 0.16f, s * 0.49f)
+                        cubicTo(s * 0.24f, s * 0.37f, s * 0.46f, s * 0.38f, s * 0.82f, s * 0.49f)
+                        lineTo(s * 0.76f, s * 0.57f)
+                        lineTo(s * 0.22f, s * 0.54f)
+                        close()
+                    }
+                    canvas.drawPath(train, fill)
+                    fill.color = Color.WHITE
+                    canvas.drawLine(s * 0.32f, s * 0.47f, s * 0.62f, s * 0.51f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.WHITE
+                        strokeWidth = s * 0.042f
+                        strokeCap = Paint.Cap.ROUND
+                    })
                 }
                 CustomKind.CN_ZHENGZHOU -> {
-                    // 郑州：中原红底 + 十字枢纽双轨
-                    fill.color = 0xFFDF0024.toInt()
+                    // 郑州：白底圆 + 金黄色青铜回纹对称「中」字
+                    val gold = 0xFFB88B32.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawLine(s * 0.24f, cy, s * 0.76f, cy, stroke)
-                    canvas.drawLine(cx, s * 0.24f, cx, s * 0.76f, stroke)
-                    canvas.drawCircle(cx, cy, s * 0.12f, stroke)
+                    stroke.color = gold
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeJoin = Paint.Join.MITER
+                    stroke.strokeWidth = s * 0.092f
+                    canvas.drawLine(cx, s * 0.16f, cx, s * 0.84f, stroke)
+                    stroke.strokeWidth = s * 0.075f
+                    val leftWing = Path().apply {
+                        moveTo(s * 0.45f, s * 0.34f)
+                        lineTo(s * 0.22f, s * 0.34f)
+                        lineTo(s * 0.22f, s * 0.64f)
+                        lineTo(s * 0.45f, s * 0.64f)
+                    }
+                    val rightWing = Path().apply {
+                        moveTo(s * 0.55f, s * 0.34f)
+                        lineTo(s * 0.78f, s * 0.34f)
+                        lineTo(s * 0.78f, s * 0.64f)
+                        lineTo(s * 0.55f, s * 0.64f)
+                    }
+                    canvas.drawPath(leftWing, stroke)
+                    canvas.drawPath(rightWing, stroke)
+                    stroke.strokeWidth = s * 0.062f
+                    canvas.drawLine(s * 0.32f, s * 0.49f, s * 0.45f, s * 0.49f, stroke)
+                    canvas.drawLine(s * 0.55f, s * 0.49f, s * 0.68f, s * 0.49f, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeJoin = Paint.Join.ROUND
                 }
                 CustomKind.CN_QINGDAO -> {
-                    // 青岛：海湾绿底 + 圆环浪尾
-                    fill.color = 0xFF00843D.toInt()
+                    // 青岛：白底圆 + 深青绿 Q 外环、底部海浪尾与内拱隧道
+                    val green = 0xFF115E3C.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawCircle(cx, cy, s * 0.24f, stroke)
-                    canvas.drawLine(s * 0.56f, s * 0.56f, s * 0.76f, s * 0.76f, stroke)
+                    stroke.color = green
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeWidth = s * 0.092f
+                    canvas.drawArc(RectF(s * 0.15f, s * 0.14f, s * 0.85f, s * 0.82f), 110f, 305f, false, stroke)
+                    val waveTail = Path().apply {
+                        moveTo(s * 0.20f, s * 0.81f)
+                        cubicTo(s * 0.36f, s * 0.73f, s * 0.60f, s * 0.86f, s * 0.84f, s * 0.74f)
+                    }
+                    stroke.strokeWidth = s * 0.080f
+                    canvas.drawPath(waveTail, stroke)
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeWidth = s * 0.082f
+                    val arch = Path().apply {
+                        moveTo(s * 0.35f, s * 0.72f)
+                        lineTo(s * 0.35f, s * 0.50f)
+                        arcTo(RectF(s * 0.35f, s * 0.35f, s * 0.65f, s * 0.65f), 180f, 180f, false)
+                        lineTo(s * 0.65f, s * 0.72f)
+                    }
+                    canvas.drawPath(arch, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
                 }
                 CustomKind.CN_XIAMEN -> {
-                    // 厦门：鹭岛蓝底 + 展翅海鸥双弧
-                    fill.color = 0xFF0066B3.toInt()
+                    // 厦门：白底圆 + 深蓝粗体 M + 底部交叉正红闽南屋顶 A
+                    val navy = 0xFF002B7F.toInt()
+                    val red = 0xFFD6001C.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.09f
-                    canvas.drawArc(RectF(s * 0.16f, s * 0.36f, s * 0.52f, s * 0.72f), 200f, 140f, false, stroke)
-                    canvas.drawArc(RectF(s * 0.48f, s * 0.36f, s * 0.84f, s * 0.72f), 200f, 140f, false, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeJoin = Paint.Join.ROUND
+                    stroke.strokeWidth = s * 0.105f
+                    stroke.color = navy
+                    val mPath = Path().apply {
+                        moveTo(s * 0.22f, s * 0.73f)
+                        lineTo(s * 0.22f, s * 0.27f)
+                        lineTo(cx, s * 0.52f)
+                        lineTo(s * 0.78f, s * 0.27f)
+                        lineTo(s * 0.78f, s * 0.73f)
+                    }
+                    canvas.drawPath(mPath, stroke)
+                    stroke.color = red
+                    val roof = Path().apply {
+                        moveTo(s * 0.26f, s * 0.73f)
+                        lineTo(cx, s * 0.50f)
+                        lineTo(s * 0.74f, s * 0.73f)
+                    }
+                    canvas.drawPath(roof, stroke)
                 }
                 CustomKind.CN_HEFEI -> {
-                    // 合肥：徽派红底 + 对称双轨拱
-                    fill.color = 0xFFD71920.toInt()
+                    // 合肥：白底圆 + 正红「人」字顶 + 深灰圆角隧道口构成「合」
+                    val red = 0xFFD71920.toInt()
+                    val dark = 0xFF22262E.toInt()
+                    fill.color = Color.WHITE
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
-                    stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.085f
-                    canvas.drawLine(s * 0.32f, s * 0.26f, s * 0.32f, s * 0.74f, stroke)
-                    canvas.drawLine(s * 0.68f, s * 0.26f, s * 0.68f, s * 0.74f, stroke)
-                    canvas.drawArc(RectF(s * 0.32f, s * 0.38f, s * 0.68f, s * 0.68f), 180f, 180f, false, stroke)
+                    stroke.strokeCap = Paint.Cap.ROUND
+                    stroke.strokeJoin = Paint.Join.ROUND
+                    stroke.color = red
+                    stroke.strokeWidth = s * 0.092f
+                    val roof = Path().apply {
+                        moveTo(s * 0.19f, s * 0.48f)
+                        lineTo(cx, s * 0.21f)
+                        lineTo(s * 0.81f, s * 0.48f)
+                    }
+                    canvas.drawPath(roof, stroke)
+                    stroke.strokeWidth = s * 0.072f
+                    canvas.drawLine(s * 0.33f, s * 0.48f, s * 0.67f, s * 0.48f, stroke)
+                    stroke.color = dark
+                    stroke.strokeWidth = s * 0.078f
+                    canvas.drawRoundRect(RectF(s * 0.28f, s * 0.57f, s * 0.72f, s * 0.78f), s * 0.07f, s * 0.07f, stroke)
                 }
                 CustomKind.CN_NINGBO -> {
-                    // 宁波：港城蓝底 + 海波三叠弧
-                    fill.color = 0xFF0070BD.toInt()
+                    // 宁波：海洋蓝实心圆 + 倾斜白色几何「甬」字负形
+                    val blue = 0xFF2B6CB0.toInt()
+                    val clip = Path().apply { addCircle(cx, cy, s * 0.49f, Path.Direction.CW) }
+                    canvas.save()
+                    canvas.clipPath(clip)
+                    fill.color = blue
                     canvas.drawCircle(cx, cy, s * 0.49f, fill)
                     stroke.color = Color.WHITE
-                    stroke.strokeWidth = s * 0.08f
-                    canvas.drawArc(RectF(s * 0.24f, s * 0.22f, s * 0.76f, s * 0.50f), 200f, 140f, false, stroke)
-                    canvas.drawArc(RectF(s * 0.20f, s * 0.38f, s * 0.80f, s * 0.66f), 200f, 140f, false, stroke)
-                    canvas.drawArc(RectF(s * 0.26f, s * 0.54f, s * 0.74f, s * 0.82f), 200f, 140f, false, stroke)
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeWidth = s * 0.076f
+                    canvas.drawLine(s * 0.18f, s * 0.38f, s * 0.66f, s * 0.16f, stroke)
+                    canvas.drawLine(s * 0.16f, s * 0.58f, s * 0.78f, s * 0.30f, stroke)
+                    canvas.drawLine(s * 0.24f, s * 0.76f, s * 0.86f, s * 0.48f, stroke)
+                    canvas.drawLine(s * 0.38f, s * 0.30f, s * 0.58f, s * 0.78f, stroke)
+                    canvas.drawLine(s * 0.57f, s * 0.22f, s * 0.77f, s * 0.70f, stroke)
+                    canvas.restore()
+                    stroke.strokeCap = Paint.Cap.ROUND
                 }
                 CustomKind.TRAIN_GLYPH -> drawTrainGlyph(lineColor, isLightLine)
             }
