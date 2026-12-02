@@ -336,21 +336,20 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val iconPkg = TransitIsland.metroProviderIconPackage(provider, lastMetroNativePkg)
         val firstLine = lineItems.firstOrNull()
         val primaryColorHex = firstLine?.color ?: "#1677FF"
-        val appBitmap = if (reminderOnly) {
-            OverseasMetroBadges.render(
-                density = host.resources.displayMetrics.density,
-                cityId = cityId,
-                firstLineName = firstLine?.name.orEmpty(),
-                colorHex = primaryColorHex,
-            )
+        val resolvedCityId = if (reminderOnly) {
+            cityId
         } else {
-            resolveAppBitmap(host, iconPkg)
+            TransitIsland.inferDomesticCityId(cityId, station, lines, lastMetroIntentUri)
         }
-        val icon = if (reminderOnly && appBitmap != null) {
-            Icon.createWithBitmap(appBitmap)
-        } else {
-            resolveAppIcon(host, iconPkg)
-        }
+        // 右上角与胶囊左侧统一展示城市地铁标志性几何徽章；国内乘车码 App 图标内嵌至「亮码」按钮内共存
+        val badgeBitmap = OverseasMetroBadges.render(
+            density = host.resources.displayMetrics.density,
+            cityId = resolvedCityId,
+            firstLineName = firstLine?.name.orEmpty(),
+            colorHex = primaryColorHex,
+        )
+        val providerAppBitmap = if (reminderOnly) null else resolveAppBitmap(host, iconPkg)
+        val icon = Icon.createWithBitmap(badgeBitmap)
         val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO).put("picDark", PIC_METRO)
         val rightCapsule = TransitIsland.compactCapsuleLines(lines)
         val cardSubtitle = lines.ifBlank { detail }
@@ -444,7 +443,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             host = host,
             station = expandTitle,
             lineItems = lineItems,
-            appBitmap = appBitmap,
+            badgeBitmap = badgeBitmap,
+            providerAppBitmap = providerAppBitmap,
             openPi = openPi,
             closePi = closePi,
             reminderOnly = reminderOnly,
@@ -682,7 +682,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         host: Context,
         station: String,
         lineItems: List<TransitIsland.LineBadge>,
-        appBitmap: Bitmap?,
+        badgeBitmap: Bitmap?,
+        providerAppBitmap: Bitmap?,
         openPi: PendingIntent,
         closePi: PendingIntent,
         reminderOnly: Boolean = false,
@@ -697,12 +698,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val iconId = res.getIdentifier("tsuzuri_metro_app_icon", "id", modPkg)
         val stripId = res.getIdentifier("tsuzuri_metro_lines_strip", "id", modPkg)
         val btnOpenId = res.getIdentifier("tsuzuri_metro_btn_open", "id", modPkg)
+        val btnOpenIconId = res.getIdentifier("tsuzuri_metro_btn_open_icon", "id", modPkg)
         val btnCloseId = res.getIdentifier("tsuzuri_metro_btn_close", "id", modPkg)
 
         val rv = RemoteViews(modPkg, layoutId)
         rv.setTextViewText(stationId, station)
-        if (appBitmap != null) {
-            rv.setImageViewBitmap(iconId, appBitmap)
+        if (badgeBitmap != null) {
+            rv.setImageViewBitmap(iconId, badgeBitmap)
         }
         if (lineItems.isNotEmpty()) {
             val strip = renderLineBadgesStrip(host.resources.displayMetrics.density, lineItems)
@@ -715,6 +717,12 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             rv.setViewVisibility(btnOpenId, View.GONE)
         } else {
             rv.setViewVisibility(btnOpenId, View.VISIBLE)
+            if (btnOpenIconId != 0 && providerAppBitmap != null) {
+                rv.setImageViewBitmap(btnOpenIconId, providerAppBitmap)
+                rv.setViewVisibility(btnOpenIconId, View.VISIBLE)
+            } else if (btnOpenIconId != 0) {
+                rv.setViewVisibility(btnOpenIconId, View.GONE)
+            }
             rv.setOnClickPendingIntent(btnOpenId, openPi)
         }
         rv.setOnClickPendingIntent(btnCloseId, closePi)

@@ -52,13 +52,40 @@ internal object OverseasMetroBadges {
     }
 
     private enum class LineCodeMode { TOKYO_LETTER, DIGITS, ALPHANUM }
-    private enum class CustomKind { HK_MTR, TAIPEI_MRT, OSAKA_METRO, TRAIN_GLYPH }
+    private enum class CustomKind {
+        // 内地 18 城原创极简几何抽象标
+        CN_BEIJING, CN_SHANGHAI, CN_GUANGZHOU, CN_SHENZHEN, CN_NANJING, CN_CHONGQING,
+        CN_CHENGDU, CN_HANGZHOU, CN_WUHAN, CN_XIAN, CN_SUZHOU, CN_TIANJIN,
+        CN_CHANGSHA, CN_ZHENGZHOU, CN_QINGDAO, CN_XIAMEN, CN_HEFEI, CN_NINGBO,
+        // 港澳台与海外手绘标
+        HK_MTR, TAIPEI_MRT, OSAKA_METRO, TRAIN_GLYPH,
+    }
 
     /**
-     * 声明式城市徽章配置表（一行一城，覆盖全球 35+ 标志性地铁系统）。
+     * 声明式城市徽章配置表（一行一城，覆盖内地 18 城 + 全球 52+ 标志性地铁系统）。
      * 未列出的城市自动回退到「首线官方色圆底 + 极简地铁列车剪影」。
      */
     private val CITY_STYLES: Map<String, BadgeStyle> = mapOf(
+        // ── 中国内地 18 大地铁城市（全量原创抽象几何标） ──
+        "beijing" to BadgeStyle.Custom(CustomKind.CN_BEIJING),
+        "shanghai" to BadgeStyle.Custom(CustomKind.CN_SHANGHAI),
+        "guangzhou" to BadgeStyle.Custom(CustomKind.CN_GUANGZHOU),
+        "shenzhen" to BadgeStyle.Custom(CustomKind.CN_SHENZHEN),
+        "nanjing" to BadgeStyle.Custom(CustomKind.CN_NANJING),
+        "chongqing" to BadgeStyle.Custom(CustomKind.CN_CHONGQING),
+        "chengdu" to BadgeStyle.Custom(CustomKind.CN_CHENGDU),
+        "hangzhou" to BadgeStyle.Custom(CustomKind.CN_HANGZHOU),
+        "wuhan" to BadgeStyle.Custom(CustomKind.CN_WUHAN),
+        "xian" to BadgeStyle.Custom(CustomKind.CN_XIAN),
+        "suzhou" to BadgeStyle.Custom(CustomKind.CN_SUZHOU),
+        "tianjin" to BadgeStyle.Custom(CustomKind.CN_TIANJIN),
+        "changsha" to BadgeStyle.Custom(CustomKind.CN_CHANGSHA),
+        "zhengzhou" to BadgeStyle.Custom(CustomKind.CN_ZHENGZHOU),
+        "qingdao" to BadgeStyle.Custom(CustomKind.CN_QINGDAO),
+        "xiamen" to BadgeStyle.Custom(CustomKind.CN_XIAMEN),
+        "hefei" to BadgeStyle.Custom(CustomKind.CN_HEFEI),
+        "ningbo" to BadgeStyle.Custom(CustomKind.CN_NINGBO),
+
         // ── 港澳台 & 日韩 ──
         "hk" to BadgeStyle.Custom(CustomKind.HK_MTR),
         "taipei" to BadgeStyle.Custom(CustomKind.TAIPEI_MRT),
@@ -262,6 +289,199 @@ internal object OverseasMetroBadges {
                     stroke.strokeWidth = s * 0.055f
                     canvas.drawCircle(cx, cy, s * 0.40f, stroke)
                     drawText("M", Color.WHITE, 0.50f)
+                }
+                CustomKind.CN_BEIJING -> {
+                    // 北京：深蓝底 + 白色开口双环隧道拱
+                    fill.color = 0xFF00529B.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawArc(RectF(s * 0.18f, s * 0.18f, s * 0.82f, s * 0.82f), 25f, 310f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.32f, s * 0.32f, s * 0.68f, s * 0.68f), 195f, 240f, false, stroke)
+                    canvas.drawLine(cx, cy, s * 0.72f, cy, stroke)
+                }
+                CustomKind.CN_SHANGHAI -> {
+                    // 上海：正红底 + 相向双弧拱门几何标
+                    fill.color = 0xFFE4002B.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.09f
+                    canvas.drawArc(RectF(s * 0.18f, s * 0.24f, s * 0.56f, s * 0.78f), 195f, 155f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.44f, s * 0.24f, s * 0.82f, s * 0.78f), 190f, 155f, false, stroke)
+                    canvas.drawLine(s * 0.22f, s * 0.50f, s * 0.22f, s * 0.72f, stroke)
+                    canvas.drawLine(s * 0.78f, s * 0.50f, s * 0.78f, s * 0.72f, stroke)
+                }
+                CustomKind.CN_GUANGZHOU -> {
+                    // 广州：羊角红底 + 白色极简对称双弧羊角
+                    fill.color = 0xFFC8102E.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.095f
+                    canvas.drawArc(RectF(s * 0.16f, s * 0.24f, s * 0.50f, s * 0.72f), 255f, 120f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.50f, s * 0.24f, s * 0.84f, s * 0.72f), 165f, 120f, false, stroke)
+                    canvas.drawLine(cx, s * 0.46f, cx, s * 0.78f, stroke)
+                }
+                CustomKind.CN_SHENZHEN -> {
+                    // 深圳：翡翠绿底 + 白色外半弧与中央横贯轨道线
+                    fill.color = 0xFF00A859.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.09f
+                    canvas.drawArc(RectF(s * 0.24f, s * 0.24f, s * 0.76f, s * 0.76f), 205f, 130f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.24f, s * 0.24f, s * 0.76f, s * 0.76f), 25f, 130f, false, stroke)
+                    canvas.drawLine(s * 0.20f, cy, s * 0.80f, cy, stroke)
+                }
+                CustomKind.CN_NANJING -> {
+                    // 南京：梅花红底 + 极简五瓣梅花几何标
+                    fill.color = 0xFFD6001C.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    fill.color = Color.WHITE
+                    val orbit = s * 0.19f
+                    val petalR = s * 0.115f
+                    for (k in 0 until 5) {
+                        val rad = Math.toRadians(-90.0 + k * 72.0)
+                        val px = cx + (kotlin.math.cos(rad) * orbit).toFloat()
+                        val py = cy + (kotlin.math.sin(rad) * orbit).toFloat()
+                        canvas.drawCircle(px, py, petalR, fill)
+                    }
+                    fill.color = 0xFFD6001C.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.105f, fill)
+                    fill.color = Color.WHITE
+                    canvas.drawCircle(cx, cy, s * 0.045f, fill)
+                }
+                CustomKind.CN_CHONGQING -> {
+                    // 重庆：山城绿底 + 白色圆环与明黄斜穿单轨
+                    fill.color = 0xFF007A33.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawArc(RectF(s * 0.22f, s * 0.22f, s * 0.78f, s * 0.78f), 40f, 280f, false, stroke)
+                    stroke.color = 0xFFF4DA40.toInt()
+                    stroke.strokeWidth = s * 0.095f
+                    canvas.drawLine(s * 0.20f, s * 0.68f, s * 0.80f, s * 0.32f, stroke)
+                }
+                CustomKind.CN_CHENGDU -> {
+                    // 成都：天府蓝底 + 白色双流线波浪 + 翡翠绿点
+                    fill.color = 0xFF0072CE.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawArc(RectF(s * 0.18f, s * 0.24f, s * 0.62f, s * 0.62f), 190f, 160f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.38f, s * 0.38f, s * 0.82f, s * 0.76f), 10f, 160f, false, stroke)
+                    fill.color = 0xFF00A859.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.075f, fill)
+                }
+                CustomKind.CN_HANGZHOU -> {
+                    // 杭州：杭铁红底 + 西湖双拱桥流线
+                    fill.color = 0xFFD71920.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawArc(RectF(s * 0.18f, s * 0.32f, s * 0.54f, s * 0.76f), 180f, 180f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.46f, s * 0.32f, s * 0.82f, s * 0.76f), 180f, 180f, false, stroke)
+                    canvas.drawLine(s * 0.20f, s * 0.68f, s * 0.80f, s * 0.68f, stroke)
+                }
+                CustomKind.CN_WUHAN -> {
+                    // 武汉：江城蓝底 + 两江双峰折线轨
+                    fill.color = 0xFF0078C8.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    val p = Path().apply {
+                        moveTo(s * 0.20f, s * 0.34f)
+                        lineTo(s * 0.35f, s * 0.68f)
+                        lineTo(cx, s * 0.42f)
+                        lineTo(s * 0.65f, s * 0.68f)
+                        lineTo(s * 0.80f, s * 0.34f)
+                    }
+                    canvas.drawPath(p, stroke)
+                }
+                CustomKind.CN_XIAN -> {
+                    // 西安：古都朱红底 + 城门双拱轮廓
+                    fill.color = 0xFFB81C22.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawLine(s * 0.22f, s * 0.34f, s * 0.78f, s * 0.34f, stroke)
+                    canvas.drawArc(RectF(s * 0.28f, s * 0.44f, s * 0.72f, s * 0.86f), 180f, 180f, false, stroke)
+                    canvas.drawLine(s * 0.28f, s * 0.65f, s * 0.28f, s * 0.72f, stroke)
+                    canvas.drawLine(s * 0.72f, s * 0.65f, s * 0.72f, s * 0.72f, stroke)
+                }
+                CustomKind.CN_SUZHOU -> {
+                    // 苏州：园林绿底 + 对称双环花窗
+                    fill.color = 0xFF008C45.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.08f
+                    canvas.drawCircle(s * 0.40f, s * 0.42f, s * 0.16f, stroke)
+                    canvas.drawCircle(s * 0.60f, s * 0.58f, s * 0.16f, stroke)
+                }
+                CustomKind.CN_TIANJIN -> {
+                    // 天津：津门红底 + 海河双环交汇
+                    fill.color = 0xFFDA291C.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawCircle(cx, s * 0.42f, s * 0.20f, stroke)
+                    canvas.drawLine(s * 0.24f, s * 0.72f, s * 0.76f, s * 0.72f, stroke)
+                }
+                CustomKind.CN_CHANGSHA -> {
+                    // 长沙：星城红底 + 极简星芒轨道标
+                    fill.color = 0xFFE60012.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawLine(cx, s * 0.22f, cx, s * 0.78f, stroke)
+                    canvas.drawLine(s * 0.24f, s * 0.36f, s * 0.76f, s * 0.64f, stroke)
+                    canvas.drawLine(s * 0.76f, s * 0.36f, s * 0.24f, s * 0.64f, stroke)
+                }
+                CustomKind.CN_ZHENGZHOU -> {
+                    // 郑州：中原红底 + 十字枢纽双轨
+                    fill.color = 0xFFDF0024.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawLine(s * 0.24f, cy, s * 0.76f, cy, stroke)
+                    canvas.drawLine(cx, s * 0.24f, cx, s * 0.76f, stroke)
+                    canvas.drawCircle(cx, cy, s * 0.12f, stroke)
+                }
+                CustomKind.CN_QINGDAO -> {
+                    // 青岛：海湾绿底 + 圆环浪尾
+                    fill.color = 0xFF00843D.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawCircle(cx, cy, s * 0.24f, stroke)
+                    canvas.drawLine(s * 0.56f, s * 0.56f, s * 0.76f, s * 0.76f, stroke)
+                }
+                CustomKind.CN_XIAMEN -> {
+                    // 厦门：鹭岛蓝底 + 展翅海鸥双弧
+                    fill.color = 0xFF0066B3.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.09f
+                    canvas.drawArc(RectF(s * 0.16f, s * 0.36f, s * 0.52f, s * 0.72f), 200f, 140f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.48f, s * 0.36f, s * 0.84f, s * 0.72f), 200f, 140f, false, stroke)
+                }
+                CustomKind.CN_HEFEI -> {
+                    // 合肥：徽派红底 + 对称双轨拱
+                    fill.color = 0xFFD71920.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.085f
+                    canvas.drawLine(s * 0.32f, s * 0.26f, s * 0.32f, s * 0.74f, stroke)
+                    canvas.drawLine(s * 0.68f, s * 0.26f, s * 0.68f, s * 0.74f, stroke)
+                    canvas.drawArc(RectF(s * 0.32f, s * 0.38f, s * 0.68f, s * 0.68f), 180f, 180f, false, stroke)
+                }
+                CustomKind.CN_NINGBO -> {
+                    // 宁波：港城蓝底 + 海波三叠弧
+                    fill.color = 0xFF0070BD.toInt()
+                    canvas.drawCircle(cx, cy, s * 0.49f, fill)
+                    stroke.color = Color.WHITE
+                    stroke.strokeWidth = s * 0.08f
+                    canvas.drawArc(RectF(s * 0.24f, s * 0.22f, s * 0.76f, s * 0.50f), 200f, 140f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.20f, s * 0.38f, s * 0.80f, s * 0.66f), 200f, 140f, false, stroke)
+                    canvas.drawArc(RectF(s * 0.26f, s * 0.54f, s * 0.74f, s * 0.82f), 200f, 140f, false, stroke)
                 }
                 CustomKind.TRAIN_GLYPH -> drawTrainGlyph(lineColor, isLightLine)
             }

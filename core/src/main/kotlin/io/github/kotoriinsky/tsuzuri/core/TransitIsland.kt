@@ -314,6 +314,41 @@ object TransitIsland {
     fun metroProviderIconPackage(provider: String, nativePkg: String = ""): String =
         metroProviderPackage(provider, nativePkg)
 
+    /**
+     * 国内地铁广播未显式传 cityId 时，按站名、特色线路名与跳转 URI 轻量推断内地城市键，
+     * 用于渲染对应城市地铁几何徽章（未命中时返回空字符串，自动回退通用地铁列车徽章）。
+     */
+    fun inferDomesticCityId(
+        explicitCity: String,
+        station: String,
+        lines: String,
+        intentUri: String = "",
+    ): String {
+        if (explicitCity.isNotBlank()) return explicitCity.trim().lowercase()
+        val hay = "$station $lines $intentUri"
+        return when {
+            hay.contains("南京") || hay.contains("S1号线") || hay.contains("S3号线") || hay.contains("S8号线") -> "nanjing"
+            hay.contains("广州") || hay.contains("APM") || hay.contains("广佛") || hay.contains("珠江新城") || hay.contains("体育西") -> "guangzhou"
+            hay.contains("北京") || hay.contains("西二旗") || hay.contains("昌平线") || hay.contains("亦庄线") || hay.contains("房山线") || hay.contains("大兴") -> "beijing"
+            hay.contains("上海") || hay.contains("人民广场") || hay.contains("徐家汇") || hay.contains("陆家嘴") || hay.contains("浦江线") || hay.contains("磁浮") -> "shanghai"
+            hay.contains("深圳") || hay.contains("车公庙") || hay.contains("福田") || hay.contains("前海湾") || hay.contains("宝安中心") -> "shenzhen"
+            hay.contains("重庆") || hay.contains("李子坝") || hay.contains("较场口") || hay.contains("观音桥") -> "chongqing"
+            hay.contains("成都") || hay.contains("春熙路") || hay.contains("天府广场") || hay.contains("犀浦") -> "chengdu"
+            hay.contains("杭州") || hay.contains("凤起路") || hay.contains("武林广场") || hay.contains("钱江世纪城") -> "hangzhou"
+            hay.contains("武汉") || hay.contains("光谷") || hay.contains("江汉路") || hay.contains("阳逻线") -> "wuhan"
+            hay.contains("西安") || hay.contains("钟楼") || hay.contains("小寨") -> "xian"
+            hay.contains("苏州") || hay.contains("东方之门") -> "suzhou"
+            hay.contains("天津") || hay.contains("津滨") -> "tianjin"
+            hay.contains("长沙") || hay.contains("五一广场") -> "changsha"
+            hay.contains("郑州") || hay.contains("二七广场") -> "zhengzhou"
+            hay.contains("青岛") || hay.contains("五四广场") -> "qingdao"
+            hay.contains("厦门") -> "xiamen"
+            hay.contains("合肥") -> "hefei"
+            hay.contains("宁波") -> "ningbo"
+            else -> ""
+        }
+    }
+
     private fun buildCapsule(combined: String, fallbackTitle: String): String {
         ARRIVING_REGEX.find(combined)?.let { return it.value.take(6) }
         STOPS_LEFT_REGEX.find(combined)?.let { m ->
