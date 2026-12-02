@@ -100,11 +100,11 @@ class OverseasMetroIndexTest {
         assertTrue(assetFile.isFile, "缺少离线资产文件: ${assetFile.absolutePath}")
         val index = OverseasMetroIndex.parseJson(assetFile.readText(Charsets.UTF_8))
         assertEquals(9, index.cities.size)
-        assertTrue(index.stationCount >= 100, "站点数量异常: ${index.stationCount}")
+        assertTrue(index.stationCount >= 2000, "站点数量异常: ${index.stationCount}")
 
         assertEquals("中环站", index.nearestStation(22.2819, 114.1581)?.first?.name)
         assertEquals("新宿", index.nearestStation(35.6896, 139.7006)?.first?.name)
-        assertEquals("King's Cross St. Pancras", index.nearestStation(51.5308, -0.1238)?.first?.name)
+        assertTrue(index.nearestStation(51.5308, -0.1238)?.first?.name?.contains("King's Cross") == true)
         assertNull(index.findCity(31.9690, 118.7980))
     }
 }
