@@ -70,6 +70,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private const val BASE_NAV_ID = 0x547400
     private const val METRO_ISLAND_ID = 0x5474FF
     private const val METRO_AUTO_EXPIRE_MS = 20L * 60L * 1000L
+    private const val CAPSULE_TEXT_SIZE_SP = 14f
+    private const val MARQUEE_GAP = "     "
 
     private val main = Handler(Looper.getMainLooper())
     private val nextNavId = AtomicInteger(BASE_NAV_ID)
@@ -249,7 +251,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 "textInfo",
                 JSONObject()
                     .put("title", spec.capsuleText)
-                    .put("narrowFont", true),
+                    .put("narrowFont", false),
             )
 
         val smallIsland = JSONObject().put("picInfo", picObj)
@@ -308,6 +310,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .build()
 
         runCatching { nm.notify(islandId, notif) }
+            .onSuccess { scheduleCapsuleMarquee(host, "", spec.capsuleText) }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送导航超级岛失败", it) }
     }
 
@@ -456,6 +459,12 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁乘车码岛失败", it) }
     }
 
+    private data class MarqueeState(
+        val fullText: String,
+        val targetSizePx: Float,
+        val animator: ValueAnimator?,
+    )
+
     private fun scheduleCapsuleMarquee(host: Context, leftText: String, rightText: String) {
         val density = host.resources.displayMetrics.density
         val leftMaxPx = (56f * density).toInt()
@@ -485,19 +494,31 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 val raw = tv.text?.toString()?.trim().orEmpty()
                 if (raw.isEmpty()) return@walkTextViews
                 val cleanRaw = raw.trimEnd('…', '.')
+                val prevState = tv.tag as? MarqueeState
                 val (fullText, limitPx) = when {
-                    raw == leftText || (cleanRaw.length >= 2 && leftText.startsWith(cleanRaw)) -> leftText to leftMaxPx
-                    raw == rightText || (cleanRaw.length >= 2 && rightText.startsWith(cleanRaw)) -> rightText to rightMaxPx
+                    leftText.isNotEmpty() && matchesCapsuleText(raw, cleanRaw, prevState?.fullText, leftText) ->
+                        leftText to leftMaxPx
+                    rightText.isNotEmpty() && matchesCapsuleText(raw, cleanRaw, prevState?.fullText, rightText) ->
+                        rightText to rightMaxPx
                     else -> return@walkTextViews
                 }
-                if (raw != fullText) {
-                    tv.text = fullText
-                }
-                // 关闭系统自动缩字，保持固定最大号胶囊字号（14sp），超宽部分交给平滑滚动展示
-                runCatching { tv.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE) }
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                val measured = tv.paint.measureText(fullText)
-                if (measured > limitPx) {
+
+                val beforePx = tv.textSize
+                val beforeScaleX = tv.textScaleX
+                val targetPx = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP,
+                    CAPSULE_TEXT_SIZE_SP,
+                    tv.resources.displayMetrics,
+                )
+                enforceCapsuleFontSize(tv, targetPx)
+
+                val singlePx = tv.paint.measureText(fullText)
+                if (singlePx > limitPx) {
+                    val loopText = "$fullText$MARQUEE_GAP$fullText"
+                    val cyclePx = tv.paint.measureText("$fullText$MARQUEE_GAP").toInt().coerceAtLeast(1)
+                    if (tv.text?.toString() != loopText) {
+                        tv.text = loopText
+                    }
                     tv.maxWidth = limitPx
                     tv.isSingleLine = true
                     tv.setHorizontallyScrolling(true)
@@ -505,33 +526,75 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     tv.isHorizontalFadingEdgeEnabled = true
                     tv.setFadingEdgeLength(fadePx)
                     tv.requestLayout()
-                    startSmoothScroll(tv, (measured - limitPx).toInt() + (6 * tv.resources.displayMetrics.density).toInt())
+                    startSeamlessLoopScroll(tv, fullText, cyclePx, targetPx)
                     matched++
+                    hookCtx?.log(
+                        Log.INFO,
+                        "$TAG: 胶囊循环滚动 text=$fullText beforePx=${beforePx.toInt()} targetPx=${targetPx.toInt()} textScaleX=$beforeScaleX viewScaleX=${tv.scaleX} singlePx=${singlePx.toInt()} limitPx=$limitPx cyclePx=$cyclePx",
+                    )
+                } else {
+                    prevState?.animator?.cancel()
+                    if (tv.scrollX != 0) tv.scrollTo(0, 0)
+                    if (tv.text?.toString() != fullText || tv.text !is String) {
+                        tv.text = fullText
+                    }
+                    tv.tag = MarqueeState(fullText, targetPx, null)
                 }
             }
         }
         if (matched > 0) {
-            hookCtx?.log(Log.INFO, "$TAG: 已启用胶囊跑马灯 matched=$matched left=$leftText right=$rightText")
+            hookCtx?.log(Log.INFO, "$TAG: 已启用胶囊循环滚动 matched=$matched left=$leftText right=$rightText")
         }
+    }
+
+    private fun matchesCapsuleText(
+        raw: String,
+        cleanRaw: String,
+        prevFullText: String?,
+        target: String,
+    ): Boolean =
+        raw == target ||
+            prevFullText == target ||
+            raw.startsWith("$target$MARQUEE_GAP") ||
+            (cleanRaw.length >= 2 && target.startsWith(cleanRaw))
+
+    private fun enforceCapsuleFontSize(tv: TextView, targetPx: Float) {
+        runCatching { tv.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE) }
+        if (kotlin.math.abs(tv.textSize - targetPx) > 0.5f) {
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, targetPx)
+        }
+        if (tv.textScaleX != 1f) tv.textScaleX = 1f
+        if (tv.scaleX != 1f) tv.scaleX = 1f
+        if (tv.scaleY != 1f) tv.scaleY = 1f
     }
 
     /**
      * 超级岛窗口为 FLAG_NOT_FOCUSABLE，系统 TextView.MARQUEE 因 hasWindowFocus()==false 不会启动。
-     * 改用 ValueAnimator 驱动 scrollTo 实现不依赖窗口焦点的平滑往返滚动，视图脱离时自动停止。
+     * 改用「双份拼接 + ValueAnimator(RESTART) 驱动 scrollTo」实现不依赖窗口焦点的单向无缝循环滚动，
+     * 每帧同时守护 14sp 字号不被系统缩回小号，视图脱离时自动停止。
      */
-    private fun startSmoothScroll(tv: TextView, overflowPx: Int) {
-        if (overflowPx <= 4) return
-        val existing = tv.tag as? ValueAnimator
-        if (existing != null && existing.isRunning) return
-        existing?.cancel()
+    private fun startSeamlessLoopScroll(
+        tv: TextView,
+        fullText: String,
+        cyclePx: Int,
+        targetPx: Float,
+    ) {
+        if (cyclePx <= 4) return
+        val existing = tv.tag as? MarqueeState
+        if (existing != null && existing.fullText == fullText && existing.animator?.isRunning == true) {
+            enforceCapsuleFontSize(tv, targetPx)
+            return
+        }
+        existing?.animator?.cancel()
+        tv.scrollTo(0, 0)
 
-        val pxPerSec = 28f * tv.resources.displayMetrics.density
-        val moveMs = ((overflowPx / pxPerSec) * 1000f).toLong().coerceIn(900L, 4500L)
-        val anim = ValueAnimator.ofInt(0, overflowPx).apply {
+        val pxPerSec = 32f * tv.resources.displayMetrics.density
+        val moveMs = ((cyclePx / pxPerSec) * 1000f).toLong().coerceIn(1800L, 9000L)
+        val anim = ValueAnimator.ofInt(0, cyclePx).apply {
             duration = moveMs
-            startDelay = 900L
+            startDelay = 800L
             repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
+            repeatMode = ValueAnimator.RESTART
             interpolator = LinearInterpolator()
             addUpdateListener { a ->
                 if (!tv.isAttachedToWindow) {
@@ -539,10 +602,11 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     tv.scrollTo(0, 0)
                     return@addUpdateListener
                 }
+                enforceCapsuleFontSize(tv, targetPx)
                 tv.scrollTo(a.animatedValue as Int, 0)
             }
         }
-        tv.tag = anim
+        tv.tag = MarqueeState(fullText, targetPx, anim)
         anim.start()
     }
 
