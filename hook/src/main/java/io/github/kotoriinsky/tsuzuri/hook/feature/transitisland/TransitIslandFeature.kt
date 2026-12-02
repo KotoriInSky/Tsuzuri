@@ -321,6 +321,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         lines: String,
         lineItems: List<TransitIsland.LineBadge>,
         detail: String,
+        reminderOnly: Boolean = false,
     ) {
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(nm)
@@ -329,10 +330,19 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             Keys.pref(Catalog.TRANSIT_ISLAND, TransitIsland.PREF_METRO_PROVIDER),
             TransitIsland.DEFAULT_PROVIDER,
         ) ?: TransitIsland.DEFAULT_PROVIDER
-        val providerPkg = TransitIsland.metroProviderPackage(provider, lastMetroNativePkg)
+        val providerPkg = if (reminderOnly) host.packageName else TransitIsland.metroProviderPackage(provider, lastMetroNativePkg)
         val iconPkg = TransitIsland.metroProviderIconPackage(provider, lastMetroNativePkg)
-        val icon = resolveAppIcon(host, iconPkg)
-        val appBitmap = resolveAppBitmap(host, iconPkg)
+        val primaryColorHex = lineItems.firstOrNull()?.color ?: "#1677FF"
+        val appBitmap = if (reminderOnly) {
+            renderMetroBadgeBitmap(host.resources.displayMetrics.density, primaryColorHex)
+        } else {
+            resolveAppBitmap(host, iconPkg)
+        }
+        val icon = if (reminderOnly && appBitmap != null) {
+            Icon.createWithBitmap(appBitmap)
+        } else {
+            resolveAppIcon(host, iconPkg)
+        }
         val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO).put("picDark", PIC_METRO)
         val rightCapsule = TransitIsland.compactCapsuleLines(lines)
         val cardSubtitle = lines.ifBlank { detail }
@@ -358,26 +368,31 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val closePi = buildBtnPendingIntent(host, METRO_ISLAND_ID * 2 + 1, OP_CLOSE_METRO)
 
         val actionBundle = Bundle().apply {
-            putParcelable(ACTION_METRO_OPEN, Notification.Action.Builder(null, "亮码", openPi).build())
+            if (!reminderOnly) {
+                putParcelable(ACTION_METRO_OPEN, Notification.Action.Builder(null, "亮码", openPi).build())
+            }
             putParcelable(ACTION_METRO_CLOSE, Notification.Action.Builder(null, "关闭", closePi).build())
         }
-        val btnArr = JSONArray()
-            .put(
-                JSONObject()
-                    .put("type", 0)
-                    .put("action", ACTION_METRO_OPEN)
-                    .put("actionTitle", "亮码")
-                    .put("actionBgColor", "#1677FF")
-                    .put("actionBgColorDark", "#1677FF")
-                    .put("actionTitleColor", "#FFFFFF")
-                    .put("actionTitleColorDark", "#FFFFFF"),
-            )
-            .put(
+        val btnArr = JSONArray().apply {
+            if (!reminderOnly) {
+                put(
+                    JSONObject()
+                        .put("type", 0)
+                        .put("action", ACTION_METRO_OPEN)
+                        .put("actionTitle", "亮码")
+                        .put("actionBgColor", "#1677FF")
+                        .put("actionBgColorDark", "#1677FF")
+                        .put("actionTitleColor", "#FFFFFF")
+                        .put("actionTitleColorDark", "#FFFFFF"),
+                )
+            }
+            put(
                 JSONObject()
                     .put("type", 0)
                     .put("action", ACTION_METRO_CLOSE)
                     .put("actionTitle", "关闭"),
             )
+        }
 
         val param = JSONObject()
             .put("protocol", 1)
@@ -419,6 +434,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             appBitmap = appBitmap,
             openPi = openPi,
             closePi = closePi,
+            reminderOnly = reminderOnly,
         )
 
         val pics = Bundle().apply { putParcelable(PIC_METRO, icon) }
@@ -440,7 +456,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .setSmallIcon(icon)
             .setContentTitle(station)
             .setContentText(cardSubtitle)
-            .setContentIntent(openPi)
+            .setContentIntent(if (reminderOnly) closePi else openPi)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
             .setExtras(focusExtras)
@@ -450,14 +466,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .onSuccess {
                 main.removeCallbacks(metroExpireRunnable)
                 main.postDelayed(metroExpireRunnable, METRO_AUTO_EXPIRE_MS)
-                // 大岛弹出后与缩回胶囊后各巡检一次，对超长站名/线路 TextView 启用原生跑马灯并限定短岛最大宽
+                // 大岛弹出后与缩回胶囊后各巡检一次，对超长站名/线路 TextView 启用循环滚动并锁定 14sp 字号
                 scheduleCapsuleMarquee(host, station, rightCapsule)
                 hookCtx?.log(
                     Log.INFO,
-                    "$TAG: 已挂出地铁乘车码岛 station=$station badges=${lineItems.size} customRv=${customExpandRv != null} provider=$provider",
+                    "$TAG: 已挂出地铁岛 station=$station badges=${lineItems.size} reminderOnly=$reminderOnly customRv=${customExpandRv != null} provider=$provider",
                 )
             }
-            .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁乘车码岛失败", it) }
+            .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁岛失败", it) }
     }
 
     private data class MarqueeState(
@@ -656,6 +672,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         appBitmap: Bitmap?,
         openPi: PendingIntent,
         closePi: PendingIntent,
+        reminderOnly: Boolean = false,
     ): RemoteViews? = runCatching {
         val modPkg = "io.github.kotoriinsky.tsuzuri"
         val modCtx = host.createPackageContext(modPkg, Context.CONTEXT_IGNORE_SECURITY)
@@ -681,12 +698,41 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         } else {
             rv.setViewVisibility(stripId, View.GONE)
         }
-        rv.setOnClickPendingIntent(btnOpenId, openPi)
+        if (reminderOnly) {
+            rv.setViewVisibility(btnOpenId, View.GONE)
+        } else {
+            rv.setViewVisibility(btnOpenId, View.VISIBLE)
+            rv.setOnClickPendingIntent(btnOpenId, openPi)
+        }
         rv.setOnClickPendingIntent(btnCloseId, closePi)
         rv
     }.onFailure {
         hookCtx?.log(Log.WARN, "$TAG: 构造方案 B 展开态 RemoteViews 失败，退回官方模板", it)
     }.getOrNull()
+
+    /** 海外纯提醒模式用的矢量地铁圆角徽章图标（随首条线路官方色着色）。 */
+    private fun renderMetroBadgeBitmap(density: Float, colorHex: String): Bitmap {
+        val size = (28f * density.coerceAtLeast(2f)).toInt()
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val hex = TransitIsland.resolveAccentColor(colorHex)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = runCatching { Color.parseColor(hex) }.getOrDefault(0xFF1677FF.toInt())
+        }
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f, bgPaint)
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (TransitIsland.isLightHexColor(hex)) 0xFF111111.toInt() else Color.WHITE
+            textSize = size * 0.56f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = textPaint.fontMetrics
+        val baseline = size / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText("M", size / 2f, baseline, textPaint)
+        return bmp
+    }
 
     /** 用 Canvas 矢量高清绘制横排多色地铁线路圆角胶囊条。 */
     private fun renderLineBadgesStrip(density: Float, items: List<TransitIsland.LineBadge>): Bitmap {
@@ -738,7 +784,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     if (intent.action != TransitIsland.ACTION_METRO_EVENT) return
                     val sender = runCatching { sentFromPackage }.getOrNull()
                     if (sender != null && sender != ScopeTarget.PERSONAL_ASSISTANT.packageName &&
-                        sender != ScopeTarget.SYSTEM_UI.packageName
+                        sender != ScopeTarget.SYSTEM_UI.packageName &&
+                        sender != "android"
                     ) {
                         return
                     }
@@ -764,11 +811,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         fallbackLines = lines,
                         fallbackColor = lineColor,
                     )
+                    val topic = intent.getStringExtra(TransitIsland.EXTRA_METRO_TOPIC).orEmpty().trim()
+                    val reminderOnly = topic == TransitIsland.TOPIC_METRO_OVERSEAS
                     val detail = intent.getStringExtra(TransitIsland.EXTRA_METRO_DETAIL)
-                        ?.takeIf { it.isNotBlank() } ?: "点击快速亮码进出站"
+                        ?.takeIf { it.isNotBlank() } ?: if (reminderOnly) "附近地铁站" else "点击快速亮码进出站"
                     lastMetroIntentUri = intent.getStringExtra(TransitIsland.EXTRA_METRO_INTENT_URI).orEmpty().trim()
                     lastMetroNativePkg = intent.getStringExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG).orEmpty().trim()
-                    postMetroIsland(host, station, lines, lineItems, detail)
+                    postMetroIsland(host, station, lines, lineItems, detail, reminderOnly = reminderOnly)
                 }
             }
             runCatching {
