@@ -1,0 +1,140 @@
+name: Release
+
+# 触发方式：
+#   1) 推送 v* 标签（如 v1.0.0）自动构建并发布 GitHub Release；
+#   2) 在 Actions 页面手动点击 "Run workflow"（可为已有标签补发或重发 Release）。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 Git 标签（如 v1.0.0）'
+        required: true
+        type: string
+      allow_unsigned:
+        description: '允许未配置正式签名时以 debug 签名发布（仅测试，不建议勾选）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: 构建、校验并发布 Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: 确定发布标签
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "目标标签：${TAG}（版本号 ${VERSION}）"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: 校验标签与 libs.versions.toml 版本一致
+        run: |
+          TOML_VER="$(awk -F'"' '/^tsuzuri[[:space:]]*=/ { print $2; exit }' gradle/libs.versions.toml)"
+          TAG_VER="${{ steps.meta.outputs.version }}"
+          echo "libs.versions.toml: ${TOML_VER}, tag: ${TAG_VER}"
+          if [ "${TOML_VER}" != "${TAG_VER}" ]; then
+            echo "::error::标签版本 (${TAG_VER}) 与 gradle/libs.versions.toml (${TOML_VER}) 不一致，中止发布。"
+            exit 1
+          fi
+
+      - name: 装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: 装 Android SDK（platforms;android-37.0 / build-tools;37.0.0）
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-37.0 build-tools;37.0.0 platform-tools'
+
+      - name: 准备正式发布签名
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.FP_KEYSTORE_BASE64 }}
+          KEYSTORE_ALIAS: ${{ secrets.FP_KEYSTORE_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.FP_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "${KEYSTORE_B64}" ] && [ -n "${KEYSTORE_ALIAS}" ] && [ -n "${KEYSTORE_PASSWORD}" ]; then
+            KS_PATH="${RUNNER_TEMP}/tsuzuri-release.jks"
+            printf '%s' "${KEYSTORE_B64}" | tr -d '[:space:]' | base64 --decode > "${KS_PATH}"
+            chmod 600 "${KS_PATH}"
+            echo "FP_KEYSTORE_PATH=${KS_PATH}" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "已解码正式发布 keystore。"
+          elif [ "${{ github.event.inputs.allow_unsigned }}" = "true" ]; then
+            echo "::warning::未配置正式签名 Secrets，已按 allow_unsigned=true 回落 debug 签名。"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::缺少正式签名 Secrets（FP_KEYSTORE_BASE64 / FP_KEYSTORE_ALIAS / FP_KEYSTORE_PASSWORD），按发布规范禁止将 debug 签名的 release 包对外分发。请在仓库 Settings → Secrets and variables → Actions 中配置。"
+            exit 1
+          fi
+
+      - name: 测试、文案检查与双包构建
+        env:
+          FP_KEYSTORE_ALIAS: ${{ secrets.FP_KEYSTORE_ALIAS }}
+          FP_KEYSTORE_PASSWORD: ${{ secrets.FP_KEYSTORE_PASSWORD }}
+        run: ./gradlew --no-daemon --stacktrace :core:test :ui:verifyStringKeys :app:assembleDebug :app:assembleRelease
+
+      - name: 产物校验（元数据 / dex 预算 / 入口类 / 版本同源）
+        run: bash tools/verify-release.sh
+
+      - name: 整理发布产物与校验和
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/Tsuzuri-${TAG}-release.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/Tsuzuri-${TAG}-debug.apk"
+          (cd dist && sha256sum "Tsuzuri-${TAG}-release.apk" "Tsuzuri-${TAG}-debug.apk" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: 提取 CHANGELOG 发布说明
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          awk -v v="$VER" '
+            $0 ~ "^## \\[" v "\\]" { inside = 1; next }
+            inside && /^## \[/ { exit }
+            inside { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "详见仓库 [CHANGELOG.md](CHANGELOG.md)。" > release-notes.md
+          fi
+          echo "=== Release Notes ==="
+          cat release-notes.md
+
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Tsuzuri ${{ steps.meta.outputs.tag }}
+          body_path: release-notes.md
+          generate_release_notes: false
+          files: |
+            dist/Tsuzuri-${{ steps.meta.outputs.tag }}-release.apk
+            dist/Tsuzuri-${{ steps.meta.outputs.tag }}-debug.apk
+            dist/SHA256SUMS.txt
+
+      - name: 清理临时 keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/tsuzuri-release.jks"
