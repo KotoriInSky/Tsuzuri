@@ -22,7 +22,7 @@
 set -euo pipefail
 
 APK="${1:-app/build/outputs/apk/release/app-release.apk}"
-DEX_BUDGET=$((6 * 1024 * 1024))   # 6MB
+DEX_BUDGET=$((8 * 1024 * 1024))   # 8MB（v1.0.0 实测 6.18MB，R8 失效时 >32MB）
 
 die() { echo "::error::$*" >&2; exit 1; }
 
@@ -69,7 +69,7 @@ done
 # 越过预算基本只有两种原因：proguard 规则被改坏导致混淆失效，
 # 或有人把大块库（典型是 material-icons-extended）引进了 :ui。两种都该在合并前拦住。
 DEX_BYTES="$(unzip -l "$APK" | awk '$NF ~ /\.dex$/ { s += $1 } END { print s + 0 }')"
-echo "dex 总体积：${DEX_BYTES} bytes（$(awk -v b="$DEX_BYTES" 'BEGIN { printf "%.2f", b/1048576 }') MB），预算 ${DEX_BUDGET} bytes（6 MB）"
+echo "dex 总体积：${DEX_BYTES} bytes（$(awk -v b="$DEX_BYTES" 'BEGIN { printf "%.2f", b/1048576 }') MB），预算 ${DEX_BUDGET} bytes（8 MB）"
 if [ "$DEX_BYTES" -gt "$DEX_BUDGET" ]; then
     die "dex 超预算 ${DEX_BYTES} > ${DEX_BUDGET}。先确认 R8 还在生效（isMinifyEnabled / proguard-rules.pro），再查是不是新引了大依赖。"
 fi

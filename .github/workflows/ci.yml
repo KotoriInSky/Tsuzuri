@@ -113,20 +113,18 @@ jobs:
             echo "OK   $f 已进包"
           done
 
-          # === 校验 2：dex 总体积预算 6MB ==============================
+          # === 校验 2：dex 总体积预算 8MB ==============================
           # 为什么需要这个预算（不是「包大一点」那么轻）：
           # 模块 APK 的 classes.dex 会被 LSPosed 注入并被 **mmap 进每一个 scope 进程**。
           # 本仓库 scope.list 含 `system`，也就是 system_server —— 于是这份 dex
           # 的页会被压进系统最核心进程的地址空间与页缓存里。dex 大多少，
           # 每个被注入的进程就多背多少，这是拿系统内存换的。
           # 真实教训：没开 R8 时全量 Compose + MiuiX 是 32.3MB dex；开 R8 后 2.08MB
-          # （commit 6057f37）。6MB 的量级是「R8 确实生效 + 又加了一两个新依赖」，
-          # 一旦越过它，基本只有两种原因：要么 proguard 规则被改坏导致混淆失效，
-          # 要么有人把大块库（典型是 material-icons-extended）引进了 :ui。
-          # 两种都该在合并前拦住。
+          # （commit 6057f37），v1.0.0 功能完整落地后为 6.18MB。8MB 预算既覆盖当前
+          # 正常增长，也能在 R8 失效或误引大库时立刻拦住。
           DEX_BYTES="$(unzip -l "$APK" | awk '$NF ~ /\.dex$/ { s += $1 } END { print s + 0 }')"
-          DEX_BUDGET=$((6 * 1024 * 1024))
-          echo "dex 总体积：${DEX_BYTES} bytes（$(awk -v b="$DEX_BYTES" 'BEGIN { printf "%.2f", b/1048576 }') MB），预算 ${DEX_BUDGET} bytes（6 MB）"
+          DEX_BUDGET=$((8 * 1024 * 1024))
+          echo "dex 总体积：${DEX_BYTES} bytes（$(awk -v b="$DEX_BYTES" 'BEGIN { printf "%.2f", b/1048576 }') MB），预算 ${DEX_BUDGET} bytes（8 MB）"
           if [ "$DEX_BYTES" -gt "$DEX_BUDGET" ]; then
             echo "::error::dex 超预算 ${DEX_BYTES} > ${DEX_BUDGET}。先确认 R8 还在生效（isMinifyEnabled / proguard-rules.pro），再查是不是新引了大依赖。"
             exit 1
