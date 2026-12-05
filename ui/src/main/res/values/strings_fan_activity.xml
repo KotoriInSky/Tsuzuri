@@ -46,12 +46,12 @@
     <string name="activity_import_preview">显示名称：%1$s</string>
     <string name="activity_import_add">添加</string>
     <string name="activity_import_remove">移除</string>
-    <string name="activity_import_state_need">请输入活动</string>
+    <string name="activity_import_state_need">输入页面路径</string>
     <string name="activity_import_state_joined">已添加</string>
 
     <!-- ── 校验失败的七条（逐条分开，见文件头注释）──────────────────── -->
-    <string name="activity_import_err_empty">请输入活动</string>
-    <string name="activity_import_err_no_separator">缺少分隔符，请使用「包名/活动类名」</string>
+    <string name="activity_import_err_empty">输入页面路径</string>
+    <string name="activity_import_err_no_separator">格式需为「包名/页面类名」</string>
     <string name="activity_import_err_empty_part">包名与活动类名均不能为空</string>
     <string name="activity_import_err_bad_package">包名不合法</string>
     <string name="activity_import_err_bad_activity">活动名不合法，应为完整的类名</string>

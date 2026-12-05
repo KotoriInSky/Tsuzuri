@@ -48,23 +48,23 @@
     <string name="feature_side_index_title">侧滑索引</string>
     <string name="feature_side_index_summary">边缘滑出字母条，快速找到应用</string>
     <string name="widget_settings_title">完美小部件</string>
-    <string name="widget_settings_summary">桌面与负一屏小部件风格统一、任意拖拽和堆叠</string>
+    <string name="widget_settings_summary">小部件风格统一、跨页拖拽与堆叠</string>
     <string name="statusbar_settings_title">状态栏</string>
-    <string name="statusbar_settings_summary">电池样式、通知图标与截图录屏完美状态栏</string>
+    <string name="statusbar_settings_summary">电池样式、通知图标与纯净状态栏</string>
     <string name="widget_section_pa">负一屏</string>
     <string name="widget_section_desktop">桌面</string>
     <string name="widget_desktop_restart_action">重启桌面使布局生效</string>
-    <string name="widget_desktop_restart_summary">风格统一对已有小部件需重启桌面；拖入负一屏与堆叠秒级热生效</string>
+    <string name="widget_desktop_restart_summary">已有小部件变更需重启桌面生效</string>
     <string name="widget_desktop_restart_done">已重启桌面</string>
-    <string name="widget_desktop_restart_need_root">需要 Root 权限才能自动重启桌面，可手动重启桌面</string>
-    <string name="feature_pa_widget_admission_title">解除 Hyper 小部件尺寸限制</string>
-    <string name="feature_pa_widget_admission_summary">允许添加受尺寸限制的 Hyper 和 Android 小部件</string>
-    <string name="feature_pa_widget_picker_inject_title">添加 Android 小部件</string>
+    <string name="widget_desktop_restart_need_root">无 Root 权限，需手动重启桌面</string>
+    <string name="feature_pa_widget_admission_title">解除尺寸限制</string>
+    <string name="feature_pa_widget_admission_summary">放开负一屏小部件尺寸限制</string>
+    <string name="feature_pa_widget_picker_inject_title">第三方小部件</string>
     <string name="feature_pa_widget_picker_inject_summary">在小部件列表与详情中注入本机小部件</string>
     <string name="feature_widget_style_title">小部件风格</string>
     <string name="feature_widget_style_summary">第三方小部件与系统风格一致</string>
     <string name="feature_desktop_widget_style_title">小部件风格统一</string>
-    <string name="feature_desktop_widget_style_summary">第三方小部件对齐系统网格、尺寸通知与分档圆角（含启动动画）</string>
+    <string name="feature_desktop_widget_style_summary">第三方小部件对齐网格与分档圆角</string>
     <string name="pref_desktop_widget_style_follow_no_word">跟随无字模式</string>
     <string name="pref_desktop_widget_style_follow_no_word_hint">第三方小部件同步遵循桌面的标题隐藏规则</string>
     <string name="pref_desktop_widget_style_unify_scale">统一渲染比例</string>
@@ -72,9 +72,9 @@
     <string name="pref_desktop_widget_style_drag_light">统一拖拽流光</string>
     <string name="pref_desktop_widget_style_drag_light_hint">长按拖动第三方小部件时显示系统同款流光描边</string>
     <string name="feature_desktop_widget_drag_pa_title">任意拖入负一屏</string>
-    <string name="feature_desktop_widget_drag_pa_summary">解除第三方与尺寸限制，支持单部件与堆叠拖入负一屏</string>
+    <string name="feature_desktop_widget_drag_pa_summary">单部件与堆叠均可拖入负一屏</string>
     <string name="feature_desktop_widget_stack_title">任意小部件堆叠</string>
-    <string name="feature_desktop_widget_stack_summary">允许第三方小部件与同尺寸小部件互相堆叠</string>
+    <string name="feature_desktop_widget_stack_summary">同尺寸第三方小部件互相堆叠</string>
     <string name="feature_agg_payment_title">指纹快捷</string>
     <string name="feature_agg_payment_summary">锁屏长按指纹自定义快捷项</string>
     <string name="feature_keep_alive_title">模块保活</string>
@@ -236,7 +236,7 @@
     <string name="app_picker_empty_hint">尝试其他应用名称或包名</string>
     <string name="app_picker_loading_hint">正在读取应用名称与图标</string>
     <string name="app_picker_failed">无法读取应用列表</string>
-    <string name="app_picker_failed_hint">无法读取应用列表，请重试</string>
+    <string name="app_picker_failed_hint">无法读取应用列表</string>
 
     <!-- ── 图标包 ────────────────────────────────────────── -->
     <string name="icon_pack_title">图标包</string>
@@ -251,7 +251,7 @@
     <string name="icon_pack_empty">没有找到图标包</string>
     <string name="icon_pack_empty_hint">安装兼容的图标包后重试</string>
     <string name="icon_pack_failed">无法读取图标包列表</string>
-    <string name="icon_pack_failed_hint">请稍后重试或检查图标包安装状态</string>
+    <string name="icon_pack_failed_hint">检查图标包状态后重试</string>
     <string name="icon_pack_none_action">不套用图标包</string>
     <string name="icon_pack_none_summary">使用应用自带图标</string>
     <string name="icon_pack_none_action_hint">恢复当前面板的应用默认图标</string>
@@ -264,7 +264,7 @@
     <string name="icon_override_pick_for">正在为「%1$s」选择图标</string>
     <string name="icon_override_pick_hint">为当前项目选择图标</string>
     <string name="icon_override_pick_no_pack">未选择图标包</string>
-    <string name="icon_override_pick_no_pack_hint">请先选择图标包</string>
+    <string name="icon_override_pick_no_pack_hint">需先选择图标包</string>
     <string name="icon_override_pick_loading">正在读取图标包</string>
     <string name="icon_override_pick_empty">这个图标包没覆盖任何已装应用</string>
     <string name="icon_override_pick_empty_hint">可更换图标包；部分图标包只提供底板</string>
@@ -547,7 +547,7 @@
     <string name="home_reload_pending">正在重载 %1$d 个进程…</string>
     <string name="home_reload_done">已重载 %1$d 个进程</string>
     <string name="home_reload_none">框架未连接，无法重载</string>
-    <string name="home_reload_unsupported">%1$d 个进程未重载：框架不支持。重启对应进程后生效</string>
+    <string name="home_reload_unsupported">%1$d 个进程不支持热重载，重启后生效</string>
 
     <!-- ══ 设置 ══════════════════════════════════════════ -->
     <string name="settings_interface_title">界面</string>
@@ -624,7 +624,7 @@
     <!-- ══ 加载 / 错误 ══════════════════════════════════ -->
     <string name="state_loading_framework_hint">正在读取框架状态</string>
     <string name="state_framework_error">无法读取框架状态</string>
-    <string name="state_framework_error_hint">请确认 LSPosed 在运行且已启用本模块</string>
+    <string name="state_framework_error_hint">确认 LSPosed 运行并已启用本模块</string>
     <string name="state_action_retry">重试</string>
 
     <!-- ══ 变更日志 ══════════════════════════════════════
@@ -673,11 +673,11 @@
     <string name="pref_freeform_enhance_ephemeral_scope_temp_only">仅新开小窗（保留原有后台）</string>
     <string name="pref_freeform_enhance_ephemeral_scope_all">全部小窗</string>
     <string name="pref_freeform_enhance_mini_long_press_menu">长按迷你小窗弹出浮层</string>
-    <string name="pref_freeform_enhance_mini_long_press_menu_hint">贴合迷你小窗弹出半透明浮层，一键静音、切换大小尺寸或与主屏互换；单击仍保持原生展开</string>
+    <string name="pref_freeform_enhance_mini_long_press_menu_hint">一键静音、切换尺寸或与主屏互换</string>
     <string name="pref_freeform_enhance_mini_double_tap_swap">双击迷你小窗与主屏互换</string>
-    <string name="pref_freeform_enhance_mini_double_tap_swap_hint">双击缩小后的迷你小窗升为全屏，同时把底层全屏应用自动降为小窗；底层为桌面时保持原生全屏</string>
+    <string name="pref_freeform_enhance_mini_double_tap_swap_hint">双击迷你小窗升全屏，原主应用降为小窗</string>
     <string name="pref_freeform_enhance_swap_to_mini">互换后原主应用缩为迷你小窗</string>
-    <string name="pref_freeform_enhance_swap_to_mini_hint">开启后底层全屏应用自动缩成迷你小窗；关闭则保持常规小窗尺寸</string>
+    <string name="pref_freeform_enhance_swap_to_mini_hint">开启缩成迷你小窗，关闭保持常规尺寸</string>
     <!-- 分享排序（share_order，C14） -->
     <string name="feature_share_order_title">分享面板排序</string>
     <string name="feature_share_order_summary">常用应用固定在分享面板最前</string>
@@ -704,9 +704,9 @@
     <string name="feature_context_screen_on_title">临时屏幕常亮</string>
     <string name="feature_context_screen_on_summary">屏幕变暗后轻触，提示临时常亮</string>
     <string name="feature_context_bg_mute_title">后台音频暂停</string>
-    <string name="feature_context_bg_mute_summary">多应用同播时建议暂停后台，停播自动续播</string>
-    <string name="feature_live_updates_island_title">Live Update 适配</string>
-    <string name="feature_live_updates_island_summary">Android 实时活动通知映射到超级岛</string>
+    <string name="feature_context_bg_mute_summary">同播时建议静音后台，停播续播</string>
+    <string name="feature_live_updates_island_title">实时活动上岛</string>
+    <string name="feature_live_updates_island_summary">实时活动通知映射到超级岛</string>
 
     <string name="feature_otp_island_title">验证码上岛</string>
     <string name="feature_otp_island_summary">提取通知验证码，自动复制并上岛展示</string>
@@ -733,7 +733,7 @@
     <string name="transit_overseas_update_action">更新</string>
     <string name="transit_overseas_updating">更新中…</string>
     <string name="transit_overseas_updated">已更新</string>
-    <string name="transit_overseas_update_failed">更新失败，请稍后重试</string>
+    <string name="transit_overseas_update_failed">更新失败，稍后重试</string>
 
     <!-- 完美状态栏（clean_statusbar）：演示模式 + 藏通知图标 -->
     <string name="feature_clean_statusbar_title">完美状态栏</string>
@@ -828,7 +828,7 @@
     <string name="add_item_create_shortcut_added">已添加「%1$s」</string>
     <string name="add_item_create_shortcut_failed">无法添加该快捷方式</string>
     <string name="add_item_added_extras">另加了 %1$d 项快捷方式或页面</string>
-    <string name="add_item_gestures">点一下添加应用 · 长按选择它的快捷方式与页面</string>
+    <string name="add_item_gestures">轻点添加应用 · 长按选快捷方式或页面</string>
     <string name="add_item_manual_link">手动输入链接</string>
     <string name="add_item_manual_activity">手动输入页面</string>
     <string name="fan_items_ring_inner">内圈</string>
@@ -856,13 +856,13 @@
     <string name="activity_import_input_label">应用活动（包名/类名）</string>
     <string name="common_edit">编辑</string>
     <string name="about_feedback">报告问题</string>
-    <string name="external_open_failed">无法打开链接，请检查是否安装了浏览器</string>
+    <string name="external_open_failed">未找到可用浏览器</string>
     <string name="onb_targets_waiting">等待相关系统功能启动</string>
     <string name="onb_targets_loaded">%1$d 个进程已加载</string>
     <string name="onb_action_done">返回首页</string>
     <string name="onb_reload_hint">不重启进程；部分改动需 Root 重启</string>
-    <string name="onb_reload_partial">%1$d 个已重载，%2$d 个未完成；请检查 LSPosed</string>
-    <string name="onb_manager_unavailable">无法打开 LSPosed，请拨号 *#*#5776733#*#* 或在 Root 管理器的模块页打开</string>
+    <string name="onb_reload_partial">%1$d 个已重载，%2$d 个未完成</string>
+    <string name="onb_manager_unavailable">无法打开 LSPosed，可拨号 *#*#5776733#*#* 或从 Root 管理器进入</string>
     <string name="settings_backup_scope">含功能配置、外观与自定义图标</string>
     <string name="settings_restore_confirm">将覆盖 %1$d 项、新增 %2$d 项，其余保留</string>
     <string name="settings_restore_local">已保存，连接 LSPosed 后生效</string>
@@ -877,10 +877,10 @@
     <string name="proactive_portal_hide_title">隐藏多余胶囊</string>
     <string name="proactive_portal_hide_summary">按类型过滤传送门胶囊</string>
     <string name="proactive_portal_hide_count">已隐藏 %1$d 项</string>
-    <string name="config_channel_failed">保存失败，请重试</string>
-    <string name="passcode_rules_import_confirm">导入的 %2$d 条规则将替换当前 %1$d 条规则。</string>
+    <string name="config_channel_failed">保存失败</string>
+    <string name="passcode_rules_import_confirm">导入的 %2$d 条规则将替换当前 %1$d 条规则</string>
     <string name="passcode_rules_import_replace">替换规则</string>
-    <string name="passcode_rules_test_incomplete">请先填写匹配表达式与打开目标</string>
+    <string name="passcode_rules_test_incomplete">需填写匹配表达式与打开目标</string>
     <string name="passcode_rules_test_empty">输入样本文本查看匹配结果</string>
     <string name="passcode_rules_test_miss">当前规则未命中样本文本</string>
     <string name="passcode_rules_test_disabled">规则已停用，当前不会匹配</string>
@@ -996,9 +996,9 @@
     <string name="setup_action_root_restart">Root 重启</string>
     <string name="setup_action_root_restart_hint">结束目标进程，由系统重新拉起</string>
     <string name="setup_root_confirm_title">重启目标进程？</string>
-    <string name="setup_root_confirm_body">将结束 %1$d 个进程，系统界面会短暂黑屏。</string>
+    <string name="setup_root_confirm_body">将结束 %1$d 个进程，系统界面会短暂黑屏</string>
     <string name="setup_root_restarted">已重启 %1$d 个进程</string>
-    <string name="setup_root_failed">重启失败，请检查 Root 授权</string>
+    <string name="setup_root_failed">重启失败，检查 Root 授权</string>
     <string name="setup_reload_done">已重载 %1$d 个进程</string>
     <string name="setup_reload_partial">重载 %1$d 个成功，%2$d 个未完成</string>
     <string name="setup_reload_none">没有正在运行的目标进程</string>
@@ -1014,7 +1014,7 @@
     <string name="feature_global_recognition_title">全局识别</string>
     <string name="feature_global_recognition_summary">控制中心磁贴一键识别整屏文字和图片</string>
     <string name="feature_onnx_ocr_title">多语种 OCR</string>
-    <string name="feature_onnx_ocr_summary">基于 PaddleOCRv6 识别 50 语种</string>
+    <string name="feature_onnx_ocr_summary">离线识别 50 语种</string>
     <string name="global_recognition_tile">全局识别</string>
     <string name="global_recognition_shortcut">全局识别</string>
     <string name="feature_pickup_island_title">取码上岛</string>
@@ -1065,11 +1065,11 @@
     <string name="pref_screen_image_object_to_xiaoai">识物交给超级小爱</string>
     <string name="pref_screen_image_object_to_xiaoai_hint">点「识物」时改由超级小爱识别</string>
     <string name="pref_screen_image_qr_decode">本地解码二维码直达</string>
-    <string name="pref_screen_image_qr_decode_hint">图片含二维码时在卡片上方显示直达与复制条，接入内置平台规则，纯本地不联网</string>
+    <string name="pref_screen_image_qr_decode_hint">本地解析图中二维码，一键直达或复制</string>
     <string name="pref_global_recognition_qr_decode">自动解码屏幕二维码</string>
-    <string name="pref_global_recognition_qr_decode_hint">整屏识别时同步本地扫描画面里的二维码并高亮，一点直达或复制</string>
+    <string name="pref_global_recognition_qr_decode_hint">整屏识别同步高亮二维码，一点直达</string>
     <string name="pref_global_recognition_fx_style">识别过渡动效</string>
-    <string name="pref_global_recognition_fx_style_hint">流光扫描不遮挡屏幕中央且结果揭晓更快，也可切回经典星云粒子</string>
+    <string name="pref_global_recognition_fx_style_hint">切换流光扫描或经典星云粒子动效</string>
     <string name="pref_global_recognition_fx_style_aurora">流光扫描</string>
     <string name="pref_global_recognition_fx_style_particles">星云粒子</string>
     <string name="pref_onnx_ocr_tier">当前模型</string>
@@ -1112,7 +1112,7 @@
     <string name="status_section_scope">作用域</string>
     <string name="home_scope_banner">%1$s 未勾选作用域，相关功能不会生效</string>
     <string name="home_scope_banner_action">一键申请</string>
-    <string name="home_inactive_banner">模块未在 LSPosed 中启用，所有功能都不会生效</string>
+    <string name="home_inactive_banner">模块未在 LSPosed 中启用</string>
     <string name="home_inactive_banner_action">打开 LSPosed</string>
     <string name="home_restart_desc">重启目标进程</string>
     <string name="appearance_floating_bar_title">悬浮底栏</string>

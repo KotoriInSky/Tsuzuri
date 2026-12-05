@@ -19,14 +19,14 @@
 
     <!-- ── 裁剪页：写盘结果 ──────────────────────────────────────── -->
     <!-- 选中的那张图读不出来（URI 失效 / 不是图片）：用户唯一能做的是回去重选 -->
-    <string name="fan_icon_crop_failed_decode">无法读取这张图片，请返回重选</string>
+    <string name="fan_icon_crop_failed_decode">无法读取图片，返回重选</string>
     <!-- 图片处理（裁剪 / 缩放 / 编码 PNG）失败：换一张更常规的图通常就好 -->
-    <string name="fan_icon_crop_failed_encode">图片处理失败，请更换图片</string>
+    <string name="fan_icon_crop_failed_encode">图片处理失败，更换图片重试</string>
     <!-- 落盘失败：目录建不出来、磁盘满、权限被拒 -->
-    <string name="fan_icon_crop_failed_write">保存失败，存储写不进去</string>
+    <string name="fan_icon_crop_failed_write">保存失败，无法写入存储</string>
     <!-- 写完之后自校验没过（字节数不符 / 文件消失了）—— 这一句只说「再试一次」，
          因为能做的动作确实只有重试与取消，具体原因在日志里 -->
-    <string name="fan_icon_crop_failed_verify">保存没成功，请再试一次</string>
+    <string name="fan_icon_crop_failed_verify">保存未生效，重试一次</string>
     <!-- 保存中：确认之后要写盘，这期间按钮不该能被再点一次（会重复写） -->
     <string name="fan_icon_crop_saving">正在保存…</string>
 

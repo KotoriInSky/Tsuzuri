@@ -28,7 +28,7 @@
 
     <!-- ── 空态：说清「哪里错了 + 怎么办」，但不写诊断步骤 ────────────── -->
     <string name="fan_shortcut_absent">无法读取列表</string>
-    <string name="fan_shortcut_absent_hint">请检查系统界面加载状态后重试</string>
+    <string name="fan_shortcut_absent_hint">检查系统界面加载状态后重试</string>
     <string name="fan_shortcut_no_match">无搜索结果</string>
     <string name="fan_shortcut_no_match_hint">尝试其他名称或包名</string>
     <string name="fan_shortcut_empty">暂无快捷方式</string>
@@ -49,8 +49,8 @@
     <string name="fan_shortcut_manual_presets">预设 ID</string>
     <string name="fan_shortcut_manual_add">添加</string>
     <string name="fan_shortcut_manual_remove">移除</string>
-    <string name="fan_shortcut_manual_need_app">请选择应用</string>
-    <string name="fan_shortcut_manual_need_id">请输入快捷方式 ID</string>
+    <string name="fan_shortcut_manual_need_app">需选择应用</string>
+    <string name="fan_shortcut_manual_need_id">需填写快捷方式 ID</string>
     <string name="fan_shortcut_manual_pending">未添加</string>
     <string name="fan_shortcut_manual_joined">已添加</string>
 
@@ -82,9 +82,9 @@
     <string name="fan_icon_from_image">从图片中选择</string>
     <string name="fan_icon_reset">恢复默认</string>
     <string name="fan_icon_image_ok">图标已保存</string>
-    <string name="fan_icon_image_failed">图标保存失败，请重试</string>
+    <string name="fan_icon_image_failed">图标保存失败</string>
     <string name="fan_icon_empty">暂无项目</string>
-    <string name="fan_icon_empty_hint">请先添加应用或快捷方式</string>
+    <string name="fan_icon_empty_hint">需先添加应用或快捷方式</string>
     <!-- 与「导入快捷方式」页同一条事实：清单没启用时，单项图标也还不生效 -->
     <string name="fan_icon_not_enabled">切换至手动模式后生效</string>
 

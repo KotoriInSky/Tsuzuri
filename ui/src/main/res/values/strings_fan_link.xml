@@ -38,9 +38,9 @@
          是为了让入口那一行与它指向的页面共用一份文案来源 -->
 
     <!-- ── 校验结果：必须分开写，见文件头那条 ⚠️ ─────────────────────── -->
-    <string name="link_import_state_need">请输入链接</string>
+    <string name="link_import_state_need">输入链接</string>
     <string name="link_import_state_joined">已添加</string>
-    <string name="link_import_err_empty">请输入链接</string>
+    <string name="link_import_err_empty">输入链接</string>
     <string name="link_import_err_no_scheme">缺少协议头，如 weixin://</string>
     <string name="link_import_err_bad_scheme">协议格式无效或缺少地址</string>
     <string name="link_import_err_explicit">不能指定组件或包名</string>
