@@ -86,6 +86,26 @@ class OverseasMetroIndexTest {
     }
 
     @Test
+    fun suppressesEnterWhileRidingAndDuringShortStopCooldown() {
+        val index = OverseasMetroIndex.parseJson(sampleJson)
+        val tracker = OverseasMetroIndex.GeofenceTracker(index)
+
+        // 1. 乘车高速（12 m/s）路过中环站 -> 不弹 Enter
+        assertNull(tracker.onLocation(22.2819, 114.1581, accuracyM = 15f, speedMps = 12f, nowMs = 10_000L))
+        assertNull(tracker.currentStation)
+        assertTrue(tracker.isRiding(50_000L))
+
+        // 2. 40 秒后列车停靠金钟站（速度降为 0，仍在 90 秒乘车缓冲期内）-> 不弹 Enter
+        assertNull(tracker.onLocation(22.2790, 114.1646, accuracyM = 15f, speedMps = 0f, nowMs = 50_000L))
+        assertNull(tracker.currentStation)
+
+        // 3. 超过 90 秒缓冲期后步行进入金钟站 -> 正常弹出 Enter
+        val enter = tracker.onLocation(22.2790, 114.1646, accuracyM = 15f, speedMps = 1.2f, nowMs = 120_000L)
+        assertTrue(enter is OverseasMetroIndex.GeofenceTransition.Enter)
+        assertEquals("金钟站", (enter as OverseasMetroIndex.GeofenceTransition.Enter).station.name)
+    }
+
+    @Test
     fun nearbyStationsOrderedByDistance() {
         val index = OverseasMetroIndex.parseJson(sampleJson)
         val nearby = index.nearbyStations(22.2819, 114.1581, maxRadiusM = 5000.0, limit = 10)

@@ -13,8 +13,8 @@ object MiniJson {
     /** 输入上限：网页里内嵌的 JSON 偶尔很大，超过就不解析（防止慢页面拖住抓取线程）。 */
     private const val MAX_LEN = 1 shl 20
 
-    fun parse(text: String): Any? {
-        if (text.length > MAX_LEN) return null
+    fun parse(text: String, maxLen: Int = MAX_LEN): Any? {
+        if (text.length > maxLen) return null
         return try {
             val p = Parser(text)
             p.skipWs()

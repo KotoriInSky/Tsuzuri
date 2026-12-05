@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
@@ -170,7 +171,8 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     private fun registerPassiveLocation(c: Context) {
         val lm = c.getSystemService(LocationManager::class.java) ?: return
         val listener = LocationListener { loc ->
-            handleLocation(c, loc.latitude, loc.longitude, loc.accuracy)
+            val speedMps = if (loc.hasSpeed()) loc.speed else 0f
+            handleLocation(c, loc.latitude, loc.longitude, loc.accuracy, speedMps = speedMps)
         }
         val token = Binder.clearCallingIdentity()
         try {
@@ -205,6 +207,10 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                     val stName = intent.getStringExtra(EXTRA_ST_NAME).orEmpty()
                     if (stName.isBlank()) return
                     if (entering) {
+                        if (tracker?.isRiding(SystemClock.elapsedRealtime()) == true) {
+                            hookCtx?.log(Log.INFO, "$TAG: 乘车行驶中忽略系统围栏进站 station=$stName")
+                            return
+                        }
                         sendMetroEvent(
                             c = c,
                             active = true,
@@ -288,6 +294,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         lat: Double,
         lon: Double,
         accuracyM: Float,
+        speedMps: Float = 0f,
         forceBypassEnableCheck: Boolean = false,
     ) {
         if (!forceBypassEnableCheck && !isFeatureActive()) return
@@ -307,8 +314,9 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
             clearProximityAlerts(c.getSystemService(LocationManager::class.java))
         }
 
-        // 2. 迟滞围栏状态机判定进出站
-        when (val transition = tr.onLocation(lat, lon, accuracyM)) {
+        // 2. 迟滞围栏 + 乘车速度抑制状态机判定进出站
+        val nowMs = SystemClock.elapsedRealtime()
+        when (val transition = tr.onLocation(lat, lon, accuracyM, speedMps = speedMps, nowMs = nowMs)) {
             is OverseasMetroIndex.GeofenceTransition.Enter -> {
                 val st = transition.station
                 sendMetroEvent(

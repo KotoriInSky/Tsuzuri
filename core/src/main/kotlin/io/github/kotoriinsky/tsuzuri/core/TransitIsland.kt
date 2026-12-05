@@ -88,13 +88,9 @@ object TransitIsland {
     private val DISTANCE_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:公里|千米|km|米|m)(?![A-Za-z])", RegexOption.IGNORE_CASE)
     private val ETA_REGEX = Regex("(?:约|预计)?\\s*(\\d{1,3})\\s*(?:分钟|min)", RegexOption.IGNORE_CASE)
     private val NAV_HINT_REGEX = Regex(
-        "导航|路线|直行|左转|右转|掉头|进入|前往|步行|骑行|驾车|公交|地铁|号线|路|站|下车|换乘|距离|预计|到达|km|min|turn|head|continue|exit|arrive|stops?",
+        "导航|路线|直行|左转|右转|掉头|步行|骑行|驾车|公交|地铁|号线|下车|换乘|下一站|(?:还剩|剩余|剩|还有)\\s*\\d+\\s*站|距离|预计|到达|\\b(?:km|min|turn|head|continue|exit|arrive|stops?)\\b",
         RegexOption.IGNORE_CASE,
     )
-    private val LINE_ENTRY_REGEX = Regex("\"line\"\\s*:\\s*\"([^\"]{1,24})\"")
-    private val COLOR_ENTRY_REGEX = Regex("\"color\"\\s*:\\s*\"(#[0-9A-Fa-f]{6})\"")
-    /** 小米负一屏真实 lineData 为 KV JsonObject：{"2号线":"#0052A5","4号线":"#008C95"}。 */
-    private val LINE_DATA_OBJECT_REGEX = Regex("\"lineData\"\\s*:\\s*\"?(\\{[^}]{1,512}\\})\"?")
     private val KV_LINE_COLOR_REGEX = Regex("\"([^\"]{1,24})\"\\s*:\\s*\"(#[0-9A-Fa-f]{6})\"")
     private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
 
@@ -235,69 +231,116 @@ object TransitIsland {
 
     /**
      * 解析负一屏 `ServiceDeliveryReceiver` 的地铁乘车码事件。
-     * 兼容 `MetroCodeReminderWidgetData` 真实字段（`locationName`、`lineData`、`intentContent`、`pkgName`），
-     * 排除教学引导卡片（`metro_education`）。
+     *
+     * 小米负一屏真实 `deliveryEntity` 为 `ServiceDeliveryEntity`（含多张不同业务卡片的
+     * `intentServiceInfoList`），且地铁槽位位于 `slots` 下的蛇形命名字段（`location_name`、
+     * `city_name`、`line_info`、`intent_content`、`package_name`、`default_flag`）。
+     *
+     * 必须先按条目精确隔离地铁卡片，再读取明确站点字段：
+     *  - 严禁跨卡片用通用 `"title"` 字段兜底站名（防止把商店/活动等其它卡片标题误当站名）；
+     *  - 排除教学卡（`metro_education`）与低优默认兜底卡（`open_metro_code_low` / `default_flag="1"`）；
+     *  - 缺失有效站名时一律忽略返回 `null`。
      */
-    fun parseMetroDelivery(action: String?, deliveryEntityJson: String?): MetroEvent? {
+    fun parseMetroDelivery(
+        action: String?,
+        deliveryEntityJson: String?,
+        instanceIds: Array<String>? = null,
+    ): MetroEvent? {
         if (action.isNullOrBlank()) return null
         val json = deliveryEntityJson?.trim().orEmpty()
 
         if (action == "com.miui.servicedelivery.completeService") {
-            if (json.isNotEmpty() && !json.contains("metro_qr_code", ignoreCase = true)) {
+            val ids = instanceIds?.filter { it.isNotBlank() }.orEmpty()
+            if (ids.isNotEmpty()) {
+                val hasMetroId = ids.any {
+                    it.contains("metro_code", ignoreCase = true) ||
+                        it.contains("metro_qr_code", ignoreCase = true)
+                }
+                return if (hasMetroId) {
+                    MetroEvent(active = false, station = "", topic = "completeService")
+                } else {
+                    null
+                }
+            }
+            if (json.isEmpty() ||
+                (!json.contains("metro_qr_code", ignoreCase = true) &&
+                    !json.contains("metro_code", ignoreCase = true))
+            ) {
                 return null
             }
             return MetroEvent(active = false, station = "", topic = "completeService")
         }
 
         if (action != "com.miui.servicedelivery.updateDataSet") return null
-        if (!json.contains("metro_qr_code", ignoreCase = true)) return null
-        if (json.contains("metro_education", ignoreCase = true)) return null
-
-        val topic = extractJsonString(json, "topicName") ?: "metro_qr_code"
-        val station = extractJsonString(json, "locationName")
-            ?: extractJsonString(json, "stationName")
-            ?: extractJsonString(json, "title")
-            ?: extractJsonString(json, "cityName")
-            ?: "地铁乘车码"
-
-        val unescaped = json.replace("\\\"", "\"")
-        val kvEntries = LINE_DATA_OBJECT_REGEX.find(unescaped)?.groupValues?.getOrNull(1)?.let { objStr ->
-            KV_LINE_COLOR_REGEX.findAll(objStr)
-                .map { it.groupValues[1].trim() to it.groupValues[2].trim() }
-                .filter { it.first.isNotEmpty() }
-                .take(6)
-                .toList()
-        }.orEmpty()
-
-        val parsedItems = if (kvEntries.isNotEmpty()) {
-            kvEntries.distinctBy { it.first }.take(6).map { LineBadge(it.first, it.second) }
-        } else {
-            val names = LINE_ENTRY_REGEX.findAll(unescaped)
-                .map { it.groupValues[1].trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-                .take(6)
-                .toList()
-            val colors = COLOR_ENTRY_REGEX.findAll(unescaped)
-                .map { it.groupValues[1].trim() }
-                .toList()
-            names.mapIndexed { idx, name ->
-                LineBadge(name, colors.getOrNull(idx) ?: "#1677FF")
-            }
+        if (!json.contains("metro_qr_code", ignoreCase = true) &&
+            !json.contains("metro_code.subway.enter", ignoreCase = true)
+        ) {
+            return null
         }
+
+        val root = MiniJson.parse(json) as? Map<*, *> ?: return null
+        val metroItem = findMetroDeliveryItem(root) ?: return null
+        val slots = metroItem["slots"] as? Map<*, *>
+        val extraInfo = metroItem["extraInfo"] as? Map<*, *>
+
+        val topic = firstNonBlank(
+            stringField(extraInfo, "topicName"),
+            stringField(metroItem, "topicName"),
+        ).ifEmpty { "metro_qr_code" }
+
+        // 排除教学引导卡与离站后的低优默认兜底卡（无站点、仅 default_flag=1）
+        if (topic.contains("metro_education", ignoreCase = true)) return null
+        if (topic.contains("open_metro_code_low", ignoreCase = true)) return null
+        val defaultFlag = firstNonBlank(
+            stringField(slots, "default_flag"),
+            stringField(metroItem, "default_flag"),
+        )
+        if (defaultFlag == "1") return null
+
+        // 站名只认明确站点字段，绝不再用通用 title 兜底（防止串台抓取其他业务卡片标题）
+        val station = firstNonBlank(
+            stringField(slots, "location_name"),
+            stringField(slots, "locationName"),
+            stringField(slots, "stationName"),
+            stringField(metroItem, "location_name"),
+            stringField(metroItem, "locationName"),
+            stringField(metroItem, "stationName"),
+        )
+        if (station.isEmpty()) return null
+
+        val rawLineData = slots?.get("line_info")
+            ?: slots?.get("lineData")
+            ?: metroItem["line_info"]
+            ?: metroItem["lineData"]
+        val parsedItems = parseLineBadges(rawLineData)
         val linesSummary = parsedItems.take(4).joinToString(" · ") { it.name }
         val lineColor = parsedItems.firstOrNull()?.color.orEmpty()
 
-        val intentUri = extractJsonString(unescaped, "intentContent").orEmpty()
-        val nativePkg = extractJsonString(unescaped, "pkgName").orEmpty()
-        val rawCity = extractJsonString(unescaped, "cityName")
-            ?: extractJsonString(unescaped, "city")
-            ?: ""
+        val intentUri = firstNonBlank(
+            stringField(slots, "intent_content"),
+            stringField(slots, "intentContent"),
+            stringField(metroItem, "intent_content"),
+            stringField(metroItem, "intentContent"),
+        )
+        val nativePkg = firstNonBlank(
+            stringField(slots, "package_name"),
+            stringField(slots, "pkgName"),
+            stringField(metroItem, "package_name"),
+            stringField(metroItem, "pkgName"),
+        )
+        val rawCity = firstNonBlank(
+            stringField(slots, "city_name"),
+            stringField(slots, "cityName"),
+            stringField(metroItem, "city_name"),
+            stringField(metroItem, "cityName"),
+            stringField(metroItem, "city"),
+        )
         val city = matchDomesticCityName(rawCity)
         val detail = linesSummary.ifEmpty {
-            extractJsonString(json, "subTitle")
-                ?: extractJsonString(json, "content")
-                ?: "点击快速亮码进出站"
+            firstNonBlank(
+                stringField(metroItem, "subTitle"),
+                stringField(metroItem, "content"),
+            ).ifEmpty { "点击快速亮码进出站" }
         }
 
         return MetroEvent(
@@ -313,6 +356,81 @@ object TransitIsland {
             city = city,
         )
     }
+
+    private fun findMetroDeliveryItem(root: Map<*, *>): Map<*, *>? {
+        val list = root["intentServiceInfoList"] as? List<*>
+        if (list != null) {
+            for (elem in list) {
+                val item = elem as? Map<*, *> ?: continue
+                if (isMetroDeliveryItem(item)) return item
+            }
+            return null
+        }
+        return if (isMetroDeliveryItem(root)) root else null
+    }
+
+    private fun isMetroDeliveryItem(item: Map<*, *>): Boolean {
+        val instanceId = stringField(item, "instanceId")
+        if (instanceId.contains("metro_code", ignoreCase = true) ||
+            instanceId.contains("metro_qr_code", ignoreCase = true)
+        ) {
+            return true
+        }
+        val extraInfo = item["extraInfo"] as? Map<*, *>
+        val topic = firstNonBlank(stringField(extraInfo, "topicName"), stringField(item, "topicName"))
+        if (topic.contains("metro_qr_code", ignoreCase = true)) return true
+
+        val prop = item["intentionProperty"] as? Map<*, *>
+        val subCat = stringField(prop, "subCategory")
+        if (subCat.equals("metro_qr_code", ignoreCase = true)) return true
+
+        return false
+    }
+
+    private fun parseLineBadges(raw: Any?): List<LineBadge> {
+        if (raw == null) return emptyList()
+        val parsed = when (raw) {
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) return emptyList()
+                MiniJson.parse(trimmed) ?: run {
+                    // 兼容非标准转义片段兜底
+                    val unescaped = trimmed.replace("\\\"", "\"")
+                    val kv = KV_LINE_COLOR_REGEX.findAll(unescaped)
+                        .map { it.groupValues[1].trim() to it.groupValues[2].trim() }
+                        .filter { it.first.isNotEmpty() }
+                        .distinctBy { it.first }
+                        .take(6)
+                        .map { LineBadge(it.first, resolveAccentColor(it.second)) }
+                        .toList()
+                    return kv
+                }
+            }
+            else -> raw
+        }
+        return when (parsed) {
+            is Map<*, *> -> parsed.entries.mapNotNull { (k, v) ->
+                val name = (k as? String)?.trim().orEmpty()
+                if (name.isEmpty()) return@mapNotNull null
+                val color = resolveAccentColor((v as? String)?.trim())
+                LineBadge(name, color)
+            }.distinctBy { it.name }.take(6)
+            is List<*> -> parsed.mapNotNull { elem ->
+                val m = elem as? Map<*, *> ?: return@mapNotNull null
+                val name = stringField(m, "line")
+                if (name.isEmpty()) return@mapNotNull null
+                val color = resolveAccentColor(stringField(m, "color"))
+                LineBadge(name, color)
+            }.distinctBy { it.name }.take(6)
+            else -> emptyList()
+        }
+    }
+
+    private fun stringField(map: Map<*, *>?, key: String): String =
+        (map?.get(key) as? String)?.trim().orEmpty()
+
+    private fun firstNonBlank(vararg values: String): String =
+        values.firstOrNull { it.isNotEmpty() }.orEmpty()
 
     /** 序列化多条线路徽章用于跨进程 Intent 传递。 */
     fun encodeLineItems(items: List<LineBadge>): String =
@@ -464,11 +582,5 @@ object TransitIsland {
             return "${m.groupValues[1]}分钟"
         }
         return fallbackTitle.take(6)
-    }
-
-    private fun extractJsonString(json: String, key: String): String? {
-        val m = Regex("\"$key\"\\s*:\\s*\"([^\"]{1,256})\"").find(json) ?: return null
-        val v = m.groupValues[1].trim()
-        return v.ifEmpty { null }
     }
 }

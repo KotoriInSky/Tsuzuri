@@ -32,6 +32,7 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
 
     @Volatile private var launchReceiver: BroadcastReceiver? = null
     @Volatile private var appContext: Context? = null
+    @Volatile private var lastForwardedKey: String = ""
 
     override fun supportsProcess(processName: String, isSystemServer: Boolean): Boolean =
         !isSystemServer && processName == ScopeTarget.PERSONAL_ASSISTANT.packageName
@@ -60,7 +61,17 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
 
                 val intent = chain.args.getOrNull(1) as? Intent ?: return@runCatching
                 val entity = intent.getStringExtra("deliveryEntity")
-                val event = TransitIsland.parseMetroDelivery(intent.action, entity) ?: return@runCatching
+                val instanceIds = intent.getStringArrayExtra("instanceIds")
+                val event = TransitIsland.parseMetroDelivery(intent.action, entity, instanceIds) ?: return@runCatching
+
+                // 负一屏其它卡片刷新时会全量重发 updateDataSet，同站去重避免乘车过程中反复弹岛
+                if (event.active) {
+                    val key = "${event.station}|${event.lines}"
+                    if (key == lastForwardedKey) return@runCatching
+                    lastForwardedKey = key
+                } else {
+                    lastForwardedKey = ""
+                }
 
                 val forward = Intent(TransitIsland.ACTION_METRO_EVENT)
                     .setPackage(ScopeTarget.SYSTEM_UI.packageName)
@@ -96,6 +107,7 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
         val ctx = appContext
         launchReceiver = null
         appContext = null
+        lastForwardedKey = ""
         if (rcv != null && ctx != null) {
             runCatching { ctx.unregisterReceiver(rcv) }
         }

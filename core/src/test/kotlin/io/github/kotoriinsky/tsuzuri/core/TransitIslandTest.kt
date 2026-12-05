@@ -157,4 +157,88 @@ class TransitIslandTest {
         assertNotNull(withCity)
         assertEquals("beijing", withCity.city)
     }
+
+    @Test
+    fun isolatesMetroItemFromMultiCardDeliveryAndRejectsLowFallback() {
+        // 真实小米负一屏多卡片 intentServiceInfoList：同包夹带应用商店活动卡「商店12月」+ 蛇形字段地铁卡
+        val multiCardJson = """
+            {
+              "intentServiceInfoList": [
+                {
+                  "instanceId": "store.promo.december",
+                  "extraInfo": {"topicName": "store.promo"},
+                  "title": "商店12月福利活动",
+                  "slots": {"title": "商店12月福利活动"}
+                },
+                {
+                  "instanceId": "metro_code.subway.enter",
+                  "extraInfo": {"topicName": "metro_qr_code.metro_qr_code.open_metro_code"},
+                  "slots": {
+                    "location_name": "新街口站",
+                    "city_name": "南京市",
+                    "line_info": "{\"1号线\":\"#00A2E8\",\"2号线\":\"#C8102E\"}",
+                    "intent_content": "alipays://metro",
+                    "package_name": "com.eg.android.AlipayGphone",
+                    "default_flag": "0"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = TransitIsland.parseMetroDelivery("com.miui.servicedelivery.updateDataSet", multiCardJson)
+        assertNotNull(parsed)
+        assertEquals("新街口站", parsed.station)
+        assertEquals("nanjing", parsed.city)
+        assertEquals("1号线 · 2号线", parsed.lines)
+        assertEquals("#00A2E8", parsed.lineColor)
+        assertEquals("com.eg.android.AlipayGphone", parsed.nativePkg)
+
+        // 低优兜底卡（open_metro_code_low / default_flag=1，无站名）同包夹带「商店12月」绝不可串台弹岛
+        val lowFallbackJson = """
+            {
+              "intentServiceInfoList": [
+                {
+                  "instanceId": "store.promo.december",
+                  "title": "商店12月",
+                  "slots": {"title": "商店12月"}
+                },
+                {
+                  "instanceId": "metro_code.subway.enter",
+                  "extraInfo": {"topicName": "metro_qr_code.metro_qr_code.open_metro_code_low"},
+                  "slots": {
+                    "default_flag": "1",
+                    "package_name": "com.eg.android.AlipayGphone"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        assertNull(TransitIsland.parseMetroDelivery("com.miui.servicedelivery.updateDataSet", lowFallbackJson))
+
+        // completeService 仅在 instanceIds 含地铁实例时撤岛，避免其它卡片结束误撤
+        assertNull(
+            TransitIsland.parseMetroDelivery(
+                action = "com.miui.servicedelivery.completeService",
+                deliveryEntityJson = null,
+                instanceIds = arrayOf("store.promo.december"),
+            ),
+        )
+        val metroComplete = TransitIsland.parseMetroDelivery(
+            action = "com.miui.servicedelivery.completeService",
+            deliveryEntityJson = null,
+            instanceIds = arrayOf("metro_code.subway.enter"),
+        )
+        assertNotNull(metroComplete)
+        assertFalse(metroComplete.active)
+
+        // 非导航活动常驻通知不应被误识别为导航岛
+        assertNull(
+            TransitIsland.parseMapNotification(
+                packageName = "com.autonavi.minimap",
+                title = "商店12月特惠",
+                text = "点击进入附近好店领券",
+                isOngoing = true,
+            ),
+        )
+    }
 }

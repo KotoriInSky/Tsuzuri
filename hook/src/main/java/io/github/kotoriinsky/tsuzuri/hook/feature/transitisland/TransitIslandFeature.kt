@@ -20,6 +20,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.text.TextUtils
@@ -71,6 +72,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private const val BASE_NAV_ID = 0x547400
     private const val METRO_ISLAND_ID = 0x5474FF
     private const val METRO_AUTO_EXPIRE_MS = 20L * 60L * 1000L
+    /** 点过「亮码」或「关闭」后进入乘车静默期，10 分钟内途经站点不再重复弹窗提示。 */
+    private const val METRO_POST_ACTION_QUIET_MS = 10L * 60L * 1000L
     private const val CAPSULE_TEXT_SIZE_SP = 14f
     private const val MARQUEE_GAP = "     "
 
@@ -86,6 +89,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     @Volatile private var lastMetroIntentUri: String = ""
     @Volatile private var lastMetroNativePkg: String = ""
     @Volatile private var lastDomesticGeoCity: String = ""
+    @Volatile private var activeMetroStation: String = ""
+    @Volatile private var dismissedMetroStation: String = ""
+    @Volatile private var metroQuietUntilMs: Long = 0L
     private val metroExpireRunnable = Runnable { cancelMetroIsland() }
 
     override val installId: String = "${Catalog.TRANSIT_ISLAND}.sysui"
@@ -175,6 +181,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val ids = activeNavIslands.values.toList()
         activeNavIslands.clear()
         appIconCache.clear()
+        activeMetroStation = ""
+        dismissedMetroStation = ""
+        metroQuietUntilMs = 0L
         main.post {
             val nm = ctx?.getSystemService(NotificationManager::class.java)
             for (id in ids) runCatching { nm?.cancel(id) }
@@ -237,6 +246,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(nm)
 
+        val isNew = !activeNavIslands.containsKey(sourceKey)
         val islandId = activeNavIslands.computeIfAbsent(sourceKey) { nextNavId.getAndIncrement() }
         val icon = orig.getLargeIcon() ?: resolveAppIcon(host, spec.packageName)
         val picObj = JSONObject().put("type", 1).put("pic", PIC_NAV).put("picDark", PIC_NAV)
@@ -261,10 +271,11 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val param = JSONObject()
             .put("protocol", 1)
             .put("updatable", true)
-            .put("enableFloat", true)
+            // 仅首次上岛允许浮出，乘车/导航途中后续进度刷新静默更新胶囊，不反复弹窗提示
+            .put("enableFloat", isNew)
             .put("timeout", Int.MAX_VALUE)
             .put("isShowNotification", false)
-            .put("islandFirstFloat", true)
+            .put("islandFirstFloat", isNew)
             .put("business", "tsuzuri_nav_${spec.packageName}")
             .put("notifyId", "com.android.systemui.$CHANNEL.$islandId")
             .put("content", spec.subtitle)
@@ -478,6 +489,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         runCatching { nm.notify(METRO_ISLAND_ID, notif) }
             .onSuccess {
+                activeMetroStation = station
                 main.removeCallbacks(metroExpireRunnable)
                 main.postDelayed(metroExpireRunnable, METRO_AUTO_EXPIRE_MS)
                 // 大岛弹出后与缩回胶囊后各巡检一次，对超长站名/线路 TextView 启用循环滚动并锁定 14sp 字号
@@ -808,8 +820,19 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         cancelMetroIsland()
                         return
                     }
-                    val station = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)
-                        ?.takeIf { it.isNotBlank() } ?: "地铁乘车码"
+                    val station = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)?.trim().orEmpty()
+                    if (station.isEmpty()) return
+                    val now = SystemClock.elapsedRealtime()
+                    if (station == activeMetroStation) {
+                        return
+                    }
+                    if (station == dismissedMetroStation || now < metroQuietUntilMs) {
+                        hookCtx?.log(
+                            Log.INFO,
+                            "$TAG: 乘车静默期内跳过重复提示 station=$station dismissed=$dismissedMetroStation",
+                        )
+                        return
+                    }
                     val lines = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINES).orEmpty().trim()
                     val lineColor = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINE_COLOR).orEmpty().trim()
                     val lineItems = TransitIsland.decodeLineItems(
@@ -852,8 +875,15 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 override fun onReceive(context: Context, intent: Intent) {
                     if (intent.action != BROADCAST_BTN) return
                     when (intent.getStringExtra(EXTRA_OP)) {
-                        OP_OPEN_METRO -> openMetroProvider(host)
-                        OP_CLOSE_METRO -> cancelMetroIsland()
+                        OP_OPEN_METRO -> {
+                            markMetroActionHandled()
+                            cancelMetroIsland()
+                            openMetroProvider(host)
+                        }
+                        OP_CLOSE_METRO -> {
+                            markMetroActionHandled()
+                            cancelMetroIsland()
+                        }
                     }
                 }
             }
@@ -944,7 +974,16 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         }
     }
 
+    private fun markMetroActionHandled() {
+        val current = activeMetroStation
+        if (current.isNotEmpty()) {
+            dismissedMetroStation = current
+        }
+        metroQuietUntilMs = SystemClock.elapsedRealtime() + METRO_POST_ACTION_QUIET_MS
+    }
+
     private fun cancelMetroIsland() {
+        activeMetroStation = ""
         main.removeCallbacks(metroExpireRunnable)
         main.post {
             runCatching { hostContext?.getSystemService(NotificationManager::class.java)?.cancel(METRO_ISLAND_ID) }

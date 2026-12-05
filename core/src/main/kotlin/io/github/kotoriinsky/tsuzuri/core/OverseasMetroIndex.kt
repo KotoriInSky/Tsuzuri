@@ -122,19 +122,41 @@ class OverseasMetroIndex(
     }
 
     /**
-     * 带进出站迟滞（Enter 180m / Exit 360m）的围栏状态机，避免在站口边缘反复抖动弹岛。
+     * 带进出站迟滞（Enter 180m / Exit 360m）与乘车高速抑制的围栏状态机，
+     * 避免在站口边缘反复抖动弹岛，也避免乘车高速路过/途经停站时弹出提示。
      */
     class GeofenceTracker(
         private val index: OverseasMetroIndex,
         private val enterRadiusM: Double = ENTER_RADIUS_M,
         private val exitRadiusM: Double = EXIT_RADIUS_M,
         private val maxAccuracyM: Float = MAX_ACCURACY_M,
+        private val ridingSpeedMps: Float = RIDING_SPEED_MPS,
+        private val ridingCooldownMs: Long = RIDING_COOLDOWN_MS,
     ) {
         var currentStation: OverseasStation? = null
             private set
+        private var lastRidingMs: Long = 0L
 
-        fun onLocation(lat: Double, lon: Double, accuracyM: Float = 0f): GeofenceTransition? {
+        fun isRiding(nowMs: Long): Boolean {
+            if (nowMs <= 0L || lastRidingMs <= 0L) return false
+            val elapsed = nowMs - lastRidingMs
+            return elapsed in 0L..ridingCooldownMs
+        }
+
+        fun onLocation(
+            lat: Double,
+            lon: Double,
+            accuracyM: Float = 0f,
+            speedMps: Float = 0f,
+            nowMs: Long = 0L,
+        ): GeofenceTransition? {
             if (accuracyM > maxAccuracyM) return null
+            val movingFast = speedMps >= ridingSpeedMps
+            if (movingFast && nowMs > 0L) {
+                lastRidingMs = nowMs
+            }
+            val riding = movingFast || isRiding(nowMs)
+
             val nearest = index.nearestStation(lat, lon)
             val active = currentStation
 
@@ -148,15 +170,15 @@ class OverseasMetroIndex(
 
             val (station, distM) = nearest
             if (active == null) {
-                if (distM <= enterRadiusM) {
+                if (!riding && distM <= enterRadiusM) {
                     currentStation = station
                     return GeofenceTransition.Enter(station, distM)
                 }
                 return null
             }
 
-            // 已在站内：切换到另一更近的新站（如坐车到达下一站）
-            if (station.id != active.id && distM <= enterRadiusM) {
+            // 已在站内：仅非乘车状态才切换到另一更近的新站（乘车经过途经站不重复弹提示）
+            if (!riding && station.id != active.id && distM <= enterRadiusM) {
                 currentStation = station
                 return GeofenceTransition.Enter(station, distM)
             }
@@ -172,6 +194,7 @@ class OverseasMetroIndex(
 
         fun reset() {
             currentStation = null
+            lastRidingMs = 0L
         }
     }
 
@@ -179,6 +202,10 @@ class OverseasMetroIndex(
         const val ENTER_RADIUS_M = 180.0
         const val EXIT_RADIUS_M = 360.0
         const val MAX_ACCURACY_M = 120f
+        /** ≥ 5.0 m/s（18 km/h）判定为乘车行驶状态，抑制沿途站点弹岛。 */
+        const val RIDING_SPEED_MPS = 5.0f
+        /** 高速移动后 90 秒缓冲期内途经停站不弹提示，避免每站都弹。 */
+        const val RIDING_COOLDOWN_MS = 90_000L
 
         private fun cellKey(latBucket: Int, lonBucket: Int): Long =
             (latBucket.toLong() shl 32) or (lonBucket.toLong() and 0xffffffffL)
@@ -197,7 +224,7 @@ class OverseasMetroIndex(
          * 零依赖解析 `overseas_metro.json`。
          */
         fun parseJson(raw: String): OverseasMetroIndex {
-            val root = MiniJson.parse(raw) as? Map<*, *> ?: return OverseasMetroIndex(emptyList())
+            val root = MiniJson.parse(raw, maxLen = 8 shl 20) as? Map<*, *> ?: return OverseasMetroIndex(emptyList())
             val citiesList = root["cities"] as? List<*> ?: return OverseasMetroIndex(emptyList())
             val cities = ArrayList<OverseasCity>(citiesList.size)
             for (cObj in citiesList) {
@@ -235,135 +262,6 @@ class OverseasMetroIndex(
                 }
             }
             return OverseasMetroIndex(cities)
-        }
-    }
-
-    /** 极简递归下降 JSON 解析器，供纯 JVM `:core` 零依赖使用。 */
-    private class MiniJson(private val s: String) {
-        private var i = 0
-
-        fun parseValue(): Any? {
-            skipWs()
-            if (i >= s.length) return null
-            return when (s[i]) {
-                '{' -> parseObject()
-                '[' -> parseArray()
-                '"' -> parseString()
-                't', 'f' -> parseBool()
-                'n' -> {
-                    i += 4
-                    null
-                }
-                else -> parseNumber()
-            }
-        }
-
-        private fun parseObject(): Map<String, Any?> {
-            i++ // '{'
-            val map = LinkedHashMap<String, Any?>()
-            skipWs()
-            if (i < s.length && s[i] == '}') {
-                i++
-                return map
-            }
-            while (i < s.length) {
-                skipWs()
-                val key = parseString()
-                skipWs()
-                if (i < s.length && s[i] == ':') i++
-                map[key] = parseValue()
-                skipWs()
-                if (i < s.length && s[i] == ',') {
-                    i++
-                    continue
-                }
-                if (i < s.length && s[i] == '}') {
-                    i++
-                    break
-                }
-                break
-            }
-            return map
-        }
-
-        private fun parseArray(): List<Any?> {
-            i++ // '['
-            val list = ArrayList<Any?>()
-            skipWs()
-            if (i < s.length && s[i] == ']') {
-                i++
-                return list
-            }
-            while (i < s.length) {
-                list.add(parseValue())
-                skipWs()
-                if (i < s.length && s[i] == ',') {
-                    i++
-                    continue
-                }
-                if (i < s.length && s[i] == ']') {
-                    i++
-                    break
-                }
-                break
-            }
-            return list
-        }
-
-        private fun parseString(): String {
-            i++ // '"'
-            val sb = StringBuilder()
-            while (i < s.length) {
-                val c = s[i++]
-                when (c) {
-                    '"' -> return sb.toString()
-                    '\\' -> {
-                        if (i >= s.length) break
-                        when (val esc = s[i++]) {
-                            '"', '\\', '/' -> sb.append(esc)
-                            'b' -> sb.append('\b')
-                            'f' -> sb.append('\u000C')
-                            'n' -> sb.append('\n')
-                            'r' -> sb.append('\r')
-                            't' -> sb.append('\t')
-                            'u' -> {
-                                if (i + 4 <= s.length) {
-                                    sb.append(s.substring(i, i + 4).toInt(16).toChar())
-                                    i += 4
-                                }
-                            }
-                            else -> sb.append(esc)
-                        }
-                    }
-                    else -> sb.append(c)
-                }
-            }
-            return sb.toString()
-        }
-
-        private fun parseBool(): Boolean {
-            return if (s.startsWith("true", i)) {
-                i += 4
-                true
-            } else {
-                i += 5
-                false
-            }
-        }
-
-        private fun parseNumber(): Number {
-            val start = i
-            while (i < s.length && s[i] in "-0123456789.eE+") i++
-            val token = s.substring(start, i)
-            return token.toLongOrNull() ?: token.toDoubleOrNull() ?: 0.0
-        }
-
-        private fun skipWs() {
-            while (i < s.length && s[i] <= ' ') i++
-        }
-
-        companion object {
-            fun parse(raw: String): Any? = MiniJson(raw).parseValue()
         }
     }
 }
