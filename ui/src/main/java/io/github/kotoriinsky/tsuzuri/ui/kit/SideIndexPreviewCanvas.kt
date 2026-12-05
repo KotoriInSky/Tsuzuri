@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.roundToInt
 import io.github.kotoriinsky.tsuzuri.hook.feature.sideindex.SideIndexGlassPanel
+import io.github.kotoriinsky.tsuzuri.hook.feature.sideindex.SideIndexLiquidLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -78,6 +79,7 @@ fun SideIndexPreviewCanvas(
     val context = LocalContext.current
     val screenDensity = context.resources.displayMetrics.density
     val backdrop = remember { WallpaperBackdrop() }
+    val liquidRenderer = if (glass) remember { SideIndexLiquidLayer.PreviewRenderer() } else null
     val glassPainter = if (glass) remember(context) { SideIndexGlassPanel(context, 0f) } else null
     val colors = LocalFpKit.current.colors()
     val density = LocalDensity.current
@@ -181,13 +183,52 @@ fun SideIndexPreviewCanvas(
             // ③ 面板（先画它：真机的 z 序里条压在面板上，`buildPanel` 末尾还会再 `bar.bringToFront()`。
             //    先画面板、后画条，就得到同一个结果）
             if (preview.scene == SideIndexPreviewScene.PANEL) {
-                glassPainter?.let { renderer ->
+                if (glass) {
                     val rect = preview.panel.viewport
-                    val native = drawContext.canvas.nativeCanvas
-                    val saved = native.save()
-                    native.translate(sx(rect.left), sy(rect.top))
-                    renderer.drawMaterial(native, (rect.width * scale).roundToInt(), (rect.height * scale).roundToInt(), 18f * screenDensity * scale)
-                    native.restoreToCount(saved)
+                    val panelW = (rect.width * scale).roundToInt()
+                    val panelH = (rect.height * scale).roundToInt()
+                    val panelRadius = SideIndexGlassPanel.GLASS_CORNER_DP * screenDensity * scale
+                    val panelLeft = sx(rect.left)
+                    val panelTop = sy(rect.top)
+                    if (wallpaper != null && liquidRenderer != null && panelW > 0 && panelH > 0) {
+                        val panelPath = Path().apply {
+                            addRoundRect(
+                                RoundRect(
+                                    left = panelLeft,
+                                    top = panelTop,
+                                    right = panelLeft + panelW,
+                                    bottom = panelTop + panelH,
+                                    cornerRadius = CornerRadius(panelRadius, panelRadius),
+                                ),
+                            )
+                        }
+                        clipPath(panelPath) {
+                            val native = drawContext.canvas.nativeCanvas
+                            val saved = native.save()
+                            native.translate(panelLeft, panelTop)
+                            liquidRenderer.draw(
+                                canvas = native,
+                                wallpaper = wallpaper.asAndroidBitmap(),
+                                phoneW = phoneW,
+                                phoneH = phoneH,
+                                panelLeftInPhone = rect.left * scale,
+                                panelTopInPhone = rect.top * scale,
+                                panelW = panelW,
+                                panelH = panelH,
+                                cornerRadiusPx = panelRadius,
+                                screenDensity = screenDensity,
+                                scale = scale,
+                            )
+                            native.restoreToCount(saved)
+                        }
+                    }
+                    glassPainter?.let { renderer ->
+                        val native = drawContext.canvas.nativeCanvas
+                        val saved = native.save()
+                        native.translate(panelLeft, panelTop)
+                        renderer.drawMaterial(native, panelW, panelH, panelRadius)
+                        native.restoreToCount(saved)
+                    }
                 }
                 drawPanel(preview, colors, scale, sx, sy, nameBarHeight, icons, labels, m.nameSp, textMeasurer)
             }

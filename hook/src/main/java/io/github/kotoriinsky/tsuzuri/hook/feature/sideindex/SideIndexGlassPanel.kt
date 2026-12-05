@@ -334,7 +334,7 @@ class SideIndexGlassPanel(
         }
     }
 
-    internal companion object {
+    companion object {
         private const val TAG = "FP-SideIndex"
 
         /** 面板圆角（dp）。真机面板没有背景，这个值是本档新定的观感值（不是 Flyme 的哪一项）。 */
@@ -360,9 +360,9 @@ class SideIndexGlassPanel(
          * 再逐层加回来 —— 一次调三层会分不清是哪一层的贡献。
          */
         val PASSES = arrayOf(
-            Pass(1f, 1f, 1f, 0.50f, 315f, 1.0f),
-            Pass(0f, 0f, 0f, 0.30f, 135f, 1.6f),
-            Pass(0.55f, 0.78f, 1f, 0.32f, 25f, 2.4f),
+            Pass(1f, 1f, 1f, 0.44f, 315f, 1.8f),
+            Pass(0f, 0f, 0f, 0.24f, 135f, 2.2f),
+            Pass(0.55f, 0.78f, 1f, 0.28f, 25f, 2.8f),
         )
 
         /**

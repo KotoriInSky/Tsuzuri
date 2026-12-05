@@ -417,8 +417,9 @@ internal fun SideIndexPreviewSection(spec: FeatureSpec, prefs: Prefs, showHotZon
     val preview = remember(spec, prefs, scene, assets, metrics.density, screenW, screenH) {
         buildSideIndexPreview(spec, prefs, screenW, screenH, metrics.density, scene, assets.size)
     }
-    val glass = prefs.rawString(Keys.pref(spec.key, "material"), "blur") == "glass"
-    val blur = prefs.rawBoolean(Keys.pref(spec.key, "blur"), true)
+    val material = prefs.rawString(Keys.pref(spec.key, "material"), "blur") ?: "blur"
+    val glass = material == "glass"
+    val blur = material != "none" && prefs.rawBoolean(Keys.pref(spec.key, "blur"), true)
     val radius = spec.prefs.filterIsInstance<PrefSpec.Slider>()
         .firstOrNull { it.key == Keys.pref(spec.key, "blur_radius") }?.let { prefs.value(it) } ?: 20f
     kit.VSpace(FpSpace.m)

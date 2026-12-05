@@ -17,15 +17,19 @@ package io.github.kotoriinsky.tsuzuri.hook.feature.sideindex
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RenderEffect
+import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.util.Log
 import android.view.View
 import android.view.ViewTreeObserver
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private val REFRACTION_DISPERSION_SHADER = """
 uniform shader content;
@@ -185,8 +189,8 @@ class SideIndexLiquidLayer(
         s.setFloatUniform("refractionHeight", refractionHeight)
         // Kyant 的 lens 传的是负值（向内取样：边缘是内部被压缩的镜像）
         s.setFloatUniform("refractionAmount", -refractionAmount)
-        s.setFloatUniform("depthEffect", 0f)
-        s.setFloatUniform("chromaticAberration", 1f)
+        s.setFloatUniform("depthEffect", DEPTH_EFFECT)
+        s.setFloatUniform("chromaticAberration", CHROMATIC_ABERRATION)
         val lens = RenderEffect.createRuntimeShaderEffect(s, "content")
         val effect = if (blurPx > 0f) {
             RenderEffect.createChainEffect(lens, RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP))
@@ -204,6 +208,75 @@ class SideIndexLiquidLayer(
         Log.i(TAG, "液态玻璃折射层就绪 ${width}x$height r=$r")
     }
 
+    /**
+     * 预览画布复用的液态玻璃折射渲染器：与真机共用同一份 `REFRACTION_DISPERSION_SHADER`
+     * 及光学常量，通过 GPU `RenderNode` 将壁纸面板区域按等比缩放渲染出边缘折射与色散。
+     */
+    class PreviewRenderer {
+        private val node = RenderNode("TsuzuriSideIndexLiquidPreview")
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val shader: RuntimeShader? = runCatching { RuntimeShader(REFRACTION_DISPERSION_SHADER) }.getOrNull()
+        private var signature = ""
+        private var source: Bitmap? = null
+
+        fun draw(
+            canvas: Canvas,
+            wallpaper: Bitmap,
+            phoneW: Float,
+            phoneH: Float,
+            panelLeftInPhone: Float,
+            panelTopInPhone: Float,
+            panelW: Int,
+            panelH: Int,
+            cornerRadiusPx: Float,
+            screenDensity: Float,
+            scale: Float,
+        ) {
+            if (panelW <= 0 || panelH <= 0 || !canvas.isHardwareAccelerated) return
+            val s = shader ?: return
+            val r = cornerRadiusPx.coerceIn(0f, min(panelW, panelH) / 2f)
+            val key = "$panelW/$panelH/$r/${panelLeftInPhone.roundToInt()}/${panelTopInPhone.roundToInt()}/${phoneW.roundToInt()}/${phoneH.roundToInt()}"
+            if (source !== wallpaper || signature != key) {
+                source = wallpaper
+                signature = key
+                val bmpShader = BitmapShader(wallpaper, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                val fillScale = maxOf(phoneW / wallpaper.width, phoneH / wallpaper.height)
+                bmpShader.setLocalMatrix(Matrix().apply {
+                    setScale(fillScale, fillScale)
+                    postTranslate(
+                        (phoneW - wallpaper.width * fillScale) / 2f - panelLeftInPhone,
+                        (phoneH - wallpaper.height * fillScale) / 2f - panelTopInPhone,
+                    )
+                })
+                paint.shader = bmpShader
+
+                val factor = (screenDensity * scale).coerceAtLeast(0.25f)
+                val maxRefractH = min(panelW, panelH) * 0.45f
+                s.setFloatUniform("size", panelW.toFloat(), panelH.toFloat())
+                s.setFloatUniform("offset", 0f, 0f)
+                s.setFloatUniform("cornerRadii", r, r, r, r)
+                s.setFloatUniform("refractionHeight", (REFRACTION_HEIGHT_DP * factor).coerceIn(2f, maxRefractH))
+                s.setFloatUniform("refractionAmount", -(REFRACTION_AMOUNT_DP * factor).coerceIn(2f, maxRefractH * 1.4f))
+                s.setFloatUniform("depthEffect", DEPTH_EFFECT)
+                s.setFloatUniform("chromaticAberration", CHROMATIC_ABERRATION)
+
+                val lens = RenderEffect.createRuntimeShaderEffect(s, "content")
+                val blurPx = (BLUR_DP * factor).coerceAtLeast(0f)
+                val effect = if (blurPx >= 0.5f) {
+                    RenderEffect.createChainEffect(lens, RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP))
+                } else {
+                    lens
+                }
+                node.setPosition(0, 0, panelW, panelH)
+                node.setRenderEffect(effect)
+                val rec = node.beginRecording(panelW, panelH)
+                rec.drawRect(0f, 0f, panelW.toFloat(), panelH.toFloat(), paint)
+                node.endRecording()
+            }
+            canvas.drawRenderNode(node)
+        }
+    }
+
     internal companion object {
         private const val TAG = "FP-SideIndex"
         /** 与 Kyant 示例底栏同量级（lens 24dp/24dp），面板更大所以略加。 */
@@ -211,6 +284,8 @@ class SideIndexLiquidLayer(
         const val REFRACTION_AMOUNT_DP = 36f
         /** 轻模糊：糊成一片就没有玻璃的透明感了（Kyant 底栏用 8dp）。 */
         const val BLUR_DP = 6f
+        const val DEPTH_EFFECT = 0.22f
+        const val CHROMATIC_ABERRATION = 1f
         const val FADE_MS = 120L
     }
 }
