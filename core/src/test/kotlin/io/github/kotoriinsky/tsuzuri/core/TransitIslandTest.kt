@@ -35,7 +35,8 @@ class TransitIslandTest {
             isOngoing = true,
         )
         assertNotNull(spec)
-        assertEquals("← 左转", spec.leftCapsule)
+        assertEquals(TransitIsland.NavManeuver.LEFT, spec.maneuver)
+        assertEquals("左转", spec.leftCapsule)
         assertEquals("150米", spec.rightCapsule)
         assertEquals("150米", spec.capsuleText)
     }
@@ -52,7 +53,8 @@ class TransitIslandTest {
         )
         assertNotNull(drive)
         assertEquals(TransitIsland.NavMode.DRIVE, drive.mode)
-        assertEquals("↗ 靠右", drive.leftCapsule)
+        assertEquals(TransitIsland.NavManeuver.SLIGHT_RIGHT, drive.maneuver)
+        assertEquals("靠右", drive.leftCapsule)
         assertEquals("500米", drive.rightCapsule)
         assertEquals("500米后 右前方进匝道", drive.title)
 
@@ -65,7 +67,8 @@ class TransitIslandTest {
         )
         assertNotNull(ride)
         assertEquals(TransitIsland.NavMode.RIDE, ride.mode)
-        assertEquals("→ 右转", ride.leftCapsule)
+        assertEquals(TransitIsland.NavManeuver.RIGHT, ride.maneuver)
+        assertEquals("右转", ride.leftCapsule)
         assertEquals("320米", ride.rightCapsule)
 
         // 3. 公交导航「还剩X站 + 目的站」
@@ -77,6 +80,7 @@ class TransitIslandTest {
         )
         assertNotNull(bus)
         assertEquals(TransitIsland.NavMode.TRANSIT, bus.mode)
+        assertEquals(TransitIsland.NavManeuver.TRANSIT, bus.maneuver)
         assertEquals("还剩3站", bus.leftCapsule)
         assertEquals("玉山广场站", bus.rightCapsule)
 
@@ -89,10 +93,32 @@ class TransitIslandTest {
         )
         assertNotNull(arrived)
         assertTrue(arrived.arrived)
+        assertEquals(TransitIsland.NavManeuver.ARRIVED, arrived.maneuver)
         assertEquals("已到达", arrived.leftCapsule)
         assertEquals("玉山广场站", arrived.rightCapsule)
 
-        // 5. 高德纯保活空壳通知（无转向/距离/耗时/站数）不应挂出空岛
+        // 5. 掉头 / 环岛 / 匝道 转向识别
+        val uturn = TransitIsland.parseMapNotification(
+            packageName = "com.autonavi.minimap",
+            title = "200米后 掉头",
+            text = "剩余 3分钟",
+            isOngoing = true,
+        )
+        assertNotNull(uturn)
+        assertEquals(TransitIsland.NavManeuver.UTURN, uturn.maneuver)
+        assertEquals("掉头", uturn.leftCapsule)
+
+        val roundabout = TransitIsland.parseMapNotification(
+            packageName = "com.autonavi.minimap",
+            title = "前方 120米 进入环岛",
+            text = "第2出口驶出",
+            isOngoing = true,
+        )
+        assertNotNull(roundabout)
+        assertEquals(TransitIsland.NavManeuver.ROUNDABOUT, roundabout.maneuver)
+        assertEquals("环岛", roundabout.leftCapsule)
+
+        // 6. 高德纯保活空壳通知（无转向/距离/耗时/站数）不应挂出空岛
         assertNull(
             TransitIsland.parseMapNotification(
                 packageName = "com.autonavi.minimap",

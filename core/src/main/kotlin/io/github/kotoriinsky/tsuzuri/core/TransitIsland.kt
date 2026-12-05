@@ -122,6 +122,19 @@ object TransitIsland {
         DRIVE,
     }
 
+    enum class NavManeuver {
+        STRAIGHT,
+        LEFT,
+        RIGHT,
+        SLIGHT_LEFT,
+        SLIGHT_RIGHT,
+        UTURN,
+        ROUNDABOUT,
+        RAMP,
+        TRANSIT,
+        ARRIVED,
+    }
+
     data class NavIslandSpec(
         val packageName: String,
         val title: String,
@@ -132,6 +145,11 @@ object TransitIsland {
         val leftCapsule: String = "",
         val rightCapsule: String = capsuleText,
         val arrived: Boolean = false,
+        val maneuver: NavManeuver = when {
+            arrived -> NavManeuver.ARRIVED
+            isTransit -> NavManeuver.TRANSIT
+            else -> NavManeuver.STRAIGHT
+        },
     )
 
     data class LineBadge(
@@ -265,7 +283,7 @@ object TransitIsland {
         val subtitle = lines.drop(1).joinToString(" · ").ifBlank { mainTitle }.take(42)
         val mode = detectNavMode(combined)
         val isTransit = mode == NavMode.TRANSIT
-        val (leftCapsule, rightCapsule) = buildNavCapsules(combined, mainTitle, mode, arrived)
+        val (maneuver, leftCapsule, rightCapsule) = buildNavCapsules(combined, mainTitle, mode, arrived)
 
         return NavIslandSpec(
             packageName = packageName,
@@ -277,6 +295,7 @@ object TransitIsland {
             leftCapsule = leftCapsule,
             rightCapsule = rightCapsule,
             arrived = arrived,
+            maneuver = maneuver,
         )
     }
 
@@ -635,10 +654,10 @@ object TransitIsland {
         fallbackTitle: String,
         mode: NavMode,
         arrived: Boolean,
-    ): Pair<String, String> {
+    ): Triple<NavManeuver, String, String> {
         if (arrived) {
             val dest = extractDestination(combined) ?: fallbackTitle.take(10)
-            return "已到达" to dest
+            return Triple(NavManeuver.ARRIVED, "已到达", dest)
         }
 
         if (mode == NavMode.TRANSIT) {
@@ -651,26 +670,34 @@ object TransitIsland {
             val right = extractTransitStation(combined)
                 ?: extractDistanceOrEta(combined)
                 ?: fallbackTitle.take(10)
-            return left to right
+            return Triple(NavManeuver.TRANSIT, left, right)
         }
 
-        val left = extractArrowAction(combined, mode)
+        val (maneuver, left) = extractManeuverAndAction(combined, mode)
         val right = extractDistanceOrEta(combined) ?: fallbackTitle.take(10)
-        return left to right
+        return Triple(maneuver, left, right)
     }
 
-    private fun extractArrowAction(combined: String, mode: NavMode): String = when {
-        combined.contains("掉头") || combined.contains("调头") || combined.contains("u-turn", ignoreCase = true) -> "↺ 掉头"
-        combined.contains("环岛") || combined.contains("roundabout", ignoreCase = true) -> "↻ 环岛"
-        combined.contains("左前方") || combined.contains("靠左") || combined.contains("keep left", ignoreCase = true) -> "↖ 靠左"
-        combined.contains("右前方") || combined.contains("靠右") || combined.contains("keep right", ignoreCase = true) -> "↗ 靠右"
-        combined.contains("匝道") || combined.contains("ramp", ignoreCase = true) -> "↗ 进匝道"
-        combined.contains("左转") || combined.contains("turn left", ignoreCase = true) -> "← 左转"
-        combined.contains("右转") || combined.contains("turn right", ignoreCase = true) -> "→ 右转"
-        combined.contains("直行") || combined.contains("continue", ignoreCase = true) || combined.contains("straight", ignoreCase = true) -> "↑ 直行"
-        mode == NavMode.WALK -> "↑ 步行"
-        mode == NavMode.RIDE -> "↑ 骑行"
-        else -> "↑ 驾车"
+    private fun extractManeuverAndAction(combined: String, mode: NavMode): Pair<NavManeuver, String> = when {
+        combined.contains("掉头") || combined.contains("调头") || combined.contains("u-turn", ignoreCase = true) ->
+            NavManeuver.UTURN to "掉头"
+        combined.contains("环岛") || combined.contains("roundabout", ignoreCase = true) ->
+            NavManeuver.ROUNDABOUT to "环岛"
+        combined.contains("左前方") || combined.contains("靠左") || combined.contains("keep left", ignoreCase = true) ->
+            NavManeuver.SLIGHT_LEFT to "靠左"
+        combined.contains("右前方") || combined.contains("靠右") || combined.contains("keep right", ignoreCase = true) ->
+            NavManeuver.SLIGHT_RIGHT to "靠右"
+        combined.contains("匝道") || combined.contains("ramp", ignoreCase = true) ->
+            NavManeuver.RAMP to "进匝道"
+        combined.contains("左转") || combined.contains("turn left", ignoreCase = true) ->
+            NavManeuver.LEFT to "左转"
+        combined.contains("右转") || combined.contains("turn right", ignoreCase = true) ->
+            NavManeuver.RIGHT to "右转"
+        combined.contains("直行") || combined.contains("continue", ignoreCase = true) || combined.contains("straight", ignoreCase = true) ->
+            NavManeuver.STRAIGHT to "直行"
+        mode == NavMode.WALK -> NavManeuver.STRAIGHT to "步行"
+        mode == NavMode.RIDE -> NavManeuver.STRAIGHT to "骑行"
+        else -> NavManeuver.STRAIGHT to "驾车"
     }
 
     private fun extractTransitStation(combined: String): String? {

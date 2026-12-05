@@ -64,11 +64,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private const val PIC_METRO = "transit_metro_icon"
     private const val ACTION_METRO_OPEN = "miui.focus.action_metro_open"
     private const val ACTION_METRO_CLOSE = "miui.focus.action_metro_close"
+    private const val ACTION_NAV_CLOSE = "miui.focus.action_nav_close"
     private const val BROADCAST_BTN = "io.github.kotoriinsky.tsuzuri.TRANSIT_ISLAND_BTN"
     private const val SENDER_PERMISSION = "android.permission.STATUS_BAR_SERVICE"
     private const val EXTRA_OP = "op"
+    private const val EXTRA_NAV_KEY = "nav_key"
     private const val OP_OPEN_METRO = "open_metro"
     private const val OP_CLOSE_METRO = "close_metro"
+    private const val OP_CLOSE_NAV = "close_nav"
     private const val BASE_NAV_ID = 0x547400
     private const val METRO_ISLAND_ID = 0x5474FF
     private const val METRO_AUTO_EXPIRE_MS = 20L * 60L * 1000L
@@ -81,11 +84,25 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private const val CAPSULE_TEXT_SIZE_SP = 14f
     private const val MARQUEE_GAP = "     "
 
+    private data class NavSignature(
+        val leftCapsule: String,
+        val rightCapsule: String,
+        val title: String,
+        val subtitle: String,
+        val arrived: Boolean,
+        val maneuver: TransitIsland.NavManeuver,
+    )
+
     private val main = Handler(Looper.getMainLooper())
     private val nextNavId = AtomicInteger(BASE_NAV_ID)
     private val activeNavIslands = ConcurrentHashMap<String, Int>()
+    private val activeNavPkgs = ConcurrentHashMap<String, String>()
+    private val lastNavSignatures = ConcurrentHashMap<String, NavSignature>()
+    private val dismissedNavKeys = ConcurrentHashMap.newKeySet<String>()
+    private val nativeFocusKeysByPkg = ConcurrentHashMap<String, MutableSet<String>>()
     private val navExpireTasks = ConcurrentHashMap<String, Runnable>()
     private val appIconCache = ConcurrentHashMap<String, Icon>()
+    private val navManeuverIconCache = ConcurrentHashMap<TransitIsland.NavManeuver, Icon>()
 
     @Volatile private var hostContext: Context? = null
     @Volatile private var hookCtx: HookContext? = null
@@ -164,7 +181,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 val res = chain.proceed()
                 val sbn = chain.args.getOrNull(0) as? StatusBarNotification
                 if (sbn != null) {
-                    runCatching { cancelNavIsland(sbn.key) }
+                    runCatching { onNotificationRemoved(sbn) }
                 }
                 res
             })
@@ -188,7 +205,12 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         val ids = activeNavIslands.values.toList()
         activeNavIslands.clear()
+        activeNavPkgs.clear()
+        lastNavSignatures.clear()
+        dismissedNavKeys.clear()
+        nativeFocusKeysByPkg.clear()
         appIconCache.clear()
+        navManeuverIconCache.clear()
         activeMetroStation = ""
         activeMetroRiding = false
         dismissedMetroStation = ""
@@ -232,21 +254,36 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         val isOngoing = sbn.isOngoing || (n.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val hasFocus = extras.containsKey("miui.focus.param")
+        val pkg = sbn.packageName
+        if (hasFocus) {
+            nativeFocusKeysByPkg.computeIfAbsent(pkg) { ConcurrentHashMap.newKeySet() }.add(sbn.key)
+            // 同包名地图 App 已启用系统原生焦点岛，立即撤掉我们补发的手动导航岛，彻底防止双岛并存
+            cancelNavIslandsForPackage(pkg)
+            return
+        } else {
+            removeNativeFocusKey(pkg, sbn.key)
+            if (hasActiveNativeFocus(pkg)) {
+                cancelNavIsland(sbn.key)
+                return
+            }
+        }
+        if (sbn.key in dismissedNavKeys) return
+
         if (isOngoing) {
             hookCtx?.log(
                 Log.DEBUG,
-                "$TAG: 地图常驻通知 pkg=${sbn.packageName} hasFocus=$hasFocus title=${title?.take(24)} text=${text?.take(32)} rv=${extraLines.size}",
+                "$TAG: 地图常驻通知 pkg=$pkg hasFocus=$hasFocus title=${title?.take(24)} text=${text?.take(32)} rv=${extraLines.size}",
             )
         }
         val spec = TransitIsland.parseMapNotification(
-            packageName = sbn.packageName,
+            packageName = pkg,
             title = title,
             text = text,
             subText = subText,
             extraLines = extraLines,
             isOngoing = isOngoing,
             isGroupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0,
-            hasExistingFocus = hasFocus,
+            hasExistingFocus = false,
         ) ?: run {
             cancelNavIsland(sbn.key)
             return
@@ -256,6 +293,33 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val sourceKey = sbn.key
         main.post { postNavIsland(host, sourceKey, n, spec) }
     }
+
+    private fun onNotificationRemoved(sbn: StatusBarNotification) {
+        removeNativeFocusKey(sbn.packageName, sbn.key)
+        dismissedNavKeys.remove(sbn.key)
+        cancelNavIsland(sbn.key)
+    }
+
+    private fun removeNativeFocusKey(pkg: String, key: String) {
+        val set = nativeFocusKeysByPkg[pkg] ?: return
+        set.remove(key)
+        if (set.isEmpty()) nativeFocusKeysByPkg.remove(pkg, set)
+    }
+
+    private fun hasActiveNativeFocus(pkg: String): Boolean =
+        nativeFocusKeysByPkg[pkg]?.isNotEmpty() == true
+
+    private fun cancelNavIslandsForPackage(pkg: String) {
+        val toCancel = activeNavPkgs.entries.filter { it.value == pkg }.map { it.key }
+        for (key in toCancel) {
+            cancelNavIsland(key)
+        }
+    }
+
+    private fun resolveNavManeuverIcon(maneuver: TransitIsland.NavManeuver): Icon =
+        navManeuverIconCache.computeIfAbsent(maneuver) {
+            Icon.createWithBitmap(NavManeuverIcons.render(it))
+        }
 
     private fun postNavIsland(
         host: Context,
@@ -267,9 +331,36 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         ensureChannel(nm)
 
         val isNew = !activeNavIslands.containsKey(sourceKey)
+        val sig = NavSignature(
+            leftCapsule = spec.leftCapsule,
+            rightCapsule = spec.rightCapsule,
+            title = spec.title,
+            subtitle = spec.subtitle,
+            arrived = spec.arrived,
+            maneuver = spec.maneuver,
+        )
+        // 内容完全未变时跳过重复 notify，避免胶囊跑马灯动画每隔一秒被重置闪烁
+        if (!isNew && lastNavSignatures[sourceKey] == sig) {
+            scheduleNavExpire(sourceKey, if (spec.arrived) NAV_ARRIVED_EXPIRE_MS else NAV_STALE_EXPIRE_MS, spec.arrived)
+            return
+        }
+
         val islandId = activeNavIslands.computeIfAbsent(sourceKey) { nextNavId.getAndIncrement() }
-        val icon = orig.getLargeIcon() ?: resolveAppIcon(host, spec.packageName)
+        activeNavPkgs[sourceKey] = spec.packageName
+        lastNavSignatures[sourceKey] = sig
+
+        val icon = resolveNavManeuverIcon(spec.maneuver)
         val picObj = JSONObject().put("type", 1).put("pic", PIC_NAV).put("picDark", PIC_NAV)
+        val closePi = buildNavClosePendingIntent(host, islandId, sourceKey)
+        val actionBundle = Bundle().apply {
+            putParcelable(ACTION_NAV_CLOSE, Notification.Action.Builder(null, "关闭", closePi).build())
+        }
+        val btnArr = JSONArray().put(
+            JSONObject()
+                .put("type", 0)
+                .put("action", ACTION_NAV_CLOSE)
+                .put("actionTitle", "关闭"),
+        )
 
         val bigIsland = JSONObject()
             .put(
@@ -324,12 +415,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     .put("title", spec.title)
                     .put("content", spec.subtitle),
             )
+            .put("textButton", btnArr)
 
         val pics = Bundle().apply { putParcelable(PIC_NAV, icon) }
         val focusExtras = Bundle().apply {
             putBoolean("show_notification", false)
             putString("miui.focus.param", JSONObject().put("param_v2", param).toString())
             putBundle("miui.focus.pics", pics)
+            putBundle("miui.focus.actions", actionBundle)
             putString("miui.targetPkg", spec.packageName)
         }
 
@@ -349,7 +442,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 scheduleNavExpire(sourceKey, if (spec.arrived) NAV_ARRIVED_EXPIRE_MS else NAV_STALE_EXPIRE_MS, spec.arrived)
                 hookCtx?.log(
                     Log.INFO,
-                    "$TAG: 已挂出导航岛 mode=${spec.mode} left=${spec.leftCapsule} right=${spec.rightCapsule} arrived=${spec.arrived} float=$isNew",
+                    "$TAG: 已挂出导航岛 mode=${spec.mode} maneuver=${spec.maneuver} left=${spec.leftCapsule} right=${spec.rightCapsule} arrived=${spec.arrived} float=$isNew",
                 )
             }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送导航超级岛失败", it) }
@@ -957,6 +1050,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                             markMetroActionHandled()
                             cancelMetroIsland()
                         }
+                        OP_CLOSE_NAV -> {
+                            val navKey = intent.getStringExtra(EXTRA_NAV_KEY).orEmpty()
+                            if (navKey.isNotEmpty()) {
+                                dismissedNavKeys.add(navKey)
+                                cancelNavIsland(navKey)
+                                hookCtx?.log(Log.INFO, "$TAG: 用户手动关闭导航岛 key=$navKey")
+                            }
+                        }
                     }
                 }
             }
@@ -1040,8 +1141,23 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         )
     }
 
+    private fun buildNavClosePendingIntent(host: Context, requestCode: Int, sourceKey: String): PendingIntent {
+        val intent = Intent(BROADCAST_BTN)
+            .setPackage(host.packageName)
+            .putExtra(EXTRA_OP, OP_CLOSE_NAV)
+            .putExtra(EXTRA_NAV_KEY, sourceKey)
+        return PendingIntent.getBroadcast(
+            host,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
     private fun cancelNavIsland(sourceKey: String) {
         navExpireTasks.remove(sourceKey)?.let { main.removeCallbacks(it) }
+        activeNavPkgs.remove(sourceKey)
+        lastNavSignatures.remove(sourceKey)
         val id = activeNavIslands.remove(sourceKey) ?: return
         main.post {
             runCatching { hostContext?.getSystemService(NotificationManager::class.java)?.cancel(id) }
