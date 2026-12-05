@@ -6,6 +6,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import io.github.kotoriinsky.tsuzuri.core.FeatureSpec
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
@@ -13,7 +14,10 @@ import io.github.kotoriinsky.tsuzuri.ui.fpString
 import io.github.kotoriinsky.tsuzuri.ui.fpStringRes
 import io.github.kotoriinsky.tsuzuri.ui.kit.FpEmphasis
 import io.github.kotoriinsky.tsuzuri.ui.kit.LocalFpKit
+import io.github.kotoriinsky.tsuzuri.ui.kit.LocalFpMessageHost
+import io.github.kotoriinsky.tsuzuri.ui.kit.showToast
 import io.github.kotoriinsky.tsuzuri.ui.state.FrameworkBridge
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun featureScopeReady(spec: FeatureSpec): Boolean {
@@ -25,7 +29,11 @@ internal fun featureScopeReady(spec: FeatureSpec): Boolean {
  * 申请作用域：框架弹系统确认框；不成功就打开 LSPosed 让用户自己勾。
  * 首页横幅、详情页横幅、模块状态页共用这一个入口，结果都用 Toast 说清楚。
  */
-internal fun requestScopes(context: Context, targets: List<ScopeTarget>) {
+internal fun requestScopes(
+    context: Context,
+    targets: List<ScopeTarget>,
+    onMessage: ((String) -> Unit)? = null,
+) {
     if (targets.isEmpty()) return
     val packages = targets.map { it.packageName }
     FrameworkBridge.requestScopes(packages) { ok, message ->
@@ -35,7 +43,11 @@ internal fun requestScopes(context: Context, targets: List<ScopeTarget>) {
             context.getString(fpStringRes(context, "setup.request.failed"), message.orEmpty())
         }
         android.os.Handler(android.os.Looper.getMainLooper()).post {
-            Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+            if (onMessage != null) {
+                onMessage(text)
+            } else {
+                Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+            }
             if (!ok) openLsposedManager(context)
             FrameworkBridge.refresh()
         }
@@ -52,6 +64,8 @@ internal fun ScopeRequirement(spec: FeatureSpec, onFix: () -> Unit) {
     if (featureScopeReady(spec)) return
     val context = LocalContext.current
     val kit = LocalFpKit.current
+    val messages = LocalFpMessageHost.current
+    val scope = rememberCoroutineScope()
     if (!status.connected) {
         kit.Banner(fpString("home.inactive.banner"), FpEmphasis.NEGATIVE, fpString("home.inactive.banner.action")) {
             openLsposedManager(context)
@@ -63,7 +77,7 @@ internal fun ScopeRequirement(spec: FeatureSpec, onFix: () -> Unit) {
         fpString("feature.scope.required", missing.map { fpString(it.labelI18n) }.joinToString("、")),
         FpEmphasis.NEGATIVE,
         fpString("home.scope.banner.action"),
-    ) { requestScopes(context, missing) }
+    ) { requestScopes(context, missing) { msg -> scope.launch { messages.showToast(msg) } } }
 }
 
 /**
@@ -75,6 +89,8 @@ internal fun ScopeRequirement(spec: FeatureSpec, onFix: () -> Unit) {
 @Composable
 internal fun ScopedFeatureRow(spec: FeatureSpec, prefs: io.github.kotoriinsky.tsuzuri.core.Prefs, onOpen: () -> Unit) {
     val kit = LocalFpKit.current
+    val messages = LocalFpMessageHost.current
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val status by FrameworkBridge.status
     val ready = featureScopeReady(spec)
@@ -102,7 +118,11 @@ internal fun ScopedFeatureRow(spec: FeatureSpec, prefs: io.github.kotoriinsky.ts
         visible = asking,
         onConfirm = {
             asking = false
-            if (connected) requestScopes(context, missing) else openLsposedManager(context)
+            if (connected) {
+                requestScopes(context, missing) { msg -> scope.launch { messages.showToast(msg) } }
+            } else {
+                openLsposedManager(context)
+            }
         },
         onDismiss = { asking = false },
     )

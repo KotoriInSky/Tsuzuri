@@ -2,7 +2,10 @@ package io.github.kotoriinsky.tsuzuri.ui.screen
 
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
+import androidx.compose.runtime.rememberCoroutineScope
+import io.github.kotoriinsky.tsuzuri.ui.kit.LocalFpMessageHost
+import io.github.kotoriinsky.tsuzuri.ui.kit.showToast
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,10 +69,13 @@ private const val THIRD_PARTY_URL = "https://github.com/KotoriInSky/Tsuzuri/blob
 @Composable
 fun CreditsScreen(padding: PaddingValues) {
     val kit = LocalFpKit.current
+    val messages = LocalFpMessageHost.current
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val openFailed = fpString("external.open.failed")
     fun open(url: String) {
         val ok = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
-        if (!ok) Toast.makeText(context, context.getString(fpStringRes(context, "external.open.failed")), Toast.LENGTH_SHORT).show()
+        if (!ok) scope.launch { messages.showToast(openFailed) }
     }
     Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
         // 不分组（用户 2026-10-25）：一张卡按名字排序列出全部项目

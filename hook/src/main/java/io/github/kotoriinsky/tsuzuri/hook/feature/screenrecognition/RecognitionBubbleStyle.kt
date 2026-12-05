@@ -1139,7 +1139,7 @@ object RecognitionBubbleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK
                     val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                         as? android.content.ClipboardManager ?: return false
                     cm.setPrimaryClip(android.content.ClipData.newPlainText(LABEL_COPY, text))
-                    android.widget.Toast.makeText(context, "已复制识别文字", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show()
                     Log.i(TAG, "识别文字已复制（${text.length} 字）")
                     true
                 }

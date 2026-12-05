@@ -5,7 +5,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
-import android.widget.Toast
+import androidx.compose.runtime.rememberCoroutineScope
+import io.github.kotoriinsky.tsuzuri.ui.kit.LocalFpMessageHost
+import io.github.kotoriinsky.tsuzuri.ui.kit.showToast
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,7 +42,14 @@ import io.github.kotoriinsky.tsuzuri.ui.kit.LocalFpKit
 @Composable
 fun AboutScreen(padding: PaddingValues, navigate: (io.github.kotoriinsky.tsuzuri.ui.nav.Dest) -> Unit) {
     val kit = LocalFpKit.current
+    val messages = LocalFpMessageHost.current
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val openFailed = fpString("external.open.failed")
+    fun openUrl(url: String) {
+        val opened = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
+        if (!opened) scope.launch { messages.showToast(openFailed) }
+    }
     val iconPx = with(LocalDensity.current) { AppIdentityIconSize.roundToPx() }
     val icon = remember(context, iconPx) { appIcon(context, iconPx) }
     Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
@@ -49,11 +59,11 @@ fun AboutScreen(padding: PaddingValues, navigate: (io.github.kotoriinsky.tsuzuri
             detail = fpString("about.version.line", BuildConfig.MODULE_VERSION),
         )
         kit.Card {
-            kit.ActionRow(fpString("about.changelog.title"), null, null, { openAboutUrl(context, "$REPO_URL/blob/main/CHANGELOG.md") }, navigates = true)
+            kit.ActionRow(fpString("about.changelog.title"), null, null, { openUrl("$REPO_URL/blob/main/CHANGELOG.md") }, navigates = true)
             kit.Divider()
-            kit.ActionRow(fpString("about.feedback"), null, null, { openAboutUrl(context, "$REPO_URL/issues") }, navigates = true)
+            kit.ActionRow(fpString("about.feedback"), null, null, { openUrl("$REPO_URL/issues") }, navigates = true)
             kit.Divider()
-            kit.ActionRow(fpString("about.repo"), null, null, { openAboutUrl(context, REPO_URL) }, navigates = true)
+            kit.ActionRow(fpString("about.repo"), null, null, { openUrl(REPO_URL) }, navigates = true)
         }
         kit.VSpace(12.dp)
         kit.Card {
@@ -85,8 +95,3 @@ private fun appIcon(context: Context, sizePx: Int): ImageBitmap? = runCatching {
 }.getOrNull()
 
 private const val REPO_URL = "https://github.com/KotoriInSky/Tsuzuri"
-
-private fun openAboutUrl(context: Context, url: String) {
-    val opened = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
-    if (!opened) Toast.makeText(context, context.getString(fpStringRes(context, "external.open.failed")), Toast.LENGTH_SHORT).show()
-}

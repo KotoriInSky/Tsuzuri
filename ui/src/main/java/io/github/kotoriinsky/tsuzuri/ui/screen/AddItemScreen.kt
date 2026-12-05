@@ -5,7 +5,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.widget.Toast
+import io.github.kotoriinsky.tsuzuri.ui.kit.LocalFpMessageHost
+import io.github.kotoriinsky.tsuzuri.ui.kit.showToast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -175,6 +176,8 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
         }
     }
 
+    val messages = LocalFpMessageHost.current
+    val toastScope = rememberCoroutineScope()
     var pendingCreatorPkg by rememberSaveable { mutableStateOf<String?>(null) }
     val createShortcutLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -185,16 +188,16 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
         val data = res.data
         val normalized = data?.let { normalizeCreatedShortcut(context, it, creatorPkg) }
         if (normalized == null) {
-            Toast.makeText(context, createShortcutFailed, Toast.LENGTH_SHORT).show()
+            toastScope.launch { messages.showToast(createShortcutFailed) }
             return@rememberLauncherForActivityResult
         }
         val (storedKey, displayName) = normalized
         if (storedKey !in selected && items.size >= spec.maxCount) {
-            Toast.makeText(context, maxReachedText ?: createShortcutFailed, Toast.LENGTH_SHORT).show()
+            toastScope.launch { messages.showToast(maxReachedText ?: createShortcutFailed) }
             return@rememberLauncherForActivityResult
         }
         toggle(storedKey, true)
-        Toast.makeText(context, createShortcutAddedFmt.replace("{name}", displayName), Toast.LENGTH_SHORT).show()
+        toastScope.launch { messages.showToast(createShortcutAddedFmt.replace("{name}", displayName)) }
     }
 
     Column(Modifier.fillMaxSize().padding(padding)) {
@@ -286,7 +289,7 @@ fun AddItemScreen(spec: PrefSpec.OrderedList, padding: PaddingValues, onNavigate
                                                 runCatching { createShortcutLauncher.launch(launchIntent) }
                                                     .onFailure {
                                                         pendingCreatorPkg = null
-                                                        Toast.makeText(context, createShortcutFailed, Toast.LENGTH_SHORT).show()
+                                                        toastScope.launch { messages.showToast(createShortcutFailed) }
                                                     }
                                             },
                                         )

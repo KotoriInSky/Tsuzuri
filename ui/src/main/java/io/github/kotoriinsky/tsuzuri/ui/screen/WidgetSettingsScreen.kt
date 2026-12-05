@@ -1,6 +1,7 @@
 package io.github.kotoriinsky.tsuzuri.ui.screen
 
-import android.widget.Toast
+import io.github.kotoriinsky.tsuzuri.ui.kit.LocalFpMessageHost
+import io.github.kotoriinsky.tsuzuri.ui.kit.showToast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +35,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun WidgetSettingsScreen(padding: PaddingValues, navigate: (Dest) -> Unit) {
     val kit = LocalFpKit.current
+    val messages = LocalFpMessageHost.current
     val context = LocalContext.current
     val prefs = ConfigStore.observe()
 
@@ -94,7 +96,7 @@ fun WidgetSettingsScreen(padding: PaddingValues, navigate: (Dest) -> Unit) {
                         } else {
                             "widget.desktop.restart.need_root"
                         }
-                        Toast.makeText(context, context.getString(fpStringRes(context, key)), Toast.LENGTH_SHORT).show()
+                        messages.showToast(context.getString(fpStringRes(context, key)))
                     }
                 },
             )

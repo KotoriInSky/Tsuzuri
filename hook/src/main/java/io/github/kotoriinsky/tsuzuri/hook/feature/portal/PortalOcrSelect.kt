@@ -294,7 +294,7 @@ internal object PortalOcrSelect {
         }
         fun withText(block: (String) -> Unit) {
             val text = sel.selectedText()
-            if (text.isEmpty()) Toast.makeText(context, "请选择文字", Toast.LENGTH_SHORT).show() else block(text)
+            if (text.isEmpty()) Toast.makeText(context, "未选中文字", Toast.LENGTH_SHORT).show() else block(text)
         }
         return LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -319,7 +319,7 @@ internal object PortalOcrSelect {
                             // 失败时不关页：原来静默关掉，用户以为复制成功了，选区也丢了。
                             // 留在原页，用户还能改用「分享」把文字带走。
                             w("写剪贴板失败", t)
-                            Toast.makeText(context, "复制失败，可以试试分享", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show()
                         }
                     }
                 },

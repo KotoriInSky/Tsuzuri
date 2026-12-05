@@ -299,7 +299,7 @@ object PortalOriginalMedia {
             runCatching { active.host.refresh?.invoke(view) }.onFailure { active.ctx.log(android.util.Log.WARN, "更新媒体卡失败", it) }
         }
         if (show != null || bound.isNotEmpty()) {
-            if (ready == null) Toast.makeText(active.context, "未取得可用图片", Toast.LENGTH_SHORT).show()
+            if (ready == null) Toast.makeText(active.context, "图片不可用", Toast.LENGTH_SHORT).show()
         }
     }
     /** 用户主动重选时旧原文件失效，不能继续保存另一张图片。 */
@@ -472,11 +472,11 @@ object PortalOriginalMedia {
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     try { context.startActivity(Intent.createChooser(send, "分享媒体").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    catch (_: Exception) { Toast.makeText(context, "没有可接收此媒体的应用", Toast.LENGTH_SHORT).show() }
+                    catch (_: Exception) { Toast.makeText(context, "未找到可用应用", Toast.LENGTH_SHORT).show() }
                 }
             } catch (e: Exception) {
                 active.ctx.log(android.util.Log.WARN, "准备媒体分享失败：${e.javaClass.simpleName}")
-                main.post { if (session.isCurrent(active.id)) Toast.makeText(context, "分享失败，请重试", Toast.LENGTH_SHORT).show() }
+                main.post { if (session.isCurrent(active.id)) Toast.makeText(context, "分享失败", Toast.LENGTH_SHORT).show() }
             }
         }
         return true
@@ -517,14 +517,14 @@ object PortalOriginalMedia {
                         active.ctx.log(android.util.Log.INFO, "原媒体编辑已交付：格式=${asset.format.extension} 实况=${ready.live}")
                     } else {
                         runCatching { context.contentResolver.delete(uri, null, null) }
-                        Toast.makeText(context, "没有可用的图片编辑器", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "未找到图片编辑器", Toast.LENGTH_SHORT).show()
                     }
                 }
             } catch (e: Exception) {
                 copy?.let { runCatching { context.contentResolver.delete(it, null, null) } }
                 active.ctx.log(android.util.Log.WARN, "准备媒体编辑失败：${e.javaClass.simpleName}")
                 main.post {
-                    if (session.isCurrent(active.id)) Toast.makeText(context, "编辑失败，请重试", Toast.LENGTH_SHORT).show()
+                    if (session.isCurrent(active.id)) Toast.makeText(context, "编辑失败", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -556,13 +556,13 @@ object PortalOriginalMedia {
             } catch (e: Exception) {
                 saved?.let { runCatching { context.contentResolver.delete(it, null, null) } }
                 ctx.log(android.util.Log.WARN, "保存原媒体失败：${e.javaClass.simpleName}")
-                main.post { Toast.makeText(context, "保存失败，请重试", Toast.LENGTH_SHORT).show() }
+                main.post { Toast.makeText(context, "保存失败", Toast.LENGTH_SHORT).show() }
             }
         }
         return true
     }
     private fun pending(context: Context, active: State): Boolean {
-        Toast.makeText(context, if (active.error) "原媒体加载失败，请重新识别" else "原媒体正在加载，请稍候", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, if (active.error) "原图加载失败" else "原图加载中", Toast.LENGTH_SHORT).show()
         return true
     }
     /** 位图只在用户操作时编码，下载阻塞不能延迟三秒后的静态展示。 */

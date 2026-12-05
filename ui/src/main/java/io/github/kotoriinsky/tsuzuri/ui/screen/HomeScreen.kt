@@ -1,7 +1,8 @@
 package io.github.kotoriinsky.tsuzuri.ui.screen
 
 import io.github.kotoriinsky.tsuzuri.ui.state.ModuleScopes
-import android.widget.Toast
+import io.github.kotoriinsky.tsuzuri.ui.kit.LocalFpMessageHost
+import io.github.kotoriinsky.tsuzuri.ui.kit.showToast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.rounded.Refresh
@@ -51,6 +52,7 @@ import io.github.kotoriinsky.tsuzuri.ui.state.FrameworkPhase
 @Composable
 fun HomeScreen(padding: PaddingValues, navigate: (Dest) -> Unit) {
     val kit = LocalFpKit.current
+    val messages = LocalFpMessageHost.current
     val status by FrameworkBridge.status
 
     Column(
@@ -83,7 +85,7 @@ fun HomeScreen(padding: PaddingValues, navigate: (Dest) -> Unit) {
                             o.fullyReloaded -> context.getString(fpStringRes(context, "setup.reload.done"), o.hotOk)
                             else -> context.getString(fpStringRes(context, "setup.reload.partial"), o.hotOk, o.hotFailed)
                         }
-                        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+                        messages.showToast(text)
                         if (!o.anyReloaded) navigate(Dest.Setup)
                     }
                 })
@@ -263,6 +265,7 @@ internal fun HomeRestartAction() {
     val kit = LocalFpKit.current
     val context = LocalContext.current
     val status by FrameworkBridge.status
+    val messages = LocalFpMessageHost.current
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -303,7 +306,7 @@ internal fun HomeRestartAction() {
                     else -> context.getString(fpStringRes(context, "setup.root.failed"))
                 }
                 busy = false
-                Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+                messages.showToast(text)
             }
         },
         onDismiss = { confirm = false },
