@@ -72,8 +72,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private const val BASE_NAV_ID = 0x547400
     private const val METRO_ISLAND_ID = 0x5474FF
     private const val METRO_AUTO_EXPIRE_MS = 20L * 60L * 1000L
-    /** 点过「亮码」或「关闭」后进入乘车静默期，10 分钟内途经站点不再重复弹窗提示。 */
-    private const val METRO_POST_ACTION_QUIET_MS = 10L * 60L * 1000L
+    /** 同站手动关闭/亮码后的屏蔽时长（仅限同一站，换到下一站立即放行）。 */
+    private const val METRO_SAME_STATION_SUPPRESS_MS = 8L * 60L * 1000L
     private const val CAPSULE_TEXT_SIZE_SP = 14f
     private const val MARQUEE_GAP = "     "
 
@@ -91,7 +91,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     @Volatile private var lastDomesticGeoCity: String = ""
     @Volatile private var activeMetroStation: String = ""
     @Volatile private var dismissedMetroStation: String = ""
-    @Volatile private var metroQuietUntilMs: Long = 0L
+    @Volatile private var dismissedUntilMs: Long = 0L
     private val metroExpireRunnable = Runnable { cancelMetroIsland() }
 
     override val installId: String = "${Catalog.TRANSIT_ISLAND}.sysui"
@@ -183,7 +183,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         appIconCache.clear()
         activeMetroStation = ""
         dismissedMetroStation = ""
-        metroQuietUntilMs = 0L
+        dismissedUntilMs = 0L
         main.post {
             val nm = ctx?.getSystemService(NotificationManager::class.java)
             for (id in ids) runCatching { nm?.cancel(id) }
@@ -353,8 +353,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         } else {
             TransitIsland.inferDomesticCityId(cityId, station, lines, lastMetroIntentUri, lastDomesticGeoCity)
         }
-        // 右上角与胶囊左侧统一展示城市地铁标志性几何徽章；国内乘车码 App 图标内嵌至「亮码」按钮内共存
-        val badgeBitmap = OverseasMetroBadges.render(
+        // 右上角与胶囊左侧统一展示城市地铁徽章：优先加载官方裁切资产，缺失时回退矢量绘制
+        val badgeBitmap = loadBadgeAssetBitmap(host, resolvedCityId) ?: OverseasMetroBadges.render(
             density = host.resources.displayMetrics.density,
             cityId = resolvedCityId,
             firstLineName = firstLine?.name.orEmpty(),
@@ -490,6 +490,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         runCatching { nm.notify(METRO_ISLAND_ID, notif) }
             .onSuccess {
                 activeMetroStation = station
+                if (dismissedMetroStation != station) {
+                    dismissedMetroStation = ""
+                    dismissedUntilMs = 0L
+                }
+                if (!reminderOnly) {
+                    notifyDomesticAnchor(host, active = true, station = station)
+                }
                 main.removeCallbacks(metroExpireRunnable)
                 main.postDelayed(metroExpireRunnable, METRO_AUTO_EXPIRE_MS)
                 // 大岛弹出后与缩回胶囊后各巡检一次，对超长站名/线路 TextView 启用循环滚动并锁定 14sp 字号
@@ -817,7 +824,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
                     val active = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_ACTIVE, false)
                     if (!active) {
-                        cancelMetroIsland()
+                        val exitStation = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)?.trim().orEmpty()
+                        // 离站围栏触发：收起当前岛，并解除该站的同站屏蔽
+                        if (exitStation.isNotEmpty() && exitStation == dismissedMetroStation) {
+                            dismissedMetroStation = ""
+                            dismissedUntilMs = 0L
+                        }
+                        cancelMetroIsland(notifyAnchor = false)
                         return
                     }
                     val station = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)?.trim().orEmpty()
@@ -826,10 +839,11 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     if (station == activeMetroStation) {
                         return
                     }
-                    if (station == dismissedMetroStation || now < metroQuietUntilMs) {
+                    // 仅屏蔽同一站（离开本站前不重复弹出）；到达新站时正常触发，不跨站误杀
+                    if (station == dismissedMetroStation && now < dismissedUntilMs) {
                         hookCtx?.log(
                             Log.INFO,
-                            "$TAG: 乘车静默期内跳过重复提示 station=$station dismissed=$dismissedMetroStation",
+                            "$TAG: 同站屏蔽期内跳过重复提示 station=$station",
                         )
                         return
                     }
@@ -978,16 +992,45 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val current = activeMetroStation
         if (current.isNotEmpty()) {
             dismissedMetroStation = current
+            dismissedUntilMs = SystemClock.elapsedRealtime() + METRO_SAME_STATION_SUPPRESS_MS
         }
-        metroQuietUntilMs = SystemClock.elapsedRealtime() + METRO_POST_ACTION_QUIET_MS
     }
 
-    private fun cancelMetroIsland() {
+    private fun cancelMetroIsland(notifyAnchor: Boolean = true) {
         activeMetroStation = ""
         main.removeCallbacks(metroExpireRunnable)
+        if (notifyAnchor) {
+            hostContext?.let { notifyDomesticAnchor(it, active = false, station = "") }
+        }
         main.post {
             runCatching { hostContext?.getSystemService(NotificationManager::class.java)?.cancel(METRO_ISLAND_ID) }
         }
+    }
+
+    private fun notifyDomesticAnchor(host: Context, active: Boolean, station: String) {
+        val intent = Intent(TransitIsland.ACTION_DOMESTIC_ANCHOR)
+            .setPackage("android")
+            .putExtra(TransitIsland.EXTRA_METRO_ACTIVE, active)
+            .putExtra(TransitIsland.EXTRA_METRO_STATION, station)
+        runCatching { host.sendBroadcast(intent) }
+    }
+
+    /** 优先从模块 assets/transit/badges/<cityId>.webp|.png 加载官方裁切地铁徽章。 */
+    private fun loadBadgeAssetBitmap(host: Context, cityId: String): Bitmap? {
+        val id = cityId.trim().lowercase()
+        if (id.isEmpty()) return null
+        return runCatching {
+            val modCtx = host.createPackageContext("io.github.kotoriinsky.tsuzuri", Context.CONTEXT_IGNORE_SECURITY)
+            val am = modCtx.assets
+            for (ext in arrayOf("webp", "png")) {
+                val path = "transit/badges/$id.$ext"
+                val bmp = runCatching {
+                    am.open(path).use { android.graphics.BitmapFactory.decodeStream(it) }
+                }.getOrNull()
+                if (bmp != null) return@runCatching bmp
+            }
+            null
+        }.getOrNull()
     }
 
     private fun extractRemoteViewsTexts(rv: RemoteViews?): List<String> {

@@ -42,6 +42,8 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     private const val ASSET_PATH = "transit/overseas_metro.json"
     private const val MOD_PKG = "io.github.kotoriinsky.tsuzuri"
     private const val ACTION_PROXIMITY = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_PROXIMITY"
+    private const val ACTION_DOMESTIC_EXIT_PROXIMITY = "io.github.kotoriinsky.tsuzuri.DOMESTIC_METRO_EXIT_PROXIMITY"
+    private const val DOMESTIC_EXIT_REQ_CODE = 0x5478FF
     private const val EXTRA_ST_ID = "st_id"
     private const val EXTRA_ST_CITY = "st_city"
     private const val EXTRA_ST_CITY_NAME = "st_city_name"
@@ -72,12 +74,17 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
 
     private var passiveListener: LocationListener? = null
     private var proximityReceiver: BroadcastReceiver? = null
+    private var domesticAnchorReceiver: BroadcastReceiver? = null
     private var testReceiver: BroadcastReceiver? = null
     private var reloadReceiver: BroadcastReceiver? = null
     private val activeFenceIntents = ArrayList<PendingIntent>()
+    private var domesticExitIntent: PendingIntent? = null
     private var lastFenceBuildLat = Double.NaN
     private var lastFenceBuildLon = Double.NaN
     @Volatile private var lastDomesticCityId: String = ""
+    @Volatile private var domesticAnchorStation: String = ""
+    @Volatile private var domesticAnchorLat: Double = Double.NaN
+    @Volatile private var domesticAnchorLon: Double = Double.NaN
 
     override val installId: String = "${Catalog.TRANSIT_ISLAND}.overseas"
 
@@ -102,11 +109,14 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
             passiveListener?.let { l -> runCatching { lm?.removeUpdates(l) } }
             passiveListener = null
             clearProximityAlerts(lm)
+            clearDomesticAnchor(lm)
         } finally {
             Binder.restoreCallingIdentity(token)
         }
         proximityReceiver?.let { r -> runCatching { c?.unregisterReceiver(r) } }
         proximityReceiver = null
+        domesticAnchorReceiver?.let { r -> runCatching { c?.unregisterReceiver(r) } }
+        domesticAnchorReceiver = null
         testReceiver?.let { r -> runCatching { c?.unregisterReceiver(r) } }
         testReceiver = null
         reloadReceiver?.let { r -> runCatching { c?.unregisterReceiver(r) } }
@@ -201,6 +211,16 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         if (proximityReceiver == null) {
             val rcv = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action == ACTION_DOMESTIC_EXIT_PROXIMITY) {
+                        val entering = intent.getBooleanExtra(LocationManager.KEY_PROXIMITY_ENTERING, true)
+                        val st = intent.getStringExtra(EXTRA_ST_NAME).orEmpty()
+                        if (!entering && st.isNotEmpty() && st == domesticAnchorStation) {
+                            clearDomesticAnchor(c.getSystemService(LocationManager::class.java))
+                            sendMetroEvent(c, active = false, cityId = "", cityName = "", station = st, lines = "", color = "", items = "")
+                            hookCtx?.log(Log.INFO, "$TAG: 国内锚点围栏触发离站 station=$st")
+                        }
+                        return
+                    }
                     if (intent.action != ACTION_PROXIMITY) return
                     if (!isFeatureActive()) return
                     val entering = intent.getBooleanExtra(LocationManager.KEY_PROXIMITY_ENTERING, false)
@@ -236,9 +256,36 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                 }
             }
             runCatching {
-                c.registerReceiver(rcv, IntentFilter(ACTION_PROXIMITY), Context.RECEIVER_NOT_EXPORTED)
+                val filter = IntentFilter().apply {
+                    addAction(ACTION_PROXIMITY)
+                    addAction(ACTION_DOMESTIC_EXIT_PROXIMITY)
+                }
+                c.registerReceiver(rcv, filter, Context.RECEIVER_NOT_EXPORTED)
                 proximityReceiver = rcv
             }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 注册围栏回调失败", it) }
+        }
+
+        if (domesticAnchorReceiver == null) {
+            val rcv = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action != TransitIsland.ACTION_DOMESTIC_ANCHOR) return
+                    val sender = runCatching { sentFromPackage }.getOrNull()
+                    if (sender != null && sender != ScopeTarget.SYSTEM_UI.packageName && sender != "android") return
+                    val lm = c.getSystemService(LocationManager::class.java)
+                    val active = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_ACTIVE, false)
+                    if (!active) {
+                        clearDomesticAnchor(lm)
+                        return
+                    }
+                    val st = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)?.trim().orEmpty()
+                    if (st.isEmpty()) return
+                    startDomesticAnchor(c, lm, st)
+                }
+            }
+            runCatching {
+                c.registerReceiver(rcv, IntentFilter(TransitIsland.ACTION_DOMESTIC_ANCHOR), Context.RECEIVER_EXPORTED)
+                domesticAnchorReceiver = rcv
+            }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 注册国内离站锚点接收器失败", it) }
         }
 
         if (testReceiver == null) {
@@ -299,6 +346,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     ) {
         if (!forceBypassEnableCheck && !isFeatureActive()) return
         maybeSyncDomesticCityHint(c, lat, lon)
+        checkDomesticAnchorExit(c, lat, lon, accuracyM)
         val idx = index
         val tr = tracker
         if (idx == null || tr == null) {
@@ -408,6 +456,79 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         activeFenceIntents.clear()
         lastFenceBuildLat = Double.NaN
         lastFenceBuildLon = Double.NaN
+    }
+
+    private fun startDomesticAnchor(c: Context, lm: LocationManager?, station: String) {
+        clearDomesticAnchor(lm)
+        domesticAnchorStation = station
+        val token = Binder.clearCallingIdentity()
+        val loc = try {
+            runCatching { lm?.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) }.getOrNull()
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+        val fresh = loc != null && loc.accuracy <= 150f && (System.currentTimeMillis() - loc.time) in 0L..180_000L
+        if (fresh && loc != null) {
+            lockDomesticAnchor(c, lm, station, loc.latitude, loc.longitude)
+        } else {
+            hookCtx?.log(Log.INFO, "$TAG: 已登记国内离站锚点（等待定位锁定）station=$station")
+        }
+    }
+
+    private fun lockDomesticAnchor(c: Context, lm: LocationManager?, station: String, lat: Double, lon: Double) {
+        domesticAnchorLat = lat
+        domesticAnchorLon = lon
+        val intent = Intent(ACTION_DOMESTIC_EXIT_PROXIMITY)
+            .setPackage(c.packageName)
+            .putExtra(EXTRA_ST_NAME, station)
+        val pi = PendingIntent.getBroadcast(
+            c,
+            DOMESTIC_EXIT_REQ_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+        )
+        val token = Binder.clearCallingIdentity()
+        try {
+            runCatching {
+                lm?.addProximityAlert(lat, lon, TransitIsland.DOMESTIC_EXIT_RADIUS_M.toFloat(), -1L, pi)
+                domesticExitIntent = pi
+            }
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+        hookCtx?.log(Log.INFO, "$TAG: 已锁定国内离站围栏 station=$station r=${TransitIsland.DOMESTIC_EXIT_RADIUS_M.toInt()}m")
+    }
+
+    private fun checkDomesticAnchorExit(c: Context, lat: Double, lon: Double, accuracyM: Float) {
+        val st = domesticAnchorStation
+        if (st.isEmpty() || accuracyM > 150f) return
+        val lm = c.getSystemService(LocationManager::class.java)
+        if (domesticAnchorLat.isNaN() || domesticAnchorLon.isNaN()) {
+            lockDomesticAnchor(c, lm, st, lat, lon)
+            return
+        }
+        val dist = OverseasMetroIndex.haversineMeters(domesticAnchorLat, domesticAnchorLon, lat, lon)
+        if (dist >= TransitIsland.DOMESTIC_EXIT_RADIUS_M) {
+            clearDomesticAnchor(lm)
+            sendMetroEvent(c, active = false, cityId = "", cityName = "", station = st, lines = "", color = "", items = "")
+            hookCtx?.log(Log.INFO, "$TAG: 被动定位超出锚点围栏，自动收起国内地铁岛 station=$st dist=${dist.toInt()}m")
+        }
+    }
+
+    private fun clearDomesticAnchor(lm: LocationManager?) {
+        val pi = domesticExitIntent
+        domesticExitIntent = null
+        domesticAnchorStation = ""
+        domesticAnchorLat = Double.NaN
+        domesticAnchorLon = Double.NaN
+        if (pi != null) {
+            val token = Binder.clearCallingIdentity()
+            try {
+                runCatching { lm?.removeProximityAlert(pi) }
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
+        }
     }
 
     private fun sendMetroEvent(

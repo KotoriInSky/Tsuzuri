@@ -45,6 +45,10 @@ object TransitIsland {
     const val ACTION_OVERSEAS_RELOAD = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_RELOAD"
     /** system_server 被动定位命中内地地铁城市时，仅在城市切换时向 SystemUI 同步的轻量城市提示广播。 */
     const val ACTION_DOMESTIC_CITY_HINT = "io.github.kotoriinsky.tsuzuri.DOMESTIC_CITY_HINT"
+    /** SystemUI 挂出/撤掉国内地铁岛时，通知 system_server 建立或清理单站离站锚点围栏的广播。 */
+    const val ACTION_DOMESTIC_ANCHOR = "io.github.kotoriinsky.tsuzuri.DOMESTIC_METRO_ANCHOR"
+    /** 国内地铁单站离站围栏半径（米）：列车驶离本站或步行离开站区超过此距离自动收起岛。 */
+    const val DOMESTIC_EXIT_RADIUS_M = 300.0
     /** 模块向 system_server 只读提供已更新海外地铁 JSON 的 ContentProvider Authority。 */
     const val OVERSEAS_PROVIDER_AUTHORITY = "io.github.kotoriinsky.tsuzuri.overseasmetro"
 
