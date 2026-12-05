@@ -75,6 +75,8 @@ object TransitIsland {
     const val EXTRA_METRO_CITY_NAME = "city_name"
     const val EXTRA_METRO_INTENT_URI = "intent_uri"
     const val EXTRA_METRO_NATIVE_PKG = "native_pkg"
+    /** 是否处于乘车中态（true 时胶囊左侧固定「乘坐中」、右侧显示当前站点，且静默更新不弹大卡）。 */
+    const val EXTRA_METRO_RIDING = "riding"
 
     /** 支持的地图与出行导航包名集合。 */
     val MAP_PACKAGES: Set<String> = setOf(

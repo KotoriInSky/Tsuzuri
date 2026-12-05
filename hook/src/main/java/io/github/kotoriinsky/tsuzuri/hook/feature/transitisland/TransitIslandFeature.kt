@@ -90,6 +90,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     @Volatile private var lastMetroNativePkg: String = ""
     @Volatile private var lastDomesticGeoCity: String = ""
     @Volatile private var activeMetroStation: String = ""
+    @Volatile private var activeMetroRiding: Boolean = false
     @Volatile private var dismissedMetroStation: String = ""
     @Volatile private var dismissedUntilMs: Long = 0L
     private val metroExpireRunnable = Runnable { cancelMetroIsland() }
@@ -182,6 +183,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         activeNavIslands.clear()
         appIconCache.clear()
         activeMetroStation = ""
+        activeMetroRiding = false
         dismissedMetroStation = ""
         dismissedUntilMs = 0L
         main.post {
@@ -336,6 +338,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         reminderOnly: Boolean = false,
         cityId: String = "",
         cityName: String = "",
+        riding: Boolean = false,
+        silentUpdate: Boolean = false,
     ) {
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(nm)
@@ -363,13 +367,12 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val providerAppBitmap = if (reminderOnly) null else resolveAppBitmap(host, iconPkg)
         val icon = Icon.createWithBitmap(badgeBitmap)
         val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO).put("picDark", PIC_METRO)
-        val rightCapsule = TransitIsland.compactCapsuleLines(lines)
+        val leftCapsule = if (riding) "乘坐中" else station
+        val rightCapsule = if (riding) station else TransitIsland.compactCapsuleLines(lines)
         val cardSubtitle = lines.ifBlank { detail }
-        val expandTitle = if (cityName.isNotEmpty() && !station.contains(cityName)) {
-            "$station · $cityName"
-        } else {
-            station
-        }
+        // 展开态标题只给当前站点，保持极简聚焦
+        val expandTitle = station
+        val shouldFloat = !riding && !silentUpdate
 
         val bigIsland = JSONObject()
             .put(
@@ -377,7 +380,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 JSONObject()
                     .put("type", 1)
                     .put("picInfo", picObj)
-                    .put("textInfo", JSONObject().put("title", station).put("narrowFont", false)),
+                    .put("textInfo", JSONObject().put("title", leftCapsule).put("narrowFont", false)),
             )
             .put(
                 "textInfo",
@@ -421,14 +424,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val param = JSONObject()
             .put("protocol", 1)
             .put("updatable", true)
-            .put("enableFloat", true)
+            .put("enableFloat", shouldFloat)
             .put("timeout", METRO_AUTO_EXPIRE_MS.toInt())
             .put("isShowNotification", false)
-            .put("islandFirstFloat", true)
+            .put("islandFirstFloat", shouldFloat)
             .put("business", "tsuzuri_metro_qr")
             .put("notifyId", "com.android.systemui.$CHANNEL.$METRO_ISLAND_ID")
             .put("content", cardSubtitle)
-            .put("ticker", "$station · $rightCapsule")
+            .put("ticker", "$leftCapsule · $rightCapsule")
             .put("aodTitle", station)
             .put("tickerPic", PIC_METRO)
             .put("tickerPicDark", PIC_METRO)
@@ -489,21 +492,32 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         runCatching { nm.notify(METRO_ISLAND_ID, notif) }
             .onSuccess {
+                val stationChanged = activeMetroStation != station
                 activeMetroStation = station
+                activeMetroRiding = riding
                 if (dismissedMetroStation != station) {
                     dismissedMetroStation = ""
                     dismissedUntilMs = 0L
                 }
-                if (!reminderOnly) {
-                    notifyDomesticAnchor(host, active = true, station = station)
+                if (!reminderOnly && (stationChanged || !riding)) {
+                    notifyDomesticAnchor(
+                        host = host,
+                        active = true,
+                        station = station,
+                        lines = lines,
+                        lineColor = primaryColorHex,
+                        lineItems = TransitIsland.encodeLineItems(lineItems),
+                        cityId = resolvedCityId,
+                        riding = riding,
+                    )
                 }
                 main.removeCallbacks(metroExpireRunnable)
                 main.postDelayed(metroExpireRunnable, METRO_AUTO_EXPIRE_MS)
                 // 大岛弹出后与缩回胶囊后各巡检一次，对超长站名/线路 TextView 启用循环滚动并锁定 14sp 字号
-                scheduleCapsuleMarquee(host, station, rightCapsule)
+                scheduleCapsuleMarquee(host, leftCapsule, rightCapsule)
                 hookCtx?.log(
                     Log.INFO,
-                    "$TAG: 已挂出地铁岛 station=$station badges=${lineItems.size} reminderOnly=$reminderOnly customRv=${customExpandRv != null} provider=$provider",
+                    "$TAG: 已挂出地铁岛 station=$station riding=$riding float=$shouldFloat badges=${lineItems.size} reminderOnly=$reminderOnly provider=$provider",
                 )
             }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁岛失败", it) }
@@ -835,12 +849,15 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     }
                     val station = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)?.trim().orEmpty()
                     if (station.isEmpty()) return
+                    val incomingRiding = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_RIDING, false)
+                    // 已有活跃站又收到新站，自动切入「乘坐中」静默更新，不跳大卡打扰
+                    val effectiveRiding = incomingRiding || (activeMetroStation.isNotEmpty() && station != activeMetroStation)
                     val now = SystemClock.elapsedRealtime()
-                    if (station == activeMetroStation) {
+                    if (station == activeMetroStation && effectiveRiding == activeMetroRiding) {
                         return
                     }
                     // 仅屏蔽同一站（离开本站前不重复弹出）；到达新站时正常触发，不跨站误杀
-                    if (station == dismissedMetroStation && now < dismissedUntilMs) {
+                    if (!effectiveRiding && station == dismissedMetroStation && now < dismissedUntilMs) {
                         hookCtx?.log(
                             Log.INFO,
                             "$TAG: 同站屏蔽期内跳过重复提示 station=$station",
@@ -860,8 +877,10 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     val reminderOnly = topic == TransitIsland.TOPIC_METRO_OVERSEAS
                     val detail = intent.getStringExtra(TransitIsland.EXTRA_METRO_DETAIL)
                         ?.takeIf { it.isNotBlank() } ?: if (reminderOnly) "附近地铁站" else "点击快速亮码进出站"
-                    lastMetroIntentUri = intent.getStringExtra(TransitIsland.EXTRA_METRO_INTENT_URI).orEmpty().trim()
-                    lastMetroNativePkg = intent.getStringExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG).orEmpty().trim()
+                    val nextIntentUri = intent.getStringExtra(TransitIsland.EXTRA_METRO_INTENT_URI).orEmpty().trim()
+                    val nextNativePkg = intent.getStringExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG).orEmpty().trim()
+                    if (nextIntentUri.isNotEmpty()) lastMetroIntentUri = nextIntentUri
+                    if (nextNativePkg.isNotEmpty()) lastMetroNativePkg = nextNativePkg
                     postMetroIsland(
                         host = host,
                         station = station,
@@ -871,6 +890,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         reminderOnly = reminderOnly,
                         cityId = cityId,
                         cityName = cityName,
+                        riding = effectiveRiding,
+                        silentUpdate = effectiveRiding || activeMetroStation.isNotEmpty(),
                     )
                 }
             }
@@ -890,8 +911,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     if (intent.action != BROADCAST_BTN) return
                     when (intent.getStringExtra(EXTRA_OP)) {
                         OP_OPEN_METRO -> {
-                            markMetroActionHandled()
-                            cancelMetroIsland()
+                            // 保持当前站名缩成胶囊，等实际驶离本站 > 300m 时再切为「乘坐中 | 当前站」
                             openMetroProvider(host)
                         }
                         OP_CLOSE_METRO -> {
@@ -998,6 +1018,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
     private fun cancelMetroIsland(notifyAnchor: Boolean = true) {
         activeMetroStation = ""
+        activeMetroRiding = false
         main.removeCallbacks(metroExpireRunnable)
         if (notifyAnchor) {
             hostContext?.let { notifyDomesticAnchor(it, active = false, station = "") }
@@ -1007,11 +1028,25 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         }
     }
 
-    private fun notifyDomesticAnchor(host: Context, active: Boolean, station: String) {
+    private fun notifyDomesticAnchor(
+        host: Context,
+        active: Boolean,
+        station: String,
+        lines: String = "",
+        lineColor: String = "",
+        lineItems: String = "",
+        cityId: String = "",
+        riding: Boolean = false,
+    ) {
         val intent = Intent(TransitIsland.ACTION_DOMESTIC_ANCHOR)
             .setPackage("android")
             .putExtra(TransitIsland.EXTRA_METRO_ACTIVE, active)
             .putExtra(TransitIsland.EXTRA_METRO_STATION, station)
+            .putExtra(TransitIsland.EXTRA_METRO_LINES, lines)
+            .putExtra(TransitIsland.EXTRA_METRO_LINE_COLOR, lineColor)
+            .putExtra(TransitIsland.EXTRA_METRO_LINE_ITEMS, lineItems)
+            .putExtra(TransitIsland.EXTRA_METRO_CITY, cityId)
+            .putExtra(TransitIsland.EXTRA_METRO_RIDING, riding)
         runCatching { host.sendBroadcast(intent) }
     }
 

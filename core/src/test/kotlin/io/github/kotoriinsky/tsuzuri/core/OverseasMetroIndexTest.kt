@@ -106,6 +106,36 @@ class OverseasMetroIndexTest {
     }
 
     @Test
+    fun entersRidingAlongLineCorridorUpdatesNextStationAndExitsOffCorridor() {
+        val index = OverseasMetroIndex.parseJson(sampleJson)
+        val tracker = OverseasMetroIndex.GeofenceTracker(index)
+
+        // 1. 步行进入中环站 -> 首次 Enter(riding=false)
+        val enter = tracker.onLocation(22.2819, 114.1581, accuracyM = 15f, speedMps = 1.0f, nowMs = 1_000L)
+        assertTrue(enter is OverseasMetroIndex.GeofenceTransition.Enter)
+        assertEquals(false, (enter as OverseasMetroIndex.GeofenceTransition.Enter).riding)
+
+        // 2. 驶离中环站约 420m，仍落在「中环 ↔ 金钟」同一条线的走廊内 -> 切入 Riding，不撤岛
+        val riding = tracker.onLocation(22.2804, 114.1614, accuracyM = 20f, speedMps = 8.0f, nowMs = 30_000L)
+        assertTrue(riding is OverseasMetroIndex.GeofenceTransition.Riding)
+        assertEquals("中环站", (riding as OverseasMetroIndex.GeofenceTransition.Riding).station.name)
+        assertTrue(tracker.isInRideMode)
+
+        // 3. 抵达金钟站 180m 内 -> 静默更新 Enter(riding=true)
+        val nextStation = tracker.onLocation(22.2790, 114.1646, accuracyM = 20f, speedMps = 1.0f, nowMs = 90_000L)
+        assertTrue(nextStation is OverseasMetroIndex.GeofenceTransition.Enter)
+        val nextEnter = nextStation as OverseasMetroIndex.GeofenceTransition.Enter
+        assertEquals("金钟站", nextEnter.station.name)
+        assertTrue(nextEnter.riding)
+
+        // 4. 下车后垂直偏离轨道走廊向南步行 > 500m -> 触发 Exit 撤岛
+        val exit = tracker.onLocation(22.2735, 114.1646, accuracyM = 20f, speedMps = 1.2f, nowMs = 180_000L)
+        assertTrue(exit is OverseasMetroIndex.GeofenceTransition.Exit)
+        assertEquals("金钟站", (exit as OverseasMetroIndex.GeofenceTransition.Exit).previous.name)
+        assertNull(tracker.currentStation)
+    }
+
+    @Test
     fun nearbyStationsOrderedByDistance() {
         val index = OverseasMetroIndex.parseJson(sampleJson)
         val nearby = index.nearbyStations(22.2819, 114.1581, maxRadiusM = 5000.0, limit = 10)

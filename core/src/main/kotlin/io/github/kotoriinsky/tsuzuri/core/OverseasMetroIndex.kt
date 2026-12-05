@@ -117,13 +117,40 @@ class OverseasMetroIndex(
     }
 
     sealed class GeofenceTransition {
-        data class Enter(val station: OverseasStation, val distanceM: Double) : GeofenceTransition()
+        data class Enter(val station: OverseasStation, val distanceM: Double, val riding: Boolean = false) : GeofenceTransition()
+        data class Riding(val station: OverseasStation) : GeofenceTransition()
         data class Exit(val previous: OverseasStation) : GeofenceTransition()
     }
 
     /**
-     * 带进出站迟滞（Enter 180m / Exit 360m）与乘车高速抑制的围栏状态机，
-     * 避免在站口边缘反复抖动弹岛，也避免乘车高速路过/途经停站时弹出提示。
+     * 判断点 `(lat, lon)` 是否位于 [station] 所属线路的轨道走廊内（到同城同线相邻站连线的垂直距离 ≤ [corridorWidthM]）。
+     */
+    fun isInLineCorridor(
+        station: OverseasStation,
+        lat: Double,
+        lon: Double,
+        corridorWidthM: Double = CORRIDOR_WIDTH_M,
+    ): Boolean {
+        val lineNames = station.lines.map { it.name }.toSet()
+        if (lineNames.isEmpty()) return false
+        val candidates = candidatesAround(station.lat, station.lon)
+        for (other in candidates) {
+            if (other.id == station.id || other.cityId != station.cityId) continue
+            if (other.lines.none { it.name in lineNames }) continue
+            val segLen = haversineMeters(station.lat, station.lon, other.lat, other.lon)
+            if (segLen < 250.0 || segLen > 4_500.0) continue
+            val d = pointToSegmentMeters(lat, lon, station.lat, station.lon, other.lat, other.lon)
+            if (d <= corridorWidthM) return true
+        }
+        return false
+    }
+
+    /**
+     * 带进出站迟滞（Enter 180m / Exit 360m）、停留防抖与轨道走廊匹配的状态机：
+     *  - 路过不误弹：高速（≥ 5 m/s）经过站点不触发 Enter；
+     *  - 驶离本站时：若仍在所属线路走廊内或高速行驶，切入 [GeofenceTransition.Riding]（保留胶囊并显示「乘坐中 | 当前站」）；
+     *  - 乘车中命中下一站：触发 `Enter(riding = true)` 静默刷新站点名；
+     *  - 偏离轨道走廊且低速离站：触发 [GeofenceTransition.Exit] 撤岛。
      */
     class GeofenceTracker(
         private val index: OverseasMetroIndex,
@@ -132,12 +159,16 @@ class OverseasMetroIndex(
         private val maxAccuracyM: Float = MAX_ACCURACY_M,
         private val ridingSpeedMps: Float = RIDING_SPEED_MPS,
         private val ridingCooldownMs: Long = RIDING_COOLDOWN_MS,
+        private val corridorWidthM: Double = CORRIDOR_WIDTH_M,
     ) {
         var currentStation: OverseasStation? = null
+            private set
+        var isInRideMode: Boolean = false
             private set
         private var lastRidingMs: Long = 0L
 
         fun isRiding(nowMs: Long): Boolean {
+            if (isInRideMode) return true
             if (nowMs <= 0L || lastRidingMs <= 0L) return false
             val elapsed = nowMs - lastRidingMs
             return elapsed in 0L..ridingCooldownMs
@@ -155,7 +186,7 @@ class OverseasMetroIndex(
             if (movingFast && nowMs > 0L) {
                 lastRidingMs = nowMs
             }
-            val riding = movingFast || isRiding(nowMs)
+            val fastRecently = movingFast || (nowMs > 0L && lastRidingMs > 0L && (nowMs - lastRidingMs) in 0L..ridingCooldownMs)
 
             val nearest = index.nearestStation(lat, lon)
             val active = currentStation
@@ -163,6 +194,7 @@ class OverseasMetroIndex(
             if (nearest == null) {
                 if (active != null) {
                     currentStation = null
+                    isInRideMode = false
                     return GeofenceTransition.Exit(active)
                 }
                 return null
@@ -170,23 +202,40 @@ class OverseasMetroIndex(
 
             val (station, distM) = nearest
             if (active == null) {
-                if (!riding && distM <= enterRadiusM) {
+                if (!fastRecently && distM <= enterRadiusM) {
                     currentStation = station
-                    return GeofenceTransition.Enter(station, distM)
+                    isInRideMode = false
+                    return GeofenceTransition.Enter(station, distM, riding = false)
                 }
                 return null
             }
 
-            // 已在站内：仅非乘车状态才切换到另一更近的新站（乘车经过途经站不重复弹提示）
-            if (!riding && station.id != active.id && distM <= enterRadiusM) {
-                currentStation = station
-                return GeofenceTransition.Enter(station, distM)
+            // 已在站内/乘车中：命中另一更近的新站
+            if (station.id != active.id && distM <= enterRadiusM) {
+                if (isInRideMode) {
+                    currentStation = station
+                    return GeofenceTransition.Enter(station, distM, riding = true)
+                }
+                if (!fastRecently) {
+                    currentStation = station
+                    return GeofenceTransition.Enter(station, distM, riding = false)
+                }
+                return null
             }
 
             // 检查是否已离开当前站超过迟滞离站半径
             val distToActive = haversineMeters(lat, lon, active.lat, active.lon)
             if (distToActive >= exitRadiusM) {
+                val onCorridor = index.isInLineCorridor(active, lat, lon, corridorWidthM)
+                if (onCorridor || movingFast) {
+                    if (!isInRideMode) {
+                        isInRideMode = true
+                        return GeofenceTransition.Riding(active)
+                    }
+                    return null
+                }
                 currentStation = null
+                isInRideMode = false
                 return GeofenceTransition.Exit(active)
             }
             return null
@@ -194,6 +243,7 @@ class OverseasMetroIndex(
 
         fun reset() {
             currentStation = null
+            isInRideMode = false
             lastRidingMs = 0L
         }
     }
@@ -202,10 +252,12 @@ class OverseasMetroIndex(
         const val ENTER_RADIUS_M = 180.0
         const val EXIT_RADIUS_M = 360.0
         const val MAX_ACCURACY_M = 120f
-        /** ≥ 5.0 m/s（18 km/h）判定为乘车行驶状态，抑制沿途站点弹岛。 */
+        /** ≥ 5.0 m/s（18 km/h）判定为乘车行驶状态。 */
         const val RIDING_SPEED_MPS = 5.0f
-        /** 高速移动后 90 秒缓冲期内途经停站不弹提示，避免每站都弹。 */
+        /** 高速移动后 90 秒缓冲期内路过停站不误弹首次进站。 */
         const val RIDING_COOLDOWN_MS = 90_000L
+        /** 轨道走廊半宽（米）：距离相邻站连线在此范围内判定为仍在轨交线上。 */
+        const val CORRIDOR_WIDTH_M = 250.0
 
         private fun cellKey(latBucket: Int, lonBucket: Int): Long =
             (latBucket.toLong() shl 32) or (lonBucket.toLong() and 0xffffffffL)
@@ -218,6 +270,34 @@ class OverseasMetroIndex(
             val dl = Math.toRadians(lon2 - lon1)
             val a = sin(dp / 2) * sin(dp / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2)
             return 2.0 * r * asin(sqrt(a.coerceIn(0.0, 1.0)))
+        }
+
+        /** 计算点 P 到线段 AB 的平面近似最短距离（米，局部数公里内误差 < 1m）。 */
+        fun pointToSegmentMeters(
+            pLat: Double,
+            pLon: Double,
+            aLat: Double,
+            aLon: Double,
+            bLat: Double,
+            bLon: Double,
+        ): Double {
+            val refLatRad = Math.toRadians((aLat + bLat) * 0.5)
+            val mPerLat = 111_132.92
+            val mPerLon = 111_412.84 * cos(refLatRad)
+            val ax = 0.0
+            val ay = 0.0
+            val bx = (bLon - aLon) * mPerLon
+            val by = (bLat - aLat) * mPerLat
+            val px = (pLon - aLon) * mPerLon
+            val py = (pLat - aLat) * mPerLat
+            val dx = bx - ax
+            val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+            if (lenSq <= 1e-6) return sqrt(px * px + py * py)
+            val t = ((px * dx + py * dy) / lenSq).coerceIn(0.0, 1.0)
+            val cx = t * dx
+            val cy = t * dy
+            return sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy))
         }
 
         /**

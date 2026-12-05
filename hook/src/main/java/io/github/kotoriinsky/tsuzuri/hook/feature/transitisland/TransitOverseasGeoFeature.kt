@@ -56,6 +56,8 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
 
     private const val PASSIVE_MIN_TIME_MS = 15_000L
     private const val PASSIVE_MIN_DIST_M = 25f
+    private const val TRACKING_MIN_TIME_MS = 15_000L
+    private const val TRACKING_MIN_DIST_M = 50f
     private const val REBUILD_FENCE_DIST_M = 2_000.0
     private const val FENCE_SEARCH_RADIUS_M = 5_000.0
     private const val FENCE_MAX_STATIONS = 16
@@ -73,6 +75,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     @Volatile private var loading = false
 
     private var passiveListener: LocationListener? = null
+    private var activeTrackingListener: LocationListener? = null
     private var proximityReceiver: BroadcastReceiver? = null
     private var domesticAnchorReceiver: BroadcastReceiver? = null
     private var testReceiver: BroadcastReceiver? = null
@@ -83,6 +86,11 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     private var lastFenceBuildLon = Double.NaN
     @Volatile private var lastDomesticCityId: String = ""
     @Volatile private var domesticAnchorStation: String = ""
+    @Volatile private var domesticAnchorLines: String = ""
+    @Volatile private var domesticAnchorColor: String = ""
+    @Volatile private var domesticAnchorItems: String = ""
+    @Volatile private var domesticAnchorCity: String = ""
+    @Volatile private var domesticAnchorRiding: Boolean = false
     @Volatile private var domesticAnchorLat: Double = Double.NaN
     @Volatile private var domesticAnchorLon: Double = Double.NaN
 
@@ -108,6 +116,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         try {
             passiveListener?.let { l -> runCatching { lm?.removeUpdates(l) } }
             passiveListener = null
+            stopActiveTracking(lm)
             clearProximityAlerts(lm)
             clearDomesticAnchor(lm)
         } finally {
@@ -275,11 +284,21 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                     val active = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_ACTIVE, false)
                     if (!active) {
                         clearDomesticAnchor(lm)
+                        if (tracker?.currentStation == null) stopActiveTracking(lm)
                         return
                     }
                     val st = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)?.trim().orEmpty()
                     if (st.isEmpty()) return
-                    startDomesticAnchor(c, lm, st)
+                    startDomesticAnchor(
+                        c = c,
+                        lm = lm,
+                        station = st,
+                        lines = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINES).orEmpty(),
+                        color = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINE_COLOR).orEmpty(),
+                        items = intent.getStringExtra(TransitIsland.EXTRA_METRO_LINE_ITEMS).orEmpty(),
+                        city = intent.getStringExtra(TransitIsland.EXTRA_METRO_CITY).orEmpty(),
+                        riding = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_RIDING, false),
+                    )
                 }
             }
             runCatching {
@@ -346,7 +365,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     ) {
         if (!forceBypassEnableCheck && !isFeatureActive()) return
         maybeSyncDomesticCityHint(c, lat, lon)
-        checkDomesticAnchorExit(c, lat, lon, accuracyM)
+        checkDomesticAnchorExit(c, lat, lon, accuracyM, speedMps)
         val idx = index
         val tr = tracker
         if (idx == null || tr == null) {
@@ -362,10 +381,29 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
             clearProximityAlerts(c.getSystemService(LocationManager::class.java))
         }
 
-        // 2. 迟滞围栏 + 乘车速度抑制状态机判定进出站
+        // 2. 迟滞围栏 + 轨道走廊状态机判定进出站与乘车中
         val nowMs = SystemClock.elapsedRealtime()
         when (val transition = tr.onLocation(lat, lon, accuracyM, speedMps = speedMps, nowMs = nowMs)) {
             is OverseasMetroIndex.GeofenceTransition.Enter -> {
+                val st = transition.station
+                startActiveTracking(c)
+                sendMetroEvent(
+                    c = c,
+                    active = true,
+                    cityId = st.cityId,
+                    cityName = st.cityName,
+                    station = st.name,
+                    lines = st.linesSummary,
+                    color = st.primaryColor,
+                    items = TransitIsland.encodeLineItems(st.lines),
+                    riding = transition.riding,
+                )
+                hookCtx?.log(
+                    Log.INFO,
+                    "$TAG: 海外地铁${if (transition.riding) "途经刷新" else "进站"} city=${st.cityId}(${st.cityName}) station=${st.name} dist=${transition.distanceM.toInt()}m",
+                )
+            }
+            is OverseasMetroIndex.GeofenceTransition.Riding -> {
                 val st = transition.station
                 sendMetroEvent(
                     c = c,
@@ -376,13 +414,14 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                     lines = st.linesSummary,
                     color = st.primaryColor,
                     items = TransitIsland.encodeLineItems(st.lines),
+                    riding = true,
                 )
-                hookCtx?.log(
-                    Log.INFO,
-                    "$TAG: 海外地铁进站 city=${st.cityId}(${st.cityName}) station=${st.name} dist=${transition.distanceM.toInt()}m lines=${st.linesSummary}",
-                )
+                hookCtx?.log(Log.INFO, "$TAG: 海外地铁切入乘坐中 station=${st.name}")
             }
             is OverseasMetroIndex.GeofenceTransition.Exit -> {
+                if (domesticAnchorStation.isEmpty()) {
+                    stopActiveTracking(c.getSystemService(LocationManager::class.java))
+                }
                 sendMetroEvent(
                     c = c,
                     active = false,
@@ -458,17 +497,31 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         lastFenceBuildLon = Double.NaN
     }
 
-    private fun startDomesticAnchor(c: Context, lm: LocationManager?, station: String) {
+    private fun startDomesticAnchor(
+        c: Context,
+        lm: LocationManager?,
+        station: String,
+        lines: String,
+        color: String,
+        items: String,
+        city: String,
+        riding: Boolean,
+    ) {
         clearDomesticAnchor(lm)
         domesticAnchorStation = station
+        domesticAnchorLines = lines
+        domesticAnchorColor = color
+        domesticAnchorItems = items
+        domesticAnchorCity = city
+        domesticAnchorRiding = riding
+        startActiveTracking(c)
         val token = Binder.clearCallingIdentity()
         val loc = try {
             runCatching { lm?.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) }.getOrNull()
         } finally {
             Binder.restoreCallingIdentity(token)
         }
-        val fresh = loc != null && loc.accuracy <= 150f && (System.currentTimeMillis() - loc.time) in 0L..180_000L
-        if (fresh && loc != null) {
+        if (loc != null && loc.accuracy <= 150f && (System.currentTimeMillis() - loc.time) in 0L..180_000L) {
             lockDomesticAnchor(c, lm, station, loc.latitude, loc.longitude)
         } else {
             hookCtx?.log(Log.INFO, "$TAG: 已登记国内离站锚点（等待定位锁定）station=$station")
@@ -499,7 +552,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         hookCtx?.log(Log.INFO, "$TAG: 已锁定国内离站围栏 station=$station r=${TransitIsland.DOMESTIC_EXIT_RADIUS_M.toInt()}m")
     }
 
-    private fun checkDomesticAnchorExit(c: Context, lat: Double, lon: Double, accuracyM: Float) {
+    private fun checkDomesticAnchorExit(c: Context, lat: Double, lon: Double, accuracyM: Float, speedMps: Float) {
         val st = domesticAnchorStation
         if (st.isEmpty() || accuracyM > 150f) return
         val lm = c.getSystemService(LocationManager::class.java)
@@ -509,9 +562,29 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         }
         val dist = OverseasMetroIndex.haversineMeters(domesticAnchorLat, domesticAnchorLon, lat, lon)
         if (dist >= TransitIsland.DOMESTIC_EXIT_RADIUS_M) {
+            if (speedMps >= OverseasMetroIndex.RIDING_SPEED_MPS) {
+                if (!domesticAnchorRiding) {
+                    domesticAnchorRiding = true
+                    sendMetroEvent(
+                        c = c,
+                        active = true,
+                        cityId = domesticAnchorCity,
+                        cityName = "",
+                        station = st,
+                        lines = domesticAnchorLines,
+                        color = domesticAnchorColor,
+                        items = domesticAnchorItems,
+                        topic = "metro_qr_code",
+                        riding = true,
+                    )
+                    hookCtx?.log(Log.INFO, "$TAG: 高速驶离国内站，切入乘坐中 station=$st dist=${dist.toInt()}m speed=${speedMps.toInt()}")
+                }
+                return
+            }
             clearDomesticAnchor(lm)
-            sendMetroEvent(c, active = false, cityId = "", cityName = "", station = st, lines = "", color = "", items = "")
-            hookCtx?.log(Log.INFO, "$TAG: 被动定位超出锚点围栏，自动收起国内地铁岛 station=$st dist=${dist.toInt()}m")
+            if (tracker?.currentStation == null) stopActiveTracking(lm)
+            sendMetroEvent(c, active = false, cityId = "", cityName = "", station = st, lines = "", color = "", items = "", topic = "metro_qr_code")
+            hookCtx?.log(Log.INFO, "$TAG: 步行离开国内站，自动收起地铁岛 station=$st dist=${dist.toInt()}m")
         }
     }
 
@@ -519,6 +592,11 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         val pi = domesticExitIntent
         domesticExitIntent = null
         domesticAnchorStation = ""
+        domesticAnchorLines = ""
+        domesticAnchorColor = ""
+        domesticAnchorItems = ""
+        domesticAnchorCity = ""
+        domesticAnchorRiding = false
         domesticAnchorLat = Double.NaN
         domesticAnchorLon = Double.NaN
         if (pi != null) {
@@ -531,6 +609,49 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         }
     }
 
+    /** 挂岛期间按需启用低功耗基站/Wi-Fi 融合定位（不开 GPS，撤岛即停）。 */
+    private fun startActiveTracking(c: Context) {
+        if (activeTrackingListener != null) return
+        val lm = c.getSystemService(LocationManager::class.java) ?: return
+        val provider = when {
+            lm.allProviders.contains(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
+            lm.allProviders.contains(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+            else -> return
+        }
+        val listener = LocationListener { loc ->
+            val speedMps = if (loc.hasSpeed()) loc.speed else 0f
+            handleLocation(c, loc.latitude, loc.longitude, loc.accuracy, speedMps = speedMps)
+        }
+        val token = Binder.clearCallingIdentity()
+        try {
+            lm.requestLocationUpdates(
+                provider,
+                TRACKING_MIN_TIME_MS,
+                TRACKING_MIN_DIST_M,
+                listener,
+                Looper.getMainLooper(),
+            )
+            activeTrackingListener = listener
+            hookCtx?.log(Log.INFO, "$TAG: 已按需开启低功耗乘车追踪 provider=$provider")
+        } catch (t: Throwable) {
+            hookCtx?.log(Log.WARN, "$TAG: 开启低功耗乘车追踪失败 provider=$provider", t)
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
+    private fun stopActiveTracking(lm: LocationManager?) {
+        val l = activeTrackingListener ?: return
+        activeTrackingListener = null
+        val token = Binder.clearCallingIdentity()
+        try {
+            runCatching { lm?.removeUpdates(l) }
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+        hookCtx?.log(Log.INFO, "$TAG: 已停止低功耗乘车追踪，恢复零耗电待机")
+    }
+
     private fun sendMetroEvent(
         c: Context,
         active: Boolean,
@@ -540,6 +661,8 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         lines: String,
         color: String,
         items: String,
+        topic: String = TransitIsland.TOPIC_METRO_OVERSEAS,
+        riding: Boolean = false,
     ) {
         val intent = Intent(TransitIsland.ACTION_METRO_EVENT)
             .setPackage(ScopeTarget.SYSTEM_UI.packageName)
@@ -550,10 +673,11 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
             .putExtra(TransitIsland.EXTRA_METRO_LINES, lines)
             .putExtra(TransitIsland.EXTRA_METRO_LINE_COLOR, color)
             .putExtra(TransitIsland.EXTRA_METRO_LINE_ITEMS, items)
-            .putExtra(TransitIsland.EXTRA_METRO_DETAIL, "附近地铁站")
-            .putExtra(TransitIsland.EXTRA_METRO_TOPIC, TransitIsland.TOPIC_METRO_OVERSEAS)
+            .putExtra(TransitIsland.EXTRA_METRO_DETAIL, if (topic == TransitIsland.TOPIC_METRO_OVERSEAS) "附近地铁站" else lines)
+            .putExtra(TransitIsland.EXTRA_METRO_TOPIC, topic)
+            .putExtra(TransitIsland.EXTRA_METRO_RIDING, riding)
         runCatching { c.sendBroadcast(intent) }
-            .onFailure { hookCtx?.log(Log.WARN, "$TAG: 转发海外地铁事件失败", it) }
+            .onFailure { hookCtx?.log(Log.WARN, "$TAG: 转发地铁事件失败", it) }
     }
 
     private fun maybeSyncDomesticCityHint(c: Context, lat: Double, lon: Double) {
