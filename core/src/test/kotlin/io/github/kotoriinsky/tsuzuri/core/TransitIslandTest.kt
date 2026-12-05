@@ -19,8 +19,11 @@ class TransitIslandTest {
         )
         assertNotNull(spec)
         assertTrue(spec.isTransit)
-        assertEquals("剩2站", spec.capsuleText)
+        assertEquals(TransitIsland.NavMode.TRANSIT, spec.mode)
+        assertEquals("还剩2站", spec.leftCapsule)
+        assertEquals("国贸站", spec.rightCapsule)
         assertEquals("地铁10号线 · 还有2站下车", spec.title)
+        assertFalse(spec.arrived)
     }
 
     @Test
@@ -32,7 +35,62 @@ class TransitIslandTest {
             isOngoing = true,
         )
         assertNotNull(spec)
+        assertEquals("← 左转", spec.leftCapsule)
+        assertEquals("150米", spec.rightCapsule)
         assertEquals("150米", spec.capsuleText)
+    }
+
+    @Test
+    fun parsesMultiModeManualNavAndArrivalTimeout() {
+        // 1. 高德手动导航把 App 名放 title，真正转向藏在 RemoteViews extraLines
+        val drive = TransitIsland.parseMapNotification(
+            packageName = "com.autonavi.minimap",
+            title = "高德地图",
+            text = "正在为您导航",
+            extraLines = listOf("500米后 右前方进匝道", "剩余 12公里 · 预计 18分钟"),
+            isOngoing = true,
+        )
+        assertNotNull(drive)
+        assertEquals(TransitIsland.NavMode.DRIVE, drive.mode)
+        assertEquals("↗ 靠右", drive.leftCapsule)
+        assertEquals("500米", drive.rightCapsule)
+        assertEquals("500米后 右前方进匝道", drive.title)
+
+        // 2. 骑行导航
+        val ride = TransitIsland.parseMapNotification(
+            packageName = "com.baidu.BaiduMap",
+            title = "骑行导航中",
+            text = "320米后 右转进入人民路 · 剩余 8分钟",
+            isOngoing = true,
+        )
+        assertNotNull(ride)
+        assertEquals(TransitIsland.NavMode.RIDE, ride.mode)
+        assertEquals("→ 右转", ride.leftCapsule)
+        assertEquals("320米", ride.rightCapsule)
+
+        // 3. 公交导航「还剩X站 + 目的站」
+        val bus = TransitIsland.parseMapNotification(
+            packageName = "com.autonavi.minimap",
+            title = "118路公交 · 还剩3站",
+            text = "在玉山广场站下车 · 预计7分钟",
+            isOngoing = true,
+        )
+        assertNotNull(bus)
+        assertEquals(TransitIsland.NavMode.TRANSIT, bus.mode)
+        assertEquals("还剩3站", bus.leftCapsule)
+        assertEquals("玉山广场站", bus.rightCapsule)
+
+        // 4. 到达目的地触发 arrived=true（供 SystemUI 25 秒超时自动退出）
+        val arrived = TransitIsland.parseMapNotification(
+            packageName = "com.autonavi.minimap",
+            title = "已到达目的地",
+            text = "到达 玉山广场站，导航结束",
+            isOngoing = true,
+        )
+        assertNotNull(arrived)
+        assertTrue(arrived.arrived)
+        assertEquals("已到达", arrived.leftCapsule)
+        assertEquals("玉山广场站", arrived.rightCapsule)
     }
 
     @Test

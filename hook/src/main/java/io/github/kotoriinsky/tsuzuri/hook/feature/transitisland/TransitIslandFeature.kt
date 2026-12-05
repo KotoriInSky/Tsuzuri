@@ -72,6 +72,10 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private const val BASE_NAV_ID = 0x547400
     private const val METRO_ISLAND_ID = 0x5474FF
     private const val METRO_AUTO_EXPIRE_MS = 20L * 60L * 1000L
+    /** 到达目的地后 25 秒自动超时退出导航岛，避免地图通知滞留状态栏。 */
+    private const val NAV_ARRIVED_EXPIRE_MS = 25_000L
+    /** 导航通知连续 10 分钟无任何更新时的僵死兜底超时退出。 */
+    private const val NAV_STALE_EXPIRE_MS = 10L * 60L * 1000L
     /** 同站手动关闭/亮码后的屏蔽时长（仅限同一站，换到下一站立即放行）。 */
     private const val METRO_SAME_STATION_SUPPRESS_MS = 8L * 60L * 1000L
     private const val CAPSULE_TEXT_SIZE_SP = 14f
@@ -80,6 +84,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private val main = Handler(Looper.getMainLooper())
     private val nextNavId = AtomicInteger(BASE_NAV_ID)
     private val activeNavIslands = ConcurrentHashMap<String, Int>()
+    private val navExpireTasks = ConcurrentHashMap<String, Runnable>()
     private val appIconCache = ConcurrentHashMap<String, Icon>()
 
     @Volatile private var hostContext: Context? = null
@@ -178,6 +183,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         metroReceiver = null
         btnReceiver = null
         main.removeCallbacks(metroExpireRunnable)
+        for (task in navExpireTasks.values) main.removeCallbacks(task)
+        navExpireTasks.clear()
 
         val ids = activeNavIslands.values.toList()
         activeNavIslands.clear()
@@ -213,11 +220,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
 
-        // 高德/百度部分导航通知使用自定义 RemoteViews，必要时补抽其中的文本
-        val extraLines = if (title.isNullOrBlank() || text.isNullOrBlank()) {
-            extractRemoteViewsTexts(n.bigContentView ?: n.contentView)
-        } else {
-            emptyList()
+        // 高德/百度手动导航常将真正转向/距离/站数藏在自定义 RemoteViews 中，始终补抽合并
+        val extraLines = buildList {
+            for (line in extractRemoteViewsTexts(n.bigContentView)) {
+                if (line !in this) add(line)
+            }
+            for (line in extractRemoteViewsTexts(n.contentView)) {
+                if (line !in this) add(line)
+            }
         }
 
         val spec = TransitIsland.parseMapNotification(
@@ -259,16 +269,17 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 JSONObject()
                     .put("type", 1)
                     .put("picInfo", picObj)
-                    .put("textInfo", JSONObject().put("title", "")),
+                    .put("textInfo", JSONObject().put("title", spec.leftCapsule).put("narrowFont", false)),
             )
             .put(
                 "textInfo",
                 JSONObject()
-                    .put("title", spec.capsuleText)
+                    .put("title", spec.rightCapsule)
                     .put("narrowFont", false),
             )
 
         val smallIsland = JSONObject().put("picInfo", picObj)
+        val tickerText = if (spec.leftCapsule.isNotEmpty()) "${spec.leftCapsule} · ${spec.rightCapsule}" else spec.rightCapsule
 
         val param = JSONObject()
             .put("protocol", 1)
@@ -281,8 +292,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .put("business", "tsuzuri_nav_${spec.packageName}")
             .put("notifyId", "com.android.systemui.$CHANNEL.$islandId")
             .put("content", spec.subtitle)
-            .put("ticker", spec.capsuleText)
-            .put("aodTitle", spec.capsuleText)
+            .put("ticker", tickerText)
+            .put("aodTitle", tickerText)
             .put("tickerPic", PIC_NAV)
             .put("tickerPicDark", PIC_NAV)
             .put("aodPic", PIC_NAV)
@@ -325,8 +336,26 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .build()
 
         runCatching { nm.notify(islandId, notif) }
-            .onSuccess { scheduleCapsuleMarquee(host, "", spec.capsuleText) }
+            .onSuccess {
+                scheduleCapsuleMarquee(host, spec.leftCapsule, spec.rightCapsule)
+                scheduleNavExpire(sourceKey, if (spec.arrived) NAV_ARRIVED_EXPIRE_MS else NAV_STALE_EXPIRE_MS, spec.arrived)
+                hookCtx?.log(
+                    Log.INFO,
+                    "$TAG: 已挂出导航岛 mode=${spec.mode} left=${spec.leftCapsule} right=${spec.rightCapsule} arrived=${spec.arrived} float=$isNew",
+                )
+            }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送导航超级岛失败", it) }
+    }
+
+    private fun scheduleNavExpire(sourceKey: String, delayMs: Long, arrived: Boolean) {
+        navExpireTasks.remove(sourceKey)?.let { main.removeCallbacks(it) }
+        val task = Runnable {
+            navExpireTasks.remove(sourceKey)
+            hookCtx?.log(Log.INFO, "$TAG: 导航岛超时自动退出 arrived=$arrived key=$sourceKey")
+            cancelNavIsland(sourceKey)
+        }
+        navExpireTasks[sourceKey] = task
+        main.postDelayed(task, delayMs)
     }
 
     private fun postMetroIsland(
@@ -1002,6 +1031,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     }
 
     private fun cancelNavIsland(sourceKey: String) {
+        navExpireTasks.remove(sourceKey)?.let { main.removeCallbacks(it) }
         val id = activeNavIslands.remove(sourceKey) ?: return
         main.post {
             runCatching { hostContext?.getSystemService(NotificationManager::class.java)?.cancel(id) }

@@ -90,15 +90,31 @@ object TransitIsland {
     )
 
     private val STOPS_LEFT_REGEX = Regex("(?:还剩|剩余|剩|还有)\\s*(\\d{1,2})\\s*站")
-    private val ARRIVING_REGEX = Regex("即将到站|即将下车|准备下车|请下车|到达目的地|已到站")
+    private val ARRIVING_REGEX = Regex("即将到站|即将下车|准备下车|请下车")
+    private val ARRIVED_REGEX = Regex("已到达目的地|到达目的地|已到达|已到站|导航结束|本次导航结束|行程结束|arrived|you have arrived", RegexOption.IGNORE_CASE)
+    private val DEST_STATION_REGEX = Regex("(?:下车站|目的站|终点站|下一站|前往|开往|即将到达|到达)\\s*[：: ]?\\s*([\\u4e00-\\u9fffA-Za-z0-9·]{2,14}?站)")
+    private val GET_OFF_STATION_REGEX = Regex("在\\s*([\\u4e00-\\u9fffA-Za-z0-9·]{2,14}?站?)\\s*(?:下车|换乘)")
+    private val ANY_STATION_REGEX = Regex("([\\u4e00-\\u9fffA-Za-z0-9]{2,12}站)")
+    private val DEST_PLACE_REGEX = Regex("(?:到达目的地|已到达|前往|目的地)\\s*[：: ]?\\s*([\\u4e00-\\u9fffA-Za-z0-9·()（）]{2,16})")
     private val DISTANCE_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:公里|千米|km|米|m)(?![A-Za-z])", RegexOption.IGNORE_CASE)
     private val ETA_REGEX = Regex("(?:约|预计)?\\s*(\\d{1,3})\\s*(?:分钟|min)", RegexOption.IGNORE_CASE)
     private val NAV_HINT_REGEX = Regex(
-        "导航|路线|直行|左转|右转|掉头|步行|骑行|驾车|公交|地铁|号线|下车|换乘|下一站|(?:还剩|剩余|剩|还有)\\s*\\d+\\s*站|距离|预计|到达|\\b(?:km|min|turn|head|continue|exit|arrive|stops?)\\b",
+        "导航|路线|直行|左转|右转|掉头|调头|靠左|靠右|匝道|环岛|步行|骑行|驾车|公交|地铁|号线|下车|换乘|下一站|(?:还剩|剩余|剩|还有)\\s*\\d+\\s*站|距离|预计|到达|\\b(?:km|min|turn|head|continue|exit|arrive|stops?)\\b",
         RegexOption.IGNORE_CASE,
+    )
+    private val GENERIC_MAP_SHELL_LINES: Set<String> = setOf(
+        "高德地图", "百度地图", "腾讯地图", "Google Maps", "谷歌地图", "滴滴出行", "Waze",
+        "正在导航", "正在为您导航", "导航中", "后台导航中", "语音导航中",
     )
     private val KV_LINE_COLOR_REGEX = Regex("\"([^\"]{1,24})\"\\s*:\\s*\"(#[0-9A-Fa-f]{6})\"")
     private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
+
+    enum class NavMode {
+        TRANSIT,
+        WALK,
+        RIDE,
+        DRIVE,
+    }
 
     data class NavIslandSpec(
         val packageName: String,
@@ -106,6 +122,10 @@ object TransitIsland {
         val subtitle: String,
         val capsuleText: String,
         val isTransit: Boolean,
+        val mode: NavMode = if (isTransit) NavMode.TRANSIT else NavMode.DRIVE,
+        val leftCapsule: String = "",
+        val rightCapsule: String = capsuleText,
+        val arrived: Boolean = false,
     )
 
     data class LineBadge(
@@ -206,7 +226,7 @@ object TransitIsland {
         if (packageName !in MAP_PACKAGES) return null
         if (!isOngoing || isGroupSummary || hasExistingFocus) return null
 
-        val lines = buildList {
+        val rawLines = buildList {
             title?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
             text?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
             subText?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
@@ -215,23 +235,32 @@ object TransitIsland {
                 if (t.isNotEmpty() && t !in this) add(t)
             }
         }
-        if (lines.isEmpty()) return null
+        if (rawLines.isEmpty()) return null
 
-        val combined = lines.joinToString(" ")
+        val combined = rawLines.joinToString(" ")
         if (!NAV_HINT_REGEX.containsMatchIn(combined)) return null
+
+        // 高德/百度常把 title 设为「高德地图」/「正在导航」，把真正导航信息放在 RemoteViews 中；优先剔除纯壳子行
+        val meaningful = rawLines.filterNot { it in GENERIC_MAP_SHELL_LINES }
+        val lines = meaningful.ifEmpty { rawLines }
 
         val mainTitle = lines.first().take(28)
         val subtitle = lines.drop(1).joinToString(" · ").ifBlank { mainTitle }.take(42)
-        val isTransit = combined.contains("地铁") || combined.contains("公交") ||
-            combined.contains("号线") || combined.contains("站") || combined.contains("换乘")
-        val capsule = buildCapsule(combined, mainTitle)
+        val mode = detectNavMode(combined)
+        val isTransit = mode == NavMode.TRANSIT
+        val arrived = ARRIVED_REGEX.containsMatchIn(combined)
+        val (leftCapsule, rightCapsule) = buildNavCapsules(combined, mainTitle, mode, arrived)
 
         return NavIslandSpec(
             packageName = packageName,
             title = mainTitle,
             subtitle = subtitle,
-            capsuleText = capsule,
+            capsuleText = rightCapsule,
             isTransit = isTransit,
+            mode = mode,
+            leftCapsule = leftCapsule,
+            rightCapsule = rightCapsule,
+            arrived = arrived,
         )
     }
 
@@ -576,17 +605,85 @@ object TransitIsland {
         return 2 * r * kotlin.math.asin(kotlin.math.sqrt(a.coerceIn(0.0, 1.0)))
     }
 
-    private fun buildCapsule(combined: String, fallbackTitle: String): String {
-        ARRIVING_REGEX.find(combined)?.let { return it.value.take(6) }
-        STOPS_LEFT_REGEX.find(combined)?.let { m ->
-            return "剩${m.groupValues[1]}站"
+    private fun detectNavMode(combined: String): NavMode = when {
+        combined.contains("地铁") || combined.contains("公交") || combined.contains("号线") ||
+            combined.contains("换乘") || combined.contains("下车") || STOPS_LEFT_REGEX.containsMatchIn(combined) -> NavMode.TRANSIT
+        combined.contains("步行") || combined.contains("走路") || combined.contains("walk", ignoreCase = true) -> NavMode.WALK
+        combined.contains("骑行") || combined.contains("自行车") || combined.contains("电动车") ||
+            combined.contains("bike", ignoreCase = true) || combined.contains("cycling", ignoreCase = true) -> NavMode.RIDE
+        else -> NavMode.DRIVE
+    }
+
+    private fun buildNavCapsules(
+        combined: String,
+        fallbackTitle: String,
+        mode: NavMode,
+        arrived: Boolean,
+    ): Pair<String, String> {
+        if (arrived) {
+            val dest = extractDestination(combined) ?: fallbackTitle.take(10)
+            return "已到达" to dest
         }
+
+        if (mode == NavMode.TRANSIT) {
+            val left = when {
+                ARRIVING_REGEX.containsMatchIn(combined) -> ARRIVING_REGEX.find(combined)!!.value.take(6)
+                STOPS_LEFT_REGEX.containsMatchIn(combined) -> "还剩${STOPS_LEFT_REGEX.find(combined)!!.groupValues[1]}站"
+                combined.contains("地铁") -> "地铁"
+                else -> "公交"
+            }
+            val right = extractTransitStation(combined)
+                ?: extractDistanceOrEta(combined)
+                ?: fallbackTitle.take(10)
+            return left to right
+        }
+
+        val left = extractArrowAction(combined, mode)
+        val right = extractDistanceOrEta(combined) ?: fallbackTitle.take(10)
+        return left to right
+    }
+
+    private fun extractArrowAction(combined: String, mode: NavMode): String = when {
+        combined.contains("掉头") || combined.contains("调头") || combined.contains("u-turn", ignoreCase = true) -> "↺ 掉头"
+        combined.contains("环岛") || combined.contains("roundabout", ignoreCase = true) -> "↻ 环岛"
+        combined.contains("左前方") || combined.contains("靠左") || combined.contains("keep left", ignoreCase = true) -> "↖ 靠左"
+        combined.contains("右前方") || combined.contains("靠右") || combined.contains("keep right", ignoreCase = true) -> "↗ 靠右"
+        combined.contains("匝道") || combined.contains("ramp", ignoreCase = true) -> "↗ 进匝道"
+        combined.contains("左转") || combined.contains("turn left", ignoreCase = true) -> "← 左转"
+        combined.contains("右转") || combined.contains("turn right", ignoreCase = true) -> "→ 右转"
+        combined.contains("直行") || combined.contains("continue", ignoreCase = true) || combined.contains("straight", ignoreCase = true) -> "↑ 直行"
+        mode == NavMode.WALK -> "↑ 步行"
+        mode == NavMode.RIDE -> "↑ 骑行"
+        else -> "↑ 驾车"
+    }
+
+    private fun extractTransitStation(combined: String): String? {
+        DEST_STATION_REGEX.find(combined)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.take(14) }
+        GET_OFF_STATION_REGEX.find(combined)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            val name = if (raw.endsWith("站")) raw else "${raw}站"
+            return name.take(14)
+        }
+        ANY_STATION_REGEX.find(combined)?.groupValues?.getOrNull(1)?.trim()?.takeIf {
+            it.isNotEmpty() && !it.startsWith("下一") && !it.startsWith("还剩") && !it.startsWith("剩余")
+        }?.let { return it.take(14) }
+        return null
+    }
+
+    private fun extractDestination(combined: String): String? {
+        extractTransitStation(combined)?.let { return it }
+        DEST_PLACE_REGEX.find(combined)?.groupValues?.getOrNull(1)?.trim()?.takeIf {
+            it.isNotEmpty() && it != "目的地"
+        }?.let { return it.take(14) }
+        return null
+    }
+
+    private fun extractDistanceOrEta(combined: String): String? {
         DISTANCE_REGEX.find(combined)?.let { m ->
             return m.value.replace(" ", "").take(8)
         }
         ETA_REGEX.find(combined)?.let { m ->
             return "${m.groupValues[1]}分钟"
         }
-        return fallbackTitle.take(6)
+        return null
     }
 }
