@@ -81,6 +81,18 @@ class OverseasMetroIndex(
         return cities.firstOrNull { it.id == nearest.first.cityId }
     }
 
+    /** 按城市 ID（可选）与站名精确匹配离线站点，用于将小米负一屏进站事件锚定到轨道走廊。 */
+    fun findStationByName(cityId: String, stationName: String): OverseasStation? {
+        val target = stationName.trim()
+        if (target.isEmpty()) return null
+        val normalized = if (target.endsWith("站")) target else "${target}站"
+        val scoped = if (cityId.isNotBlank()) cities.filter { it.id.equals(cityId, ignoreCase = true) } else cities
+        for (city in scoped) {
+            city.stations.firstOrNull { it.name == target || it.name == normalized }?.let { return it }
+        }
+        return null
+    }
+
     fun nearestStation(lat: Double, lon: Double): Pair<OverseasStation, Double>? {
         val candidates = candidatesAround(lat, lon)
         if (candidates.isEmpty()) return null
@@ -239,6 +251,12 @@ class OverseasMetroIndex(
                 return GeofenceTransition.Exit(active)
             }
             return null
+        }
+
+        /** 由外部进站信号（如小米负一屏围栏）同步当前锚定站点，接管后续轨道走廊与沿途刷新。 */
+        fun syncStation(station: OverseasStation, riding: Boolean = false) {
+            currentStation = station
+            isInRideMode = riding
         }
 
         fun reset() {

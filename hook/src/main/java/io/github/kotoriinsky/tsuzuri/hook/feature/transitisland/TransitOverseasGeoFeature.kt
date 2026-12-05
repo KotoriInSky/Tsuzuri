@@ -40,6 +40,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
 
     private const val TAG = "FP-TransitOverseas"
     private const val ASSET_PATH = "transit/overseas_metro.json"
+    private const val DOMESTIC_ASSET_PATH = "transit/domestic_metro.json"
     private const val MOD_PKG = "io.github.kotoriinsky.tsuzuri"
     private const val ACTION_PROXIMITY = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_PROXIMITY"
     private const val ACTION_DOMESTIC_EXIT_PROXIMITY = "io.github.kotoriinsky.tsuzuri.DOMESTIC_METRO_EXIT_PROXIMITY"
@@ -72,6 +73,8 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     @Volatile private var sysContext: Context? = null
     @Volatile private var index: OverseasMetroIndex? = null
     @Volatile private var tracker: OverseasMetroIndex.GeofenceTracker? = null
+    @Volatile private var domesticIndex: OverseasMetroIndex? = null
+    @Volatile private var domesticTracker: OverseasMetroIndex.GeofenceTracker? = null
     @Volatile private var loading = false
 
     private var passiveListener: LocationListener? = null
@@ -131,6 +134,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         reloadReceiver?.let { r -> runCatching { c?.unregisterReceiver(r) } }
         reloadReceiver = null
         tracker?.reset()
+        domesticTracker?.reset()
         super.uninstall()
     }
 
@@ -156,6 +160,10 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                 .getOrNull()
             val parsed = loaded?.first?.let { OverseasMetroIndex.parseJson(it) }
             val source = loaded?.second ?: "none"
+            val domParsed = runCatching { readDomesticMetroJson(c) }
+                .onFailure { hookCtx?.log(Log.WARN, "$TAG: 加载国内地铁离线资产失败", it) }
+                .getOrNull()
+                ?.let { OverseasMetroIndex.parseJson(it) }
             loading = false
             if (parsed != null && parsed.stationCount > 0) {
                 index = parsed
@@ -164,8 +172,16 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                     Log.INFO,
                     "$TAG: 已加载海外地铁离线索引 source=$source cities=${parsed.cities.size} stations=${parsed.stationCount}",
                 )
-                if (onReady != null) main.post(onReady)
             }
+            if (domParsed != null && domParsed.stationCount > 0) {
+                domesticIndex = domParsed
+                domesticTracker = OverseasMetroIndex.GeofenceTracker(domParsed)
+                hookCtx?.log(
+                    Log.INFO,
+                    "$TAG: 已加载国内地铁离线索引 cities=${domParsed.cities.size} stations=${domParsed.stationCount}",
+                )
+            }
+            if (onReady != null && (index != null || domesticIndex != null)) main.post(onReady)
         }
     }
 
@@ -185,6 +201,11 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         val modCtx = c.createPackageContext(MOD_PKG, Context.CONTEXT_IGNORE_SECURITY)
         val fromAsset = modCtx.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
         return fromAsset to "asset"
+    }
+
+    private fun readDomesticMetroJson(c: Context): String {
+        val modCtx = c.createPackageContext(MOD_PKG, Context.CONTEXT_IGNORE_SECURITY)
+        return modCtx.assets.open(DOMESTIC_ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
 
     private fun registerPassiveLocation(c: Context) {
@@ -365,7 +386,14 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     ) {
         if (!forceBypassEnableCheck && !isFeatureActive()) return
         maybeSyncDomesticCityHint(c, lat, lon)
-        checkDomesticAnchorExit(c, lat, lon, accuracyM, speedMps)
+        val nowMs = SystemClock.elapsedRealtime()
+        val domIdx = domesticIndex
+        val domTr = domesticTracker
+        if (domIdx != null && domTr != null && domIdx.findCity(lat, lon) != null) {
+            handleDomesticCorridorLocation(c, domTr, lat, lon, accuracyM, speedMps, nowMs)
+        } else {
+            checkDomesticAnchorExit(c, lat, lon, accuracyM, speedMps)
+        }
         val idx = index
         val tr = tracker
         if (idx == null || tr == null) {
@@ -382,7 +410,6 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         }
 
         // 2. 迟滞围栏 + 轨道走廊状态机判定进出站与乘车中
-        val nowMs = SystemClock.elapsedRealtime()
         when (val transition = tr.onLocation(lat, lon, accuracyM, speedMps = speedMps, nowMs = nowMs)) {
             is OverseasMetroIndex.GeofenceTransition.Enter -> {
                 val st = transition.station
@@ -514,6 +541,10 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         domesticAnchorItems = items
         domesticAnchorCity = city
         domesticAnchorRiding = riding
+        // 同步锚定国内轨道走廊状态机（优先匹配离线站点表，实现精准走廊跟随与沿途报站）
+        domesticIndex?.findStationByName(city, station)?.let { matched ->
+            domesticTracker?.syncStation(matched, riding = riding)
+        }
         startActiveTracking(c)
         val token = Binder.clearCallingIdentity()
         val loc = try {
@@ -588,6 +619,73 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         }
     }
 
+    private fun handleDomesticCorridorLocation(
+        c: Context,
+        domTr: OverseasMetroIndex.GeofenceTracker,
+        lat: Double,
+        lon: Double,
+        accuracyM: Float,
+        speedMps: Float,
+        nowMs: Long,
+    ) {
+        when (val tr = domTr.onLocation(lat, lon, accuracyM, speedMps = speedMps, nowMs = nowMs)) {
+            is OverseasMetroIndex.GeofenceTransition.Enter -> {
+                val st = tr.station
+                startActiveTracking(c)
+                sendMetroEvent(
+                    c = c,
+                    active = true,
+                    cityId = st.cityId,
+                    cityName = st.cityName,
+                    station = st.name,
+                    lines = st.linesSummary,
+                    color = st.primaryColor,
+                    items = TransitIsland.encodeLineItems(st.lines),
+                    topic = "metro_qr_code",
+                    riding = tr.riding,
+                )
+                hookCtx?.log(
+                    Log.INFO,
+                    "$TAG: 国内轨交走廊${if (tr.riding) "途经刷新" else "进站"} city=${st.cityId} station=${st.name} dist=${tr.distanceM.toInt()}m",
+                )
+            }
+            is OverseasMetroIndex.GeofenceTransition.Riding -> {
+                val st = tr.station
+                sendMetroEvent(
+                    c = c,
+                    active = true,
+                    cityId = st.cityId,
+                    cityName = st.cityName,
+                    station = st.name,
+                    lines = st.linesSummary,
+                    color = st.primaryColor,
+                    items = TransitIsland.encodeLineItems(st.lines),
+                    topic = "metro_qr_code",
+                    riding = true,
+                )
+                hookCtx?.log(Log.INFO, "$TAG: 国内轨交走廊切入乘坐中 city=${st.cityId} station=${st.name}")
+            }
+            is OverseasMetroIndex.GeofenceTransition.Exit -> {
+                val lm = c.getSystemService(LocationManager::class.java)
+                clearDomesticAnchor(lm)
+                if (tracker?.currentStation == null) stopActiveTracking(lm)
+                sendMetroEvent(
+                    c = c,
+                    active = false,
+                    cityId = tr.previous.cityId,
+                    cityName = tr.previous.cityName,
+                    station = tr.previous.name,
+                    lines = "",
+                    color = "",
+                    items = "",
+                    topic = "metro_qr_code",
+                )
+                hookCtx?.log(Log.INFO, "$TAG: 偏离国内轨交走廊，自动收起地铁岛 station=${tr.previous.name}")
+            }
+            null -> Unit
+        }
+    }
+
     private fun clearDomesticAnchor(lm: LocationManager?) {
         val pi = domesticExitIntent
         domesticExitIntent = null
@@ -599,6 +697,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         domesticAnchorRiding = false
         domesticAnchorLat = Double.NaN
         domesticAnchorLon = Double.NaN
+        domesticTracker?.reset()
         if (pi != null) {
             val token = Binder.clearCallingIdentity()
             try {

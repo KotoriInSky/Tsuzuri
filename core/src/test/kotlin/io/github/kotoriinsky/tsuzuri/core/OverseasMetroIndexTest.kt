@@ -181,4 +181,27 @@ class OverseasMetroIndexTest {
             }
         }
     }
+
+    @Test
+    fun bundledDomesticAssetValidAndSupportsSuzhouLine11Corridor() {
+        val assetFile = java.io.File("../app/src/main/assets/transit/domestic_metro.json")
+        assertTrue(assetFile.isFile, "缺少国内离线资产文件: ${assetFile.absolutePath}")
+        val index = OverseasMetroIndex.parseJson(assetFile.readText(Charsets.UTF_8))
+        assertEquals(45, index.cities.size)
+        assertTrue(index.stationCount >= 6000, "国内站点数量异常: ${index.stationCount}")
+
+        val jiangpu = index.findStationByName("suzhou", "江浦站")
+        val yushan = index.findStationByName("suzhou", "玉山广场站")
+        assertNotNull(jiangpu)
+        assertNotNull(yushan)
+        assertTrue(jiangpu!!.lines.any { it.name == "11号线" })
+        assertTrue(yushan!!.lines.any { it.name == "11号线" })
+
+        // 验证江浦站 -> 玉山广场站中点落在 11 号线轨道走廊内
+        val midLat = (jiangpu.lat + yushan.lat) * 0.5
+        val midLon = (jiangpu.lon + yushan.lon) * 0.5
+        assertTrue(index.isInLineCorridor(jiangpu, midLat, midLon))
+        // 验证向南偏离 11 号线 800m 不在走廊内
+        assertTrue(!index.isInLineCorridor(jiangpu, midLat - 0.008, midLon))
+    }
 }
