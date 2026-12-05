@@ -230,15 +230,23 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             }
         }
 
+        val isOngoing = sbn.isOngoing || (n.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val hasFocus = extras.containsKey("miui.focus.param")
+        if (isOngoing) {
+            hookCtx?.log(
+                Log.DEBUG,
+                "$TAG: 地图常驻通知 pkg=${sbn.packageName} hasFocus=$hasFocus title=${title?.take(24)} text=${text?.take(32)} rv=${extraLines.size}",
+            )
+        }
         val spec = TransitIsland.parseMapNotification(
             packageName = sbn.packageName,
             title = title,
             text = text,
             subText = subText,
             extraLines = extraLines,
-            isOngoing = sbn.isOngoing || (n.flags and Notification.FLAG_ONGOING_EVENT) != 0,
+            isOngoing = isOngoing,
             isGroupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0,
-            hasExistingFocus = extras.containsKey("miui.focus.param"),
+            hasExistingFocus = hasFocus,
         ) ?: run {
             cancelNavIsland(sbn.key)
             return
@@ -604,6 +612,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     CAPSULE_TEXT_SIZE_SP,
                     tv.resources.displayMetrics,
                 )
+                // 系统官方模板的展开态大标题（~55px）也复用 TimerTextEffectView，高于胶囊字号 1.15 倍的一律跳过不压字号
+                if (tv.textSize > targetPx * 1.15f) return@walkTextViews
                 enforceCapsuleFontSize(tv, targetPx)
 
                 val singlePx = tv.paint.measureText(fullText)

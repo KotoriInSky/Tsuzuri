@@ -91,6 +91,16 @@ class TransitIslandTest {
         assertTrue(arrived.arrived)
         assertEquals("已到达", arrived.leftCapsule)
         assertEquals("玉山广场站", arrived.rightCapsule)
+
+        // 5. 高德纯保活空壳通知（无转向/距离/耗时/站数）不应挂出空岛
+        assertNull(
+            TransitIsland.parseMapNotification(
+                packageName = "com.autonavi.minimap",
+                title = "骑行导航中",
+                text = "高德地图持续为您导航",
+                isOngoing = true,
+            ),
+        )
     }
 
     @Test

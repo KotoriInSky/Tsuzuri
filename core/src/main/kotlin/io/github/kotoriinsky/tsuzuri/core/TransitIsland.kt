@@ -105,6 +105,12 @@ object TransitIsland {
     private val GENERIC_MAP_SHELL_LINES: Set<String> = setOf(
         "高德地图", "百度地图", "腾讯地图", "Google Maps", "谷歌地图", "滴滴出行", "Waze",
         "正在导航", "正在为您导航", "导航中", "后台导航中", "语音导航中",
+        "高德地图持续为您导航", "百度地图持续为您导航", "腾讯地图持续为您导航", "持续为您导航",
+        "步行导航中", "骑行导航中", "驾车导航中", "公交导航中", "地铁导航中", "正在为您规划路线",
+    )
+    private val TURN_ACTION_REGEX = Regex(
+        "掉头|调头|环岛|左前方|靠左|右前方|靠右|匝道|左转|右转|直行|turn left|turn right|u-turn|roundabout|keep left|keep right|ramp|continue|straight",
+        RegexOption.IGNORE_CASE,
     )
     private val KV_LINE_COLOR_REGEX = Regex("\"([^\"]{1,24})\"\\s*:\\s*\"(#[0-9A-Fa-f]{6})\"")
     private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
@@ -240,15 +246,25 @@ object TransitIsland {
         val combined = rawLines.joinToString(" ")
         if (!NAV_HINT_REGEX.containsMatchIn(combined)) return null
 
-        // 高德/百度常把 title 设为「高德地图」/「正在导航」，把真正导航信息放在 RemoteViews 中；优先剔除纯壳子行
+        // 高德/百度常把 title 设为「高德地图」/「高德地图持续为您导航」，优先剔除纯保活壳子行
         val meaningful = rawLines.filterNot { it in GENERIC_MAP_SHELL_LINES }
+        val arrived = ARRIVED_REGEX.containsMatchIn(combined)
+        val hasActionableInfo = arrived ||
+            TURN_ACTION_REGEX.containsMatchIn(combined) ||
+            DISTANCE_REGEX.containsMatchIn(combined) ||
+            ETA_REGEX.containsMatchIn(combined) ||
+            STOPS_LEFT_REGEX.containsMatchIn(combined) ||
+            ARRIVING_REGEX.containsMatchIn(combined) ||
+            extractTransitStation(combined) != null
+        // 纯保活空壳通知（既无转向也无距离/耗时/站数/到达信息）一律跳过，不挂无意义空岛
+        if (meaningful.isEmpty() && !hasActionableInfo) return null
+        if (!hasActionableInfo) return null
         val lines = meaningful.ifEmpty { rawLines }
 
         val mainTitle = lines.first().take(28)
         val subtitle = lines.drop(1).joinToString(" · ").ifBlank { mainTitle }.take(42)
         val mode = detectNavMode(combined)
         val isTransit = mode == NavMode.TRANSIT
-        val arrived = ARRIVED_REGEX.containsMatchIn(combined)
         val (leftCapsule, rightCapsule) = buildNavCapsules(combined, mainTitle, mode, arrived)
 
         return NavIslandSpec(
