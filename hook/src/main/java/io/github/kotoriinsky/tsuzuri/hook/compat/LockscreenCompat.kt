@@ -62,6 +62,10 @@ internal object LockscreenCompat {
         "miuix.core.util.MiuiBlurUtils"
     const val CLS_INDICATION_ROTATE =
         "com.android.systemui.keyguard.KeyguardIndicationRotateTextViewController"
+    const val CLS_INDICATION_CONTROLLER =
+        "com.android.systemui.statusbar.KeyguardIndicationController"
+    const val CLS_INDICATION_INJECTOR =
+        "com.android.keyguard.injector.KeyguardIndicationInjector"
     const val CLS_GXZW_ICON_VIEW =
         "com.miui.keyguard.biometrics.fod.MiuiGxzwIconView"
     const val CLS_GXZW_UTILS =

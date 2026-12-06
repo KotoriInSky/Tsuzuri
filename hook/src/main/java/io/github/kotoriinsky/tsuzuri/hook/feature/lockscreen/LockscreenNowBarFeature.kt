@@ -110,6 +110,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     @Volatile private var chargingCard: NowBarCard? = null
     @Volatile private var pendingFocusCardId: String? = null
     private val notifCards = ConcurrentHashMap<String, NowBarCard>()
+    private val observedEntryTimes = ConcurrentHashMap<String, Long>()
     private val dismissedIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val hiddenIslandViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
@@ -215,6 +216,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         chargingCard = null
         pendingFocusCardId = null
         notifCards.clear()
+        observedEntryTimes.clear()
         dismissedIds.clear()
         notifListenerRef = null
         activeNotificationsSeeded = false
@@ -446,6 +448,28 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             val provider = chain.thisObject
             if (provider != null && kgNotifVisibilityProviderRef?.get() !== provider) {
                 kgNotifVisibilityProviderRef = WeakReference(provider)
+            }
+            // 热重载后未收到新通知前，主动从 SystemUI 正在过滤的 NotificationEntry 补种现有活跃通知
+            val entry = chain.getArg(0)
+            val entrySbn = LockscreenCompat.getField(entry, "mSbn") as? StatusBarNotification
+            if (entrySbn != null) {
+                val key = entrySbn.key
+                val pt = entrySbn.postTime
+                if (key != null && observedEntryTimes[key] != pt) {
+                    observedEntryTimes[key] = pt
+                    val ranking = LockscreenCompat.getField(entry, "mRanking") as? NotificationListenerService.Ranking
+                    val importance = ranking?.importance
+                    main.post {
+                        runCatching {
+                            onNotificationPosted(
+                                sbn = entrySbn,
+                                rankingMap = null,
+                                directImportance = importance,
+                                isNewEvent = false,
+                            )
+                        }
+                    }
+                }
             }
             val isLockedArg = (chain.getArg(1) as? Boolean) == true
             if (isLockedArg) {
@@ -1098,12 +1122,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         sbn: StatusBarNotification?,
         rankingMap: NotificationListenerService.RankingMap?,
         isNewEvent: Boolean,
+        directImportance: Int? = null,
     ) {
         sbn ?: return
         val n = sbn.notification ?: return
         val extras = n.extras ?: Bundle.EMPTY
         val pkg = sbn.packageName.orEmpty()
         val cardId = "notif:${sbn.key}"
+        sbn.key?.let { observedEntryTimes[it] = sbn.postTime }
 
         val isTimerRec = LockscreenNowBar.isTimerOrRecorderPackage(pkg) && (
             (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
@@ -1118,7 +1144,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val kind = when {
             isTimerRec -> LockscreenNowBar.CardKind.TIMER_RECORDER
             isFocusIsland || isPromoted || isTsuzuriIsland -> LockscreenNowBar.CardKind.LIVE_ISLAND
-            isEligibleNormalNotification(sbn, n, extras, rankingMap) -> LockscreenNowBar.CardKind.NOTIFICATION
+            isEligibleNormalNotification(sbn, n, extras, rankingMap, directImportance) -> LockscreenNowBar.CardKind.NOTIFICATION
             else -> {
                 if (notifCards.remove(cardId) != null) main.post { syncToView() }
                 return
@@ -1264,6 +1290,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         n: Notification,
         extras: Bundle,
         rankingMap: NotificationListenerService.RankingMap?,
+        directImportance: Int? = null,
     ): Boolean {
         val pkg = sbn.packageName.orEmpty()
         if (pkg.isBlank() || pkg in SYSTEM_NOISE_PACKAGES) return false
@@ -1283,12 +1310,15 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
 
         // 过滤静默/低优先级后台通知（仅保留 IMPORTANCE_DEFAULT 及以上的有效用户通知）
-        if (rankingMap != null) {
-            val ranking = NotificationListenerService.Ranking()
-            if (rankingMap.getRanking(sbn.key, ranking)) {
-                if (ranking.importance < NotificationManager.IMPORTANCE_DEFAULT) return false
+        val resolvedImportance = when {
+            directImportance != null && directImportance != NotificationManager.IMPORTANCE_UNSPECIFIED -> directImportance
+            rankingMap != null -> {
+                val ranking = NotificationListenerService.Ranking()
+                if (rankingMap.getRanking(sbn.key, ranking)) ranking.importance else null
             }
+            else -> null
         }
+        if (resolvedImportance != null && resolvedImportance < NotificationManager.IMPORTANCE_DEFAULT) return false
 
         val hasTitle = !extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().isNullOrEmpty()
         val hasBody = extractNotificationBody(extras).isNotEmpty()
@@ -1297,6 +1327,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
 
     private fun onNotificationRemoved(sbn: StatusBarNotification?) {
         sbn ?: return
+        sbn.key?.let { observedEntryTimes.remove(it) }
         val cardId = "notif:${sbn.key}"
         if (notifCards.remove(cardId) != null) {
             dismissedIds.remove(cardId)

@@ -39,6 +39,9 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
 
     private val mediaControllers = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     private val mediaHeaderViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val indicationControllers = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
+    private val bottomIndicationTextViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val customLockscreenButtons = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val gxzwIconViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val faceUnlockViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val statusBarViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
@@ -83,7 +86,13 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
         hookNotificationPosition(ctx, missing)
         hookDoubleTapSleep(ctx, missing)
 
-        main.post { applyAllVisualStates() }
+        main.post {
+            LockscreenCompat.findAttachedKeyguardBottomView()?.let {
+                collectBottomTextViews(it)
+                attachDoubleTapDetector(it, ctx.classLoader)
+            }
+            applyAllVisualStates()
+        }
         return InstallReport(installedHooks, missing = missing)
     }
 
@@ -93,6 +102,9 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
         super.uninstall()
         mediaControllers.clear()
         mediaHeaderViews.clear()
+        indicationControllers.clear()
+        bottomIndicationTextViews.clear()
+        customLockscreenButtons.clear()
         gxzwIconViews.clear()
         faceUnlockViews.clear()
         statusBarViews.clear()
@@ -151,7 +163,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
         return LockscreenCompat.isKeyguardLocked(hostContext)
     }
 
-    // ── 2. 隐藏锁屏底部静态提示（保留指纹/密码报错） ───────────────────────────
+    // ── 2. 完整隐藏锁屏底部静态/引导提示（仅保留真实指纹/密码报错） ─────────────
 
     private fun hookBottomIndication(ctx: HookContext, missing: MutableList<String>) {
         val cls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_INDICATION_ROTATE)
@@ -162,21 +174,166 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
         if (updateMethod == null) {
             missing += "${LockscreenCompat.CLS_INDICATION_ROTATE}#updateIndication"
-            return
-        }
-        val hideMethod = cls.declaredMethods.firstOrNull {
-            it.name == "hideIndication" &&
-                it.parameterTypes.size == 1 &&
-                it.parameterTypes[0] == Int::class.javaPrimitiveType
-        }
-        track(ctx.module.hook(updateMethod).intercept { chain ->
-            val type = (chain.getArg(0) as? Int) ?: -1
-            if (currentConfig().effectiveHideBottomText() && LockscreenTweaks.shouldSuppressIndicationType(type)) {
-                runCatching { hideMethod?.invoke(chain.thisObject, type) }
-                return@intercept null
+        } else {
+            val hideMethod = cls.declaredMethods.firstOrNull {
+                it.name == "hideIndication" &&
+                    it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType
             }
-            chain.proceed()
-        })
+            track(ctx.module.hook(updateMethod).intercept { chain ->
+                val ctrl = chain.thisObject
+                if (ctrl != null) {
+                    indicationControllers.add(ctrl)
+                    (LockscreenCompat.getField(ctrl, "mView") as? View)?.let { bottomIndicationTextViews.add(it) }
+                }
+                val type = (chain.getArg(0) as? Int) ?: -1
+                val indication = chain.getArg(1)
+                val msg = LockscreenCompat.getField(indication, "mMessage") as? CharSequence
+                if (currentConfig().effectiveHideBottomText() && LockscreenTweaks.shouldSuppressIndication(type, msg)) {
+                    runCatching { hideMethod?.invoke(ctrl, type) }
+                    (LockscreenCompat.getField(ctrl, "mView") as? View)?.let { applyIndicationTextViewHidden(it, hide = true) }
+                    return@intercept null
+                }
+                chain.proceed()
+            })
+
+            val showMethod = cls.declaredMethods.firstOrNull {
+                it.name == "showIndication" &&
+                    it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType
+            }
+            if (showMethod != null) {
+                track(ctx.module.hook(showMethod).intercept { chain ->
+                    val ctrl = chain.thisObject
+                    if (ctrl != null) {
+                        indicationControllers.add(ctrl)
+                        (LockscreenCompat.getField(ctrl, "mView") as? View)?.let { bottomIndicationTextViews.add(it) }
+                    }
+                    val type = (chain.getArg(0) as? Int) ?: -1
+                    val msgMap = LockscreenCompat.getField(ctrl, "mIndicationMessages") as? Map<*, *>
+                    val indication = msgMap?.get(type)
+                    val msg = LockscreenCompat.getField(indication, "mMessage") as? CharSequence
+                    if (currentConfig().effectiveHideBottomText() && LockscreenTweaks.shouldSuppressIndication(type, msg)) {
+                        (LockscreenCompat.getField(ctrl, "mView") as? View)?.let { applyIndicationTextViewHidden(it, hide = true) }
+                        return@intercept null
+                    }
+                    val res = chain.proceed()
+                    if (currentConfig().effectiveHideBottomText()) {
+                        (LockscreenCompat.getField(ctrl, "mView") as? View)?.let {
+                            if (it.alpha < 1f) it.alpha = 1f
+                        }
+                    }
+                    res
+                })
+            }
+        }
+
+        // 拦截 HyperOS 充电文字入场动画（避免把已隐藏的 keyguard_indication_text_bottom 拉回 VISIBLE/alpha=1）
+        val indInjectorCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_INDICATION_INJECTOR)
+        val powerAnim = indInjectorCls?.declaredMethods?.firstOrNull {
+            it.name == "handlePowerIndicationAnimation" && it.parameterTypes.size == 1
+        }
+        if (powerAnim != null) {
+            track(ctx.module.hook(powerAnim).intercept { chain ->
+                val tv = chain.getArg(0) as? View
+                if (tv != null) bottomIndicationTextViews.add(tv)
+                if (currentConfig().effectiveHideBottomText()) {
+                    tv?.let { applyIndicationTextViewHidden(it, hide = true) }
+                    return@intercept null
+                }
+                chain.proceed()
+            })
+        }
+
+        // 拦截 KeyguardIndicationController 刷新底部文字时把 mLockScreenIndicationView / mTopIndicationView 重新设为可见
+        val indCtrlCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_INDICATION_CONTROLLER)
+        val updateEntry = indCtrlCls?.declaredMethods?.firstOrNull {
+            it.name == "updateDeviceEntryIndication" && it.parameterTypes.size == 1
+        }
+        if (updateEntry != null) {
+            track(ctx.module.hook(updateEntry).intercept { chain ->
+                val res = chain.proceed()
+                val ctrl = chain.thisObject
+                (LockscreenCompat.getField(ctrl, "mLockScreenIndicationView") as? View)?.let { bottomIndicationTextViews.add(it) }
+                (LockscreenCompat.getField(ctrl, "mTopIndicationView") as? View)?.let { bottomIndicationTextViews.add(it) }
+                if (currentConfig().effectiveHideBottomText()) {
+                    applyBottomTextVisualState(hide = true)
+                }
+                res
+            })
+        }
+
+        // 拦截底部「长按进入编辑 / 自定义锁屏」按钮更新，隐藏底部文字时同步屏蔽
+        val bottomInjectorCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_KEYGUARD_BOTTOM_INJECTOR)
+        val updateCustomBtn = bottomInjectorCls?.declaredMethods?.firstOrNull {
+            it.name == "updateCustomLockscreenButtonLayoutParams" && it.parameterTypes.isEmpty()
+        }
+        if (updateCustomBtn != null) {
+            track(ctx.module.hook(updateCustomBtn).intercept { chain ->
+                val res = chain.proceed()
+                val btn = LockscreenCompat.getField(chain.thisObject, "mCustomLockscreenButton") as? View
+                if (btn != null) {
+                    customLockscreenButtons.add(btn)
+                    if (currentConfig().effectiveHideBottomText()) {
+                        btn.alpha = 0f
+                        btn.visibility = View.GONE
+                    }
+                }
+                res
+            })
+        }
+    }
+
+    private fun collectBottomTextViews(bottomView: View) {
+        val ctx = bottomView.context
+        val pkg = ctx.packageName
+        for (idName in arrayOf("keyguard_indication_text", "keyguard_indication_text_bottom")) {
+            val id = ctx.resources.getIdentifier(idName, "id", pkg)
+            if (id != 0) {
+                bottomView.findViewById<View>(id)?.let { bottomIndicationTextViews.add(it) }
+            }
+        }
+        for (idName in arrayOf("custom_lockscreen_button", "custom_lockscreen_text")) {
+            val id = ctx.resources.getIdentifier(idName, "id", pkg)
+            if (id != 0) {
+                bottomView.findViewById<View>(id)?.let { customLockscreenButtons.add(it) }
+            }
+        }
+    }
+
+    private fun applyIndicationTextViewHidden(view: View, hide: Boolean) {
+        val run = {
+            if (hide) {
+                val tv = view as? android.widget.TextView
+                val text = tv?.text
+                // 若当前正好展示真实报错/锁定告警，则放行；否则彻底清空隐藏
+                if (text.isNullOrBlank() || LockscreenTweaks.shouldSuppressIndication(5, text)) {
+                    tv?.text = ""
+                    view.alpha = 0f
+                    view.visibility = View.INVISIBLE
+                }
+            } else {
+                view.alpha = 1f
+                view.visibility = View.VISIBLE
+            }
+        }
+        if (Looper.myLooper() === Looper.getMainLooper()) run() else main.post(run)
+    }
+
+    private fun applyBottomTextVisualState(hide: Boolean) {
+        for (v in bottomIndicationTextViews.toList()) {
+            runCatching { applyIndicationTextViewHidden(v, hide) }
+        }
+        for (btn in customLockscreenButtons.toList()) {
+            runCatching {
+                if (hide) {
+                    btn.alpha = 0f
+                    btn.visibility = View.GONE
+                } else {
+                    btn.alpha = 1f
+                }
+            }
+        }
     }
 
     // ── 3. 仅锁屏亮屏隐藏屏下指纹图标（保留传感与解锁） ────────────────────────
@@ -448,7 +605,13 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
             val res = chain.proceed()
             val bottomView = chain.getArg(0) as? View
             if (bottomView != null) {
-                main.post { attachDoubleTapDetector(bottomView, ctx.classLoader) }
+                main.post {
+                    collectBottomTextViews(bottomView)
+                    if (currentConfig().effectiveHideBottomText()) {
+                        applyBottomTextVisualState(hide = true)
+                    }
+                    attachDoubleTapDetector(bottomView, ctx.classLoader)
+                }
             }
             res
         })
@@ -488,6 +651,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
 
     private fun applyAllVisualStates() {
         val cfg = currentConfig()
+        applyBottomTextVisualState(cfg.effectiveHideBottomText())
         val hideFod = cfg.effectiveHideFodIcon()
         for (v in gxzwIconViews.toList()) runCatching { applyFodVisual(v, hideFod) }
         val hideFace = cfg.effectiveHideFaceIcon()
@@ -512,6 +676,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
     }
 
     private fun restoreAllVisualStates() {
+        applyBottomTextVisualState(false)
         for (v in gxzwIconViews.toList()) runCatching { applyFodVisual(v, false) }
         for (v in faceUnlockViews.toList()) {
             runCatching {

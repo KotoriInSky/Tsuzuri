@@ -173,6 +173,8 @@ internal class NowBarOverlayView(
     private val mediaNextBtn: MediaControlButtonView
     private val rightValueText: TextView
     private val stackCountPill: TextView
+    /** 底部微圆点多卡指示器（含媒体卡在内，所有多卡场景一目了然可左右划切卡）。 */
+    private val pillPageDots: PillPageDotsView
 
     // ── 全屏一致 MiuiX 通知面板 ───────────────────────────────────────────
     private val fullscreenSheet: LinearLayout
@@ -382,8 +384,8 @@ internal class NowBarOverlayView(
             setPadding(dpInt(6f), dpInt(2f), dpInt(6f), dpInt(2f))
             visibility = View.GONE
             setOnClickListener {
-                if (dozeAmount <= 0.65f) {
-                    setFullscreenOpen(true, animate = true)
+                if (dozeAmount <= 0.65f && cards.size > 1) {
+                    cycleCard(1, vertical = false)
                 }
             }
         }
@@ -408,6 +410,16 @@ internal class NowBarOverlayView(
             },
         )
         cardShell.addView(contentRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        pillPageDots = PillPageDotsView(context).apply {
+            visibility = View.GONE
+        }
+        cardShell.addView(
+            pillPageDots,
+            LayoutParams(LayoutParams.WRAP_CONTENT, dpInt(4f), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dpInt(2.5f)
+            },
+        )
 
         // 2. 全屏一致 MiuiX 通知面板（MATCH_PARENT × MATCH_PARENT）
         val statusBarH = resolveSystemBarHeight("status_bar_height", dpInt(38f))
@@ -922,7 +934,8 @@ internal class NowBarOverlayView(
 
                 if (gestureStartedInStackPeek) {
                     if (!cancelled && abs(dx) <= touchSlop * 2f && abs(dy) <= touchSlop * 2f && cards.size > 1) {
-                        setFullscreenOpen(true, animate = true)
+                        // 点按顶部露出叠边一键快速切换到下一张卡片（含媒体 ↔ 通知瞬切）
+                        cycleCard(1, vertical = true)
                     }
                     gestureStartedInStackPeek = false
                     draggingAxis = 0
@@ -937,7 +950,7 @@ internal class NowBarOverlayView(
                     } else {
                         setFullscreenOpen(true, animate = true)
                     }
-                } else if (!cancelled && draggingAxis == 1 && cards.size > 1 && (abs(dx) > dp(34f) || abs(vx) > 650f)) {
+                } else if (!cancelled && draggingAxis == 1 && cards.size > 1 && (abs(dx) > dp(22f) || abs(vx) > 380f)) {
                     cycleCard(if (dx < 0f) 1 else -1, vertical = false)
                 } else if (!cancelled && draggingAxis == 1 && cards.size == 1 && abs(dx) > activeCardRect.width() * 0.28f) {
                     val dismissed = currentCard()
@@ -947,8 +960,8 @@ internal class NowBarOverlayView(
                     springResetPill(0f, 0f)
                     val openVel = (-vy / max(dp(260f), height * 0.42f)).coerceIn(0f, 5f)
                     setFullscreenOpen(true, animate = true, initialVelocity = openVel)
-                } else if (!cancelled && draggingAxis == 2 && dy > dp(20f) && cards.size > 1) {
-                    cycleCard(-1, vertical = true)
+                } else if (!cancelled && draggingAxis == 2 && dy > dp(18f) && cards.size > 1) {
+                    cycleCard(1, vertical = true)
                 } else {
                     springResetPill(vx, vy)
                 }
@@ -1574,6 +1587,16 @@ internal class NowBarOverlayView(
             stackCountPill.visibility = View.GONE
         }
 
+        val hasMulti = cards.size > 1
+        pillPageDots.visibility = if (hasMulti) View.VISIBLE else View.GONE
+        if (hasMulti) {
+            pillPageDots.setPage(activeIndex, cards.size)
+        }
+        val padB = if (hasMulti) dpInt(8f) else dpInt(6f)
+        if (contentRow.paddingBottom != padB) {
+            contentRow.setPadding(dpInt(10f), dpInt(5.5f), dpInt(10f), padB)
+        }
+
         applyForegroundColors()
 
         main.removeCallbacks(ticker)
@@ -1745,6 +1768,14 @@ internal class NowBarOverlayView(
             cornerRadius = dp(8f)
             setColor(lerpColor(pillBg, 0x14FFFFFF, dozeAmount))
         }
+        pillPageDots.setColors(
+            activeColor = lerpColor(primaryFg, 0xCCFFFFFF.toInt(), dozeAmount),
+            inactiveColor = lerpColor(
+                lerpColor(0x38000000, 0x45FFFFFF, effDark),
+                0x33FFFFFF,
+                dozeAmount,
+            ),
+        )
     }
 
     // ── 几何求解与布局（底部快捷对齐） ────────────────────────────────────
@@ -2188,6 +2219,59 @@ internal class NowBarOverlayView(
                 else -> {
                     canvas.drawCircle(cx, cy, u * 0.52f, fgPaint)
                 }
+            }
+        }
+    }
+
+    /** 底部胶囊内微圆点多卡指示器（占用零水平宽度，媒体卡也能直观提示可左右滑动切卡）。 */
+    private inner class PillPageDotsView(context: Context) : View(context) {
+        private var count = 0
+        private var index = 0
+        private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val inactivePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        fun setPage(activeIdx: Int, totalCount: Int) {
+            val clampedCount = totalCount.coerceAtMost(5)
+            val mappedIdx = if (totalCount <= 5) {
+                activeIdx.coerceIn(0, (clampedCount - 1).coerceAtLeast(0))
+            } else {
+                ((activeIdx.toFloat() / (totalCount - 1).coerceAtLeast(1)) * (clampedCount - 1)).roundToInt()
+                    .coerceIn(0, clampedCount - 1)
+            }
+            if (count == clampedCount && index == mappedIdx) return
+            count = clampedCount
+            index = mappedIdx
+            requestLayout()
+            invalidate()
+        }
+
+        fun setColors(activeColor: Int, inactiveColor: Int) {
+            activePaint.color = activeColor
+            inactivePaint.color = inactiveColor
+            invalidate()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val dotD = dp(3.2f)
+            val activeW = dp(9.5f)
+            val gap = dp(3.5f)
+            val totalW = if (count <= 1) 0 else (activeW + (count - 1) * dotD + (count - 1) * gap).roundToInt() + 2
+            val h = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(dpInt(4f))
+            setMeasuredDimension(totalW, h)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (count <= 1) return
+            val dotD = dp(3.2f)
+            val activeW = dp(9.5f)
+            val gap = dp(3.5f)
+            val cy = height * 0.5f
+            val r = dotD * 0.5f
+            var x = 1f
+            for (i in 0 until count) {
+                val w = if (i == index) activeW else dotD
+                canvas.drawRoundRect(x, cy - r, x + w, cy + r, r, r, if (i == index) activePaint else inactivePaint)
+                x += w + gap
             }
         }
     }
