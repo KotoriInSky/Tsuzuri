@@ -1143,6 +1143,9 @@
     <string name="lockscreen_preview_expanded">展开</string>
     <string name="lockscreen_preview_stacked">堆叠</string>
     <string name="lockscreen_preview_overlap">与指纹区重叠</string>
+    <string name="lockscreen_preview_tone_dark">深色模式</string>
+    <string name="lockscreen_preview_tone_light">浅色模式</string>
+    <string name="lockscreen_preview_tone_aod">息屏</string>
     <string name="feature_lockscreen_nowbar_title">锁屏实时窗</string>
     <string name="feature_lockscreen_nowbar_summary">锁屏底部实时胶囊与交互卡片</string>
     <string name="feature_lockscreen_tweaks_title">锁屏增强</string>
@@ -1155,6 +1158,8 @@
     <string name="pref_lockscreen_nowbar_charging">充电状态</string>
     <string name="pref_lockscreen_nowbar_timer_recorder">计时与录音</string>
     <string name="pref_lockscreen_nowbar_live_islands">实况投影</string>
+    <string name="pref_lockscreen_nowbar_normal_notifications">普通通知</string>
+    <string name="pref_lockscreen_nowbar_normal_notifications_hint">锁屏即时消息同步进实时窗</string>
     <string name="pref_lockscreen_nowbar_hide_top_island">锁屏隐藏顶部超级岛</string>
     <string name="pref_lockscreen_nowbar_hide_top_island_hint">有底部实时窗时隐藏顶部超级岛</string>
     <string name="pref_lockscreen_nowbar_privacy_redact">锁屏隐私脱敏</string>
@@ -1163,6 +1168,8 @@
     <string name="pref_lockscreen_nowbar_material_blur">磨砂</string>
     <string name="pref_lockscreen_nowbar_material_glass">玻璃</string>
     <string name="pref_lockscreen_nowbar_material_solid">纯色</string>
+    <string name="pref_lockscreen_nowbar_align_shortcuts">对齐快捷方式</string>
+    <string name="pref_lockscreen_nowbar_align_shortcuts_hint">与底部左右快捷图标齐平且不遮挡</string>
     <string name="pref_lockscreen_nowbar_width_percent">宽度比例</string>
     <string name="pref_lockscreen_nowbar_height_dp">收起高度</string>
     <string name="pref_lockscreen_nowbar_bottom_offset_dp">距底偏移</string>
