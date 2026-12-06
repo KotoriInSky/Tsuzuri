@@ -388,4 +388,27 @@ class ConfigMigrationTest {
             )
         }
     }
+
+    @Test
+    fun v5ToV6RemovesStoredNowBarChargingKeyOnlyWhenPresent() {
+        val chargingKey = Keys.pref(Catalog.LOCKSCREEN_NOWBAR, ConfigMigration.LEGACY_NOWBAR_CHARGING_NAME)
+        val present = assertNotNull(
+            ConfigMigration.plan(
+                version = 5,
+                readFloat = { null },
+                readBoolean = { if (it == chargingKey) true else null },
+            ),
+        )
+        assertEquals(Keys.CURRENT_CONFIG_VERSION, present.version)
+        assertTrue(present.writes.any { it is ConfigMigration.Plan.Write.Remove && it.key == chargingKey })
+
+        val absent = assertNotNull(
+            ConfigMigration.plan(
+                version = 5,
+                readFloat = { null },
+                readBoolean = { null },
+            ),
+        )
+        assertTrue(absent.writes.isEmpty())
+    }
 }

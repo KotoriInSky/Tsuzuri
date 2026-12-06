@@ -171,6 +171,7 @@ object ConfigMigration {
         )
         if (from < 4) preset(readBoolean, out = writes)
         if (from < 5) simplify(readFloat, readBoolean, readString, out = writes)
+        if (from < 6) dropNowBarCharging(readBoolean, out = writes)
         return Plan(fromVersion = from, version = Keys.CURRENT_CONFIG_VERSION, writes = writes)
     }
 
@@ -234,6 +235,15 @@ object ConfigMigration {
             blur != true && material != null && material != "none" -> out.add(Plan.Write.StringWrite(materialKey, "none"))
         }
         Keys.pref(side, "bubble_anim_ms").let { if (readFloat(it) != null) out.add(Plan.Write.Remove(it)) }
+    }
+
+    // ─────────────────── v5 → v6：移除实时窗冗余充电卡开关 ───────────────────
+
+    internal const val LEGACY_NOWBAR_CHARGING_NAME = "charging"
+
+    private fun dropNowBarCharging(readBoolean: (String) -> Boolean?, out: MutableList<Plan.Write>) {
+        val k = Keys.pref(Catalog.LOCKSCREEN_NOWBAR, LEGACY_NOWBAR_CHARGING_NAME)
+        if (readBoolean(k) != null) out.add(Plan.Write.Remove(k))
     }
 
     /**

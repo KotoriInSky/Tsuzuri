@@ -50,11 +50,12 @@ object Keys {
      * - **5**（2026-10-21）：参数精简—— 扇形 9 个参数下线（删已存值、默认值接管）、
      *   4 个动画参数合成「展开动画」预设、6 个滑杆收窄（越界存值夹回）；侧滑「振动反馈」并入
      *   「振动强度」、「背景模糊」并入「背景」（无 / 模糊 / 玻璃）、「气泡淡入」下线。
+     * - **6**（2026-12-06）：锁屏实时窗移除冗余的「充电状态」卡片（`lockscreen_nowbar.charging` 下线删键）。
      *
      * ⚠️ 前两版是**语义**变化（键名与类型都没变），所以**必须**靠版本号 + 迁移兜住：
      * 只改公式不迁移，用户存在配置里的数会被按新语义重新解释一遍，窗口自己跳位置。
      */
-    const val CURRENT_CONFIG_VERSION = 5
+    const val CURRENT_CONFIG_VERSION = 6
 
     /** 特性总开关：`f.<featureKey>`。 */
     fun enabled(featureKey: String) = "f.$featureKey"

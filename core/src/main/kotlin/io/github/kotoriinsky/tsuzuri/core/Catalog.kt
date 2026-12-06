@@ -1790,12 +1790,6 @@ object Catalog {
                     group = LockscreenNowBar.GROUP_SOURCES,
                 ),
                 PrefSpec.Toggle(
-                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_CHARGING),
-                    labelKey = "pref.lockscreen_nowbar.charging",
-                    default = LockscreenNowBar.DEFAULT_CHARGING,
-                    group = LockscreenNowBar.GROUP_SOURCES,
-                ),
-                PrefSpec.Toggle(
                     key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_TIMER_RECORDER),
                     labelKey = "pref.lockscreen_nowbar.timer_recorder",
                     default = LockscreenNowBar.DEFAULT_TIMER_RECORDER,

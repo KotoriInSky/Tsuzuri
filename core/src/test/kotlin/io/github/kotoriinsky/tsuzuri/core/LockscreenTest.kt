@@ -32,7 +32,6 @@ class LockscreenTest {
         val cfg = LockscreenNowBar.from(emptyPrefs())
         assertFalse(cfg.enabled)
         assertTrue(cfg.media)
-        assertTrue(cfg.charging)
         assertTrue(cfg.timerRecorder)
         assertTrue(cfg.liveIslands)
         assertTrue(cfg.normalNotifications)
@@ -44,29 +43,6 @@ class LockscreenTest {
         assertEquals(LockscreenNowBar.DEFAULT_HEIGHT_DP, cfg.heightDp)
         assertEquals(LockscreenNowBar.DEFAULT_BOTTOM_OFFSET_DP, cfg.bottomOffsetDp)
         assertEquals(LockscreenNowBar.DEFAULT_CORNER_RADIUS_DP, cfg.cornerRadiusDp)
-    }
-
-    @Test fun chargingWattageAndEtaFormatting() {
-        // 4.35V * 5A (5_000_000 uA) ≈ 21.8W
-        assertEquals(21.8f, LockscreenNowBar.estimateChargingWatts(4350, -5_000_000L))
-        // 部分平台直接报 mA：4.2V * 2000mA = 8.4W
-        assertEquals(8.4f, LockscreenNowBar.estimateChargingWatts(4200, 2000L))
-        // 电流非法时回退 MIUI 协议最大功率
-        assertEquals(90f, LockscreenNowBar.estimateChargingWatts(0, Long.MIN_VALUE, maxWattageFallback = 90))
-        assertNull(LockscreenNowBar.estimateChargingWatts(0, 0L, maxWattageFallback = -1))
-
-        assertEquals("约 18 分钟充满", LockscreenNowBar.formatChargeRemaining(18L * 60_000L))
-        assertEquals("约 1 小时充满", LockscreenNowBar.formatChargeRemaining(60L * 60_000L))
-        assertEquals("约 1 小时 15 分钟充满", LockscreenNowBar.formatChargeRemaining(75L * 60_000L))
-        assertNull(LockscreenNowBar.formatChargeRemaining(0L))
-
-        val sub = LockscreenNowBar.formatChargingSubtitle(
-            watts = 67.2f,
-            remainingMs = 22L * 60_000L,
-            isFastCharge = true,
-            isWireless = false,
-        )
-        assertEquals("快充 67W · 约 22 分钟充满", sub)
     }
 
     @Test fun privacyRedactionOnlyMasksSensitiveCardsWhileLocked() {

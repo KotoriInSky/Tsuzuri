@@ -69,6 +69,7 @@ internal data class NowBarCard(
     val badgeText: String? = null,
     val accentColor: Int = Color.parseColor("#3B82F6"),
     val icon: Bitmap? = null,
+    val appBadgeIcon: Bitmap? = null,
     val rightIcon: Bitmap? = null,
     val bigPicture: Bitmap? = null,
     val sensitive: Boolean = false,
@@ -84,6 +85,7 @@ internal data class NowBarCard(
     val actions: List<NowBarAction> = emptyList(),
     val groupChildren: List<NowBarCard> = emptyList(),
     val onContentTap: (() -> Unit)? = null,
+    val onSeekTo: ((Long) -> Unit)? = null,
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
@@ -113,7 +115,6 @@ internal class NowBarOverlayView(
     private var config: LockscreenNowBar.Config = LockscreenNowBar.Config(
         enabled = false,
         media = LockscreenNowBar.DEFAULT_MEDIA,
-        charging = LockscreenNowBar.DEFAULT_CHARGING,
         timerRecorder = LockscreenNowBar.DEFAULT_TIMER_RECORDER,
         liveIslands = LockscreenNowBar.DEFAULT_LIVE_ISLANDS,
         normalNotifications = LockscreenNowBar.DEFAULT_NORMAL_NOTIFICATIONS,
@@ -221,6 +222,16 @@ internal class NowBarOverlayView(
         }
     }
 
+    private var mediaProgressUpdater: (() -> Unit)? = null
+    private val mediaProgressTicker = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow || !fullscreenOpen) return
+            val updater = mediaProgressUpdater ?: return
+            updater.invoke()
+            main.postDelayed(this, 1000L)
+        }
+    }
+
     private val ticker = object : Runnable {
         override fun run() {
             if (!isAttachedToWindow || visibility != View.VISIBLE || cards.isEmpty()) return
@@ -318,7 +329,7 @@ internal class NowBarOverlayView(
         contentRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpInt(10f), dpInt(5.5f), dpInt(10f), dpInt(6f))
+            setPadding(dpInt(10f), dpInt(6f), dpInt(14f), dpInt(6f))
         }
 
         iconHost = FrameLayout(context)
@@ -475,7 +486,7 @@ internal class NowBarOverlayView(
         fullscreenHeaderRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.BOTTOM
-            setPadding(dpInt(6f), 0, dpInt(4f), dpInt(16f))
+            setPadding(dpInt(4f), 0, dpInt(4f), dpInt(16f))
         }
         val headerClockCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -609,7 +620,6 @@ internal class NowBarOverlayView(
         val focusIndex = if (focusCardId != null) cards.indexOfFirst { it.id == focusCardId } else -1
         val keptIndex = if (prevCardId != null) cards.indexOfFirst { it.id == prevCardId } else -1
         val nextIndex = when {
-            cards.firstOrNull()?.kind == LockscreenNowBar.CardKind.CHARGING_PULSE -> 0
             focusIndex >= 0 -> focusIndex
             keptIndex >= 0 -> keptIndex
             else -> activeIndex.coerceIn(0, cards.lastIndex)
@@ -812,6 +822,8 @@ internal class NowBarOverlayView(
         toneAnimator?.cancel()
         recycleVelocityTracker()
         main.removeCallbacks(ticker)
+        main.removeCallbacks(mediaProgressTicker)
+        mediaProgressUpdater = null
         main.removeCallbacks(longPressExpandRunnable)
         titleView.marqueeActive = false
         subtitleView.marqueeActive = false
@@ -1303,6 +1315,8 @@ internal class NowBarOverlayView(
     }
 
     private fun clearFullscreenCards() {
+        main.removeCallbacks(mediaProgressTicker)
+        mediaProgressUpdater = null
         for (shell in fullscreenShells) {
             shell.clearHardwareMaterial()
         }
@@ -1323,6 +1337,8 @@ internal class NowBarOverlayView(
      * - 支持右侧 `38dp` 联系人头像（`mRightIcon`）、`145dp` 最大高大图预览、`29dp` 原生操作按钮、单卡横滑消除与底部 `51dp` 圆形硬件玻璃清除钮。
      */
     private fun rebuildFullscreenCards() {
+        main.removeCallbacks(mediaProgressTicker)
+        mediaProgressUpdater = null
         for (shell in fullscreenShells) {
             shell.clearHardwareMaterial()
         }
@@ -1398,7 +1414,7 @@ internal class NowBarOverlayView(
                 val groupHeader = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dpInt(8f), dpInt(4f), dpInt(4f), dpInt(4f))
+                    setPadding(dpInt(4f), dpInt(4f), dpInt(4f), dpInt(4f))
                 }
                 if (card.icon != null) {
                     val gIcon = ImageView(context).apply {
@@ -1538,6 +1554,26 @@ internal class NowBarOverlayView(
                     },
                 )
                 itemCount++
+            } else if (card.kind == LockscreenNowBar.CardKind.MEDIA) {
+                val mediaShell = buildFullscreenMediaShell(
+                    card = card,
+                    titleFg = titleFg,
+                    bodyFg = bodyFg,
+                    timeFg = timeFg,
+                    actionBg = actionBg,
+                    effDark = effDark,
+                    cardRadius = cardRadius,
+                    targetCardW = targetCardW,
+                )
+                fullscreenShells += mediaShell
+                fullscreenCardItems += mediaShell
+                fullscreenListContainer.addView(
+                    mediaShell,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        if (itemCount > 0) topMargin = dpInt(8f)
+                    },
+                )
+                itemCount++
             } else {
                 val shell = buildFullscreenCardShell(
                     card = card,
@@ -1586,15 +1622,36 @@ internal class NowBarOverlayView(
         val canSwipeDismiss = card.kind == LockscreenNowBar.CardKind.NOTIFICATION ||
             card.kind == LockscreenNowBar.CardKind.LIVE_ISLAND
 
-        // HyperOS 4 通知卡片主行：padding 14dp/13dp/15dp/13dp
+        val bodyText = when {
+            redacted -> "包含验证码等敏感信息，解锁后查看"
+            card.fullBody.isNotBlank() -> card.fullBody
+            else -> card.subtitle
+        }
+        val showRightAvatar = !redacted &&
+            groupBadgeText == null &&
+            card.rightIcon != null &&
+            card.kind == LockscreenNowBar.CardKind.NOTIFICATION
+        val hasTallFooter = (card.kind == LockscreenNowBar.CardKind.MEDIA && card.actions.isNotEmpty()) ||
+            card.detailChips.isNotEmpty() ||
+            (!redacted && groupBadgeText == null && card.actions.isNotEmpty())
+        val isCompactSingleCard = groupBadgeText == null &&
+            !hasTallFooter &&
+            (redacted || card.bigPicture == null) &&
+            !bodyText.contains('\n') &&
+            bodyText.length <= 36
+
+        // HyperOS 4 通知卡片主行：单条紧凑通知垂直居中对齐，长文/大图/带按钮卡片顶对齐
         val cardRoot = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
+            gravity = if (isCompactSingleCard) Gravity.CENTER_VERTICAL else Gravity.TOP
             setPadding(dpInt(14f), dpInt(13f), dpInt(15f), dpInt(13f))
         }
 
-        // 左侧 38dp 应用图标（与 14dp 左边距 + 11dp 间距构成 HyperOS 精确 63dp 正文起位）
-        val iconSize = if (card.kind == LockscreenNowBar.CardKind.MEDIA) dpInt(46f) else dpInt(38f)
+        // 统一所有卡片正文左缘到 HyperOS 4 精确 63dp 基线：
+        // 普通通知 14 + 38 + 11 = 63dp；媒体封面 14 + 42 + 7 = 63dp
+        val isMedia = card.kind == LockscreenNowBar.CardKind.MEDIA
+        val iconSize = if (isMedia) dpInt(42f) else dpInt(38f)
+        val iconGapEnd = if (isMedia) dpInt(7f) else dpInt(11f)
         val leftIconHost = FrameLayout(context)
         if (card.icon != null) {
             val iv = ImageView(context).apply {
@@ -1615,8 +1672,8 @@ internal class NowBarOverlayView(
         cardRoot.addView(
             leftIconHost,
             LinearLayout.LayoutParams(iconSize, iconSize).apply {
-                marginEnd = dpInt(11f)
-                topMargin = dpInt(1f)
+                marginEnd = iconGapEnd
+                if (!isCompactSingleCard) topMargin = dpInt(1f)
             },
         )
 
@@ -1666,8 +1723,6 @@ internal class NowBarOverlayView(
             )
         } else {
             val metaLabel = when (card.kind) {
-                LockscreenNowBar.CardKind.CHARGING,
-                LockscreenNowBar.CardKind.CHARGING_PULSE -> card.badgeText.orEmpty()
                 LockscreenNowBar.CardKind.TIMER_RECORDER -> if (card.chronometerBase > 0L) {
                     val elapsed = SystemClock.elapsedRealtime()
                     val ms = if (card.chronometerCountDown) {
@@ -1682,19 +1737,16 @@ internal class NowBarOverlayView(
                 else -> card.badgeText?.takeIf { it.isNotBlank() } ?: formatRelativeTime(card.updatedAt)
             }
             if (metaLabel.isNotBlank()) {
-                val isAccentNum = card.kind == LockscreenNowBar.CardKind.CHARGING ||
-                    card.kind == LockscreenNowBar.CardKind.CHARGING_PULSE ||
-                    card.kind == LockscreenNowBar.CardKind.TIMER_RECORDER
+                val isAccentNum = card.kind == LockscreenNowBar.CardKind.TIMER_RECORDER
                 val timeTv = TextView(context).apply {
                     text = metaLabel
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isAccentNum) 14f else 12f)
                     typeface = Typeface.create("sans-serif-medium", if (isAccentNum) Typeface.BOLD else Typeface.NORMAL)
                     setTextColor(
-                        when (card.kind) {
-                            LockscreenNowBar.CardKind.CHARGING,
-                            LockscreenNowBar.CardKind.CHARGING_PULSE -> lerpColor(0xFF16A34A.toInt(), 0xFF4ADE80.toInt(), effDark)
-                            LockscreenNowBar.CardKind.TIMER_RECORDER -> lerpColor(0xFFD97706.toInt(), 0xFFFBBF24.toInt(), effDark)
-                            else -> timeFg
+                        if (card.kind == LockscreenNowBar.CardKind.TIMER_RECORDER) {
+                            lerpColor(0xFFD97706.toInt(), 0xFFFBBF24.toInt(), effDark)
+                        } else {
+                            timeFg
                         },
                     )
                     includeFontPadding = false
@@ -1709,15 +1761,6 @@ internal class NowBarOverlayView(
         }
         mainCol.addView(titleRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        val bodyAndAvatarRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-        }
-        val bodyText = when {
-            redacted -> "包含验证码等敏感信息，解锁后查看"
-            card.fullBody.isNotBlank() -> card.fullBody
-            else -> card.subtitle
-        }
         if (bodyText.isNotBlank()) {
             val bodyTv = TextView(context).apply {
                 text = bodyText
@@ -1729,31 +1772,8 @@ internal class NowBarOverlayView(
                 ellipsize = TextUtils.TruncateAt.END
                 includeFontPadding = false
             }
-            bodyAndAvatarRow.addView(bodyTv, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        }
-
-        if (!redacted && groupBadgeText == null && card.rightIcon != null && card.kind == LockscreenNowBar.CardKind.NOTIFICATION) {
-            val avatarIv = ImageView(context).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setImageBitmap(card.rightIcon)
-                outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, dp(10f))
-                    }
-                }
-                clipToOutline = true
-            }
-            bodyAndAvatarRow.addView(
-                avatarIv,
-                LinearLayout.LayoutParams(dpInt(38f), dpInt(38f)).apply {
-                    marginStart = dpInt(10f)
-                    topMargin = dpInt(2f)
-                },
-            )
-        }
-        if (bodyAndAvatarRow.childCount > 0) {
             mainCol.addView(
-                bodyAndAvatarRow,
+                bodyTv,
                 LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dpInt(4f)
                 },
@@ -1896,6 +1916,25 @@ internal class NowBarOverlayView(
         }
 
         cardRoot.addView(mainCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        if (showRightAvatar) {
+            val avatarIv = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(card.rightIcon)
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(10f))
+                    }
+                }
+                clipToOutline = true
+            }
+            cardRoot.addView(
+                avatarIv,
+                LinearLayout.LayoutParams(dpInt(38f), dpInt(38f)).apply {
+                    marginStart = dpInt(10f)
+                    if (!isCompactSingleCard) topMargin = dpInt(1f)
+                },
+            )
+        }
         shell.addView(cardRoot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         attachNotificationCardGestures(
@@ -1918,6 +1957,326 @@ internal class NowBarOverlayView(
             nativeGlassParams = nativeGlassParams,
         )
         shell.updateSdfSize(targetCardW.toFloat(), dp(92f))
+        return shell
+    }
+
+    /**
+     * 严格对照 HyperOS 4 通知中心 `MiuiMediaHeaderView`（实机 dumpsys 测量）构建全屏媒体卡：
+     * - 顶部行：`50dp` 圆角专辑封面（右下角叠 `16dp` 应用角标）+ 垂直居中歌名(`16sp`)/歌手(`13.5sp`) + 右上来源标签；
+     * - 中段控播行：全宽居中大尺寸「上一首 / 播放暂停圆形钮 / 下一首」；
+     * - 底部进度行：左侧实时已播时长 + 整宽可拖动进度条（松手 `seekTo`）+ 右侧总时长，叠加专辑主色柔光渐变。
+     */
+    private fun buildFullscreenMediaShell(
+        card: NowBarCard,
+        titleFg: Int,
+        bodyFg: Int,
+        timeFg: Int,
+        actionBg: Int,
+        effDark: Float,
+        cardRadius: Float,
+        targetCardW: Int,
+    ): MiuiCardShellView {
+        val shell = MiuiCardShellView(context, isStackPeek = false).apply {
+            setCornerRadius(cardRadius)
+            elevation = dp(5f)
+        }
+
+        // 柔光专辑主色叠层（对标 HyperOS 4 media_bg，浅深色自适应不遮挡字色）
+        val tintTopAlpha = if (effDark > 0.5f) 0x26 else 0x16
+        val tintBottomAlpha = if (effDark > 0.5f) 0x10 else 0x06
+        val rgb = card.accentColor and 0x00FFFFFF
+        val mediaRoot = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpInt(15f), dpInt(15f), dpInt(15f), dpInt(14f))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    (tintTopAlpha shl 24) or rgb,
+                    (tintBottomAlpha shl 24) or rgb,
+                ),
+            ).apply {
+                cornerRadius = cardRadius
+            }
+        }
+
+        // 1. 顶部行：50dp 封面（含右下角应用角标）+ 歌名/歌手 + 来源标签
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val coverSize = dpInt(50f)
+        val coverHost = FrameLayout(context)
+        if (card.icon != null) {
+            val coverIv = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(card.icon)
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(12f))
+                    }
+                }
+                clipToOutline = true
+            }
+            coverHost.addView(coverIv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        } else {
+            val dot = AccentGlyphView(context).apply { setStyle(card.kind, card.accentColor) }
+            coverHost.addView(dot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        if (card.appBadgeIcon != null) {
+            val badgeSize = dpInt(17f)
+            val badgeRim = FrameLayout(context).apply {
+                setPadding(dpInt(1.2f), dpInt(1.2f), dpInt(1.2f), dpInt(1.2f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(5.5f)
+                    setColor(lerpColor(0xE6FFFFFF.toInt(), 0xE61A1C20.toInt(), effDark))
+                }
+            }
+            val badgeIv = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(card.appBadgeIcon)
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(4.5f))
+                    }
+                }
+                clipToOutline = true
+            }
+            badgeRim.addView(badgeIv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            coverHost.addView(
+                badgeRim,
+                LayoutParams(badgeSize, badgeSize, Gravity.BOTTOM or Gravity.END).apply {
+                    rightMargin = dpInt(2f)
+                    bottomMargin = dpInt(2f)
+                },
+            )
+        }
+        topRow.addView(
+            coverHost,
+            LinearLayout.LayoutParams(coverSize, coverSize).apply { marginEnd = dpInt(12f) },
+        )
+
+        val metaCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleTv = TextView(context).apply {
+            text = card.title.ifBlank { card.sourceAppName.ifBlank { "媒体播放" } }
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.8f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(titleFg)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+        }
+        metaCol.addView(titleTv, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        if (card.subtitle.isNotBlank()) {
+            val artistTv = TextView(context).apply {
+                text = card.subtitle
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                setTextColor(bodyFg)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                includeFontPadding = false
+            }
+            metaCol.addView(
+                artistTv,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dpInt(3.5f)
+                },
+            )
+        }
+        topRow.addView(metaCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+
+        if (card.sourceAppName.isNotBlank()) {
+            val srcPill = TextView(context).apply {
+                text = card.sourceAppName
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(bodyFg)
+                maxLines = 1
+                includeFontPadding = false
+                setPadding(dpInt(8f), dpInt(3f), dpInt(8f), dpInt(3f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(10f)
+                    setColor(actionBg)
+                }
+            }
+            topRow.addView(
+                srcPill,
+                LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dpInt(8f)
+                },
+            )
+        }
+        mediaRoot.addView(topRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        // 2. 中段居中控播行（对标 HyperOS 4 MiuiMediaHeaderView 宽间距大按钮）
+        if (card.actions.isNotEmpty()) {
+            val ctrlRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            val prevAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.PREV }
+            val toggleAct = card.actions.firstOrNull {
+                it.iconKind == NowBarIconKind.PLAY || it.iconKind == NowBarIconKind.PAUSE
+            }
+            val nextAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.NEXT }
+            val pBtn = MediaControlButtonView(context, NowBarIconKind.PREV, showCircleBg = false).apply {
+                setColors(Color.TRANSPARENT, titleFg)
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    prevAct?.onClick?.invoke()
+                }
+            }
+            val tBtn = MediaControlButtonView(
+                context,
+                if (card.isPlaying) NowBarIconKind.PAUSE else NowBarIconKind.PLAY,
+                showCircleBg = true,
+            ).apply {
+                setColors(actionBg, titleFg)
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    toggleAct?.onClick?.invoke()
+                }
+            }
+            val nBtn = MediaControlButtonView(context, NowBarIconKind.NEXT, showCircleBg = false).apply {
+                setColors(Color.TRANSPARENT, titleFg)
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    nextAct?.onClick?.invoke()
+                }
+            }
+            ctrlRow.addView(pBtn, LinearLayout.LayoutParams(dpInt(44f), dpInt(44f)))
+            ctrlRow.addView(
+                tBtn,
+                LinearLayout.LayoutParams(dpInt(48f), dpInt(48f)).apply {
+                    marginStart = dpInt(28f)
+                    marginEnd = dpInt(28f)
+                },
+            )
+            ctrlRow.addView(nBtn, LinearLayout.LayoutParams(dpInt(44f), dpInt(44f)))
+            mediaRoot.addView(
+                ctrlRow,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dpInt(13f)
+                },
+            )
+        }
+
+        // 3. 底部实时进度行（左已播时长 + 整宽可拖进度条 + 右总时长）
+        if (card.durationMs > 0L) {
+            fun livePositionMs(): Long {
+                val base = card.positionMs.coerceAtLeast(0L)
+                if (!card.isPlaying || card.positionUpdateTimeMs <= 0L) {
+                    return base.coerceIn(0L, card.durationMs)
+                }
+                val dt = (SystemClock.elapsedRealtime() - card.positionUpdateTimeMs).coerceAtLeast(0L)
+                return (base + (dt * card.playbackSpeed).toLong()).coerceIn(0L, card.durationMs)
+            }
+
+            val initialPos = livePositionMs()
+            val progressRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val elapsedTv = TextView(context).apply {
+                text = formatDuration(initialPos)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(timeFg)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                includeFontPadding = false
+                minWidth = dpInt(36f)
+            }
+            val totalTv = TextView(context).apply {
+                text = formatDuration(card.durationMs)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(timeFg)
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                includeFontPadding = false
+                minWidth = dpInt(36f)
+            }
+            val fillTint = lerpColor(titleFg, card.accentColor, 0.35f)
+            val trackTint = lerpColor(0x1E000000, 0x2BFFFFFF, effDark)
+            val seekBar = ProgressBarStripView(context).apply {
+                setProgress(
+                    p = (initialPos.toFloat() / card.durationMs.toFloat()).coerceIn(0f, 1f),
+                    fillColor = fillTint,
+                    trackColor = trackTint,
+                )
+                if (card.onSeekTo != null) {
+                    enableInteractiveSeek(
+                        onScrub = { frac ->
+                            elapsedTv.text = formatDuration((card.durationMs * frac).toLong())
+                        },
+                        onCommit = { frac ->
+                            val targetMs = (card.durationMs * frac).toLong().coerceIn(0L, card.durationMs)
+                            elapsedTv.text = formatDuration(targetMs)
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            card.onSeekTo.invoke(targetMs)
+                        },
+                    )
+                }
+            }
+            progressRow.addView(elapsedTv, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            progressRow.addView(
+                seekBar,
+                LinearLayout.LayoutParams(0, dpInt(24f), 1f).apply {
+                    marginStart = dpInt(8f)
+                    marginEnd = dpInt(8f)
+                },
+            )
+            progressRow.addView(totalTv, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            mediaRoot.addView(
+                progressRow,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dpInt(10f)
+                },
+            )
+
+            if (card.isPlaying) {
+                mediaProgressUpdater = {
+                    if (!seekBar.isUserScrubbing) {
+                        val posNow = livePositionMs()
+                        elapsedTv.text = formatDuration(posNow)
+                        seekBar.setProgress(
+                            p = (posNow.toFloat() / card.durationMs.toFloat()).coerceIn(0f, 1f),
+                            fillColor = fillTint,
+                            trackColor = trackTint,
+                        )
+                    }
+                }
+                main.postDelayed(mediaProgressTicker, 1000L)
+            }
+        }
+
+        shell.addView(mediaRoot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        attachNotificationCardGestures(
+            shell = shell,
+            card = card,
+            allowSwipeDismiss = false,
+            onTapOverride = null,
+        )
+
+        shell.updateSurface(
+            material = config.material,
+            darkProgress = systemDarkProgress,
+            doze = dozeAmount,
+            fullReset = true,
+            shadowAlphaScale = 0.85f,
+            nativeColor1 = nativeBlendColor1,
+            nativeMode1 = nativeBlendMode1,
+            nativeColor2 = nativeBlendColor2,
+            nativeMode2 = nativeBlendMode2,
+            nativeGlassParams = nativeGlassParams,
+        )
+        shell.updateSdfSize(targetCardW.toFloat(), dp(156f))
         return shell
     }
 
@@ -2074,11 +2433,6 @@ internal class NowBarOverlayView(
                 mediaControlsRow.visibility = View.VISIBLE
                 mediaPlayBtn.setIconKind(if (card.isPlaying) NowBarIconKind.PAUSE else NowBarIconKind.PLAY)
             }
-            LockscreenNowBar.CardKind.CHARGING,
-            LockscreenNowBar.CardKind.CHARGING_PULSE -> {
-                rightValueText.text = card.badgeText ?: ""
-                rightValueText.visibility = if (rightValueText.text.isNotEmpty()) View.VISIBLE else View.GONE
-            }
             LockscreenNowBar.CardKind.TIMER_RECORDER -> {
                 if (card.chronometerBase > 0L) {
                     updateChronometerText(card)
@@ -2105,14 +2459,25 @@ internal class NowBarOverlayView(
             stackCountPill.visibility = View.GONE
         }
 
+        val hasRightSlot = mediaControlsRow.visibility == View.VISIBLE ||
+            rightValueText.visibility == View.VISIBLE ||
+            stackCountPill.visibility == View.VISIBLE
+        rightSlot.visibility = if (hasRightSlot) View.VISIBLE else View.GONE
+
         val hasMulti = cards.size > 1
         pillPageDots.visibility = if (hasMulti) View.VISIBLE else View.GONE
         if (hasMulti) {
             pillPageDots.setPage(activeIndex, cards.size)
         }
-        val padB = if (hasMulti) dpInt(8.5f) else dpInt(6f)
-        if (contentRow.paddingBottom != padB) {
-            contentRow.setPadding(dpInt(10f), dpInt(5f), dpInt(10f), padB)
+        val padT = if (hasMulti) dpInt(4.5f) else dpInt(6f)
+        val padB = if (hasMulti) dpInt(7.5f) else dpInt(6f)
+        val padR = when {
+            card.kind == LockscreenNowBar.CardKind.MEDIA -> dpInt(10f)
+            hasMulti -> dpInt(12f)
+            else -> dpInt(14f)
+        }
+        if (contentRow.paddingTop != padT || contentRow.paddingBottom != padB || contentRow.paddingRight != padR) {
+            contentRow.setPadding(dpInt(10f), padT, padR, padB)
         }
 
         applyForegroundColors()
@@ -2271,12 +2636,6 @@ internal class NowBarOverlayView(
         subtitleView.setTextColor(secondaryFg)
 
         when (card?.kind) {
-            LockscreenNowBar.CardKind.CHARGING,
-            LockscreenNowBar.CardKind.CHARGING_PULSE -> {
-                val green = lerpColor(0xFF16A34A.toInt(), 0xFF4ADE80.toInt(), effDark)
-                rightValueText.setTextColor(lerpColor(green, 0xCC4ADE80.toInt(), dozeAmount))
-                rightValueText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            }
             LockscreenNowBar.CardKind.TIMER_RECORDER -> {
                 val amber = lerpColor(0xFFD97706.toInt(), 0xFFFBBF24.toInt(), effDark)
                 rightValueText.setTextColor(lerpColor(amber, 0xCCFBBF24.toInt(), dozeAmount))
@@ -2650,6 +3009,11 @@ internal class NowBarOverlayView(
         private var fraction = 0f
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var interactive = false
+        private var onScrub: ((Float) -> Unit)? = null
+        private var onCommit: ((Float) -> Unit)? = null
+        var isUserScrubbing: Boolean = false
+            private set
 
         fun setProgress(p: Float, fillColor: Int, trackColor: Int) {
             fraction = p.coerceIn(0f, 1f)
@@ -2658,14 +3022,67 @@ internal class NowBarOverlayView(
             invalidate()
         }
 
+        fun enableInteractiveSeek(onScrub: (Float) -> Unit, onCommit: (Float) -> Unit) {
+            interactive = true
+            this.onScrub = onScrub
+            this.onCommit = onCommit
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (!interactive || width <= 0) return super.onTouchEvent(ev)
+            val frac = (ev.x / width.toFloat()).coerceIn(0f, 1f)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    isUserScrubbing = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    fraction = frac
+                    onScrub?.invoke(frac)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    fraction = frac
+                    onScrub?.invoke(frac)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    isUserScrubbing = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    fraction = frac
+                    onCommit?.invoke(frac)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    isUserScrubbing = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
+
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
-            val r = h * 0.5f
-            canvas.drawRoundRect(0f, 0f, w, h, r, r, trackPaint)
-            val fw = (w * fraction).coerceAtLeast(h)
-            canvas.drawRoundRect(0f, 0f, min(w, fw), h, r, r, fillPaint)
+            val barH = if (interactive) {
+                if (isUserScrubbing) dp(6.5f) else dp(4.5f)
+            } else {
+                h
+            }
+            val top = (h - barH) * 0.5f
+            val r = barH * 0.5f
+            canvas.drawRoundRect(0f, top, w, top + barH, r, r, trackPaint)
+            val fw = (w * fraction).coerceAtLeast(barH)
+            canvas.drawRoundRect(0f, top, min(w, fw), top + barH, r, r, fillPaint)
+            if (interactive && isUserScrubbing) {
+                val thumbR = dp(6f)
+                val cx = (w * fraction).coerceIn(thumbR, w - thumbR)
+                canvas.drawCircle(cx, h * 0.5f, thumbR, fillPaint)
+            }
         }
     }
 
@@ -2782,17 +3199,6 @@ internal class NowBarOverlayView(
             val u = min(w, h) * 0.28f
             path.reset()
             when (kind) {
-                LockscreenNowBar.CardKind.CHARGING,
-                LockscreenNowBar.CardKind.CHARGING_PULSE -> {
-                    path.moveTo(cx + u * 0.16f, cy - u * 1.05f)
-                    path.lineTo(cx - u * 0.72f, cy + u * 0.12f)
-                    path.lineTo(cx - u * 0.04f, cy + u * 0.12f)
-                    path.lineTo(cx - u * 0.24f, cy + u * 1.05f)
-                    path.lineTo(cx + u * 0.72f, cy - u * 0.12f)
-                    path.lineTo(cx + u * 0.04f, cy - u * 0.12f)
-                    path.close()
-                    canvas.drawPath(path, fgPaint)
-                }
                 LockscreenNowBar.CardKind.TIMER_RECORDER -> {
                     fgPaint.style = Paint.Style.STROKE
                     fgPaint.strokeWidth = u * 0.28f

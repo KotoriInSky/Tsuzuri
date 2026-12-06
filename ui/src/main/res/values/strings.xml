@@ -1154,7 +1154,6 @@
     <string name="pref_group_lockscreen_clean">视觉精简</string>
     <string name="pref_group_lockscreen_interact">交互与通知</string>
     <string name="pref_lockscreen_nowbar_media">媒体播放</string>
-    <string name="pref_lockscreen_nowbar_charging">充电状态</string>
     <string name="pref_lockscreen_nowbar_timer_recorder">计时与录音</string>
     <string name="pref_lockscreen_nowbar_live_islands">实况投影</string>
     <string name="pref_lockscreen_nowbar_normal_notifications">普通通知</string>

@@ -17,7 +17,6 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
-import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -47,7 +46,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 锁屏实时窗（One UI 7/8 交互 + 小米原生深浅色/全屏息屏同步，SystemUI 侧，[Catalog.LOCKSCREEN_NOWBAR]）。
  *
- * - 统一聚合 5 类锁屏实时内容：媒体播放、充电状态（含插电瞬态药丸）、计时/秒表/录音、系统/Tsuzuri 实况岛、普通锁屏通知；
+ * - 统一聚合 4 类锁屏实时内容：媒体播放、计时/秒表/录音、系统/Tsuzuri 实况岛、普通锁屏通知（不含冗余充电卡片）；
  * - 自动对齐 `keyguard_shortcut_container` 左右快捷方式中心且不遮挡快捷按钮；
  * - 深浅色与息屏行为与小米原生 `NotifiFullAodController` / `UI_MODE_NIGHT_YES` 完全一致，
  *   并在全屏息屏（Full AOD）期间挂载在 `KeyguardRootView` 保持可见并平滑渐变到低亮暗底。
@@ -55,12 +54,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSCREEN_NOWBAR)) {
 
     private const val TAG = "FP-NowBar"
-    private const val ACTION_QUICK_CHARGE_TYPE = "miui.intent.action.ACTION_QUICK_CHARGE_TYPE"
-    private const val EXTRA_POWER_MAX = "miui.intent.extra.POWER_MAX"
-    private const val EXTRA_QUICK_CHARGE_TYPE = "miui.intent.extra.quick_charge_type"
     private const val FLAG_PROMOTED_ONGOING = 0x00004000
-    private const val CHARGING_PULSE_DURATION_MS = 6_000L
-    private const val CHARGING_REFRESH_MS = 8_000L
     private const val MAX_NORMAL_NOTIFICATION_CARDS = 6
 
     /** 系统后台常驻/调试/互联噪声包黑名单（不作为普通通知展示在锁屏实时窗）。 */
@@ -107,22 +101,11 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
 
     // ── 数据源状态 ────────────────────────────────────────────────────────
     @Volatile private var mediaCard: NowBarCard? = null
-    @Volatile private var chargingCard: NowBarCard? = null
     @Volatile private var pendingFocusCardId: String? = null
     private val notifCards = ConcurrentHashMap<String, NowBarCard>()
     private val observedEntryTimes = ConcurrentHashMap<String, Long>()
     private val dismissedIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val hiddenIslandViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
-
-    // 充电采样缓存
-    @Volatile private var wasPlugged = false
-    @Volatile private var lastPlugged = false
-    @Volatile private var lastBatteryLevel = -1
-    @Volatile private var lastBatteryVoltageMv = -1
-    @Volatile private var lastBatteryPluggedType = 0
-    @Volatile private var lastMaxWattage = -1
-    @Volatile private var lastQuickChargeType = 0
-    @Volatile private var chargingPulseUntilMs = 0L
 
     // 媒体监听引用
     private var mediaSessionManager: MediaSessionManager? = null
@@ -131,25 +114,9 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     private var mediaCallback: MediaController.Callback? = null
     private var systemReceiver: BroadcastReceiver? = null
 
-    private val pulseEndRunnable = Runnable {
-        refreshChargingCard(forcePulse = false)
-        syncToView()
-    }
-
-    private val chargingTickRunnable = object : Runnable {
-        override fun run() {
-            if (lastPlugged && currentConfig().enabled && currentConfig().charging) {
-                refreshChargingCard(forcePulse = false)
-                syncToView()
-                main.postDelayed(this, CHARGING_REFRESH_MS)
-            }
-        }
-    }
-
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
         if (k != null && (k.startsWith("${Catalog.LOCKSCREEN_NOWBAR}.") || k == "f.${Catalog.LOCKSCREEN_NOWBAR}")) {
             main.post {
-                refreshChargingCard(forcePulse = false)
                 syncToView()
                 LockscreenCompat.invalidateKeyguardNotificationVisibility(
                     kgNotifVisibilityProviderRef?.get(),
@@ -193,8 +160,6 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
 
     override fun uninstall() {
         hookCtx?.store?.unregisterOnSharedPreferenceChangeListener(prefListener)
-        main.removeCallbacks(pulseEndRunnable)
-        main.removeCallbacks(chargingTickRunnable)
         main.post {
             unregisterSystemReceiver()
             unregisterMediaObserver()
@@ -213,7 +178,6 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
         super.uninstall()
         mediaCard = null
-        chargingCard = null
         pendingFocusCardId = null
         notifCards.clear()
         observedEntryTimes.clear()
@@ -779,11 +743,13 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }
             ?: appLabel
 
-        val art = (meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+        val rawArt = (meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON))
             ?.let { scaleBitmap(it, 160) }
-            ?: loadAppIconBitmap(controller.packageName, 112)
+        val appIcon = loadAppIconBitmap(controller.packageName, 112)
+        val art = rawArt ?: appIcon
+        val appBadge = if (rawArt != null) loadAppIconBitmap(controller.packageName, 56) else null
 
         val playing = isPlayingState(state)
         if (playing) dismissedIds.remove("media")
@@ -810,11 +776,13 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         mediaCard = NowBarCard(
             id = "media",
             kind = LockscreenNowBar.CardKind.MEDIA,
+            packageName = controller.packageName,
             title = title,
             subtitle = artist,
             sourceAppName = appLabel,
             accentColor = accent,
             icon = art,
+            appBadgeIcon = appBadge,
             progress = progress,
             isPlaying = playing,
             positionMs = pos,
@@ -824,6 +792,11 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             actions = actions,
             onContentTap = controller.sessionActivity?.let { pi ->
                 { launchPendingIntentFromLockscreen(pi) }
+            },
+            onSeekTo = if (duration > 0L) {
+                { targetMs -> runCatching { controls.seekTo(targetMs.coerceIn(0L, duration)) } }
+            } else {
+                null
             },
         )
         syncToView()
@@ -839,13 +812,11 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             s == PlaybackState.STATE_PAUSED
     }
 
-    // ── 4. 充电状态 + 系统深浅色/亮灭屏广播 ───────────────────────────────
+    // ── 4. 系统深浅色/亮灭屏广播 ──────────────────────────────────────────
 
     private fun registerSystemReceiver(context: Context) {
         if (systemReceiver != null) return
         val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_BATTERY_CHANGED)
-            addAction(ACTION_QUICK_CHARGE_TYPE)
             addAction(Intent.ACTION_CONFIGURATION_CHANGED)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
@@ -855,13 +826,6 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 intent ?: return
                 when (intent.action) {
-                    Intent.ACTION_BATTERY_CHANGED -> handleBatteryIntent(intent)
-                    ACTION_QUICK_CHARGE_TYPE -> {
-                        lastMaxWattage = intent.getIntExtra(EXTRA_POWER_MAX, lastMaxWattage)
-                        lastQuickChargeType = intent.getIntExtra(EXTRA_QUICK_CHARGE_TYPE, lastQuickChargeType)
-                        refreshChargingCard(forcePulse = false)
-                        syncToView()
-                    }
                     Intent.ACTION_CONFIGURATION_CHANGED -> {
                         val isDark = LockscreenCompat.isSystemNightMode(hostContext ?: ctx)
                         if (isDark != systemDarkMode) {
@@ -887,7 +851,6 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         overlayView?.closeFullscreenImmediate()
-                        if (lastPlugged) refreshChargingCard(forcePulse = false)
                         systemDarkMode = LockscreenCompat.isSystemNightMode(hostContext ?: ctx)
                         if (!fullAodAnimating && !fullAodActive && !isDozing && dozeAmount > 0.5f) {
                             dozeAmount = 0f
@@ -899,11 +862,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             }
         }
         systemReceiver = receiver
-        val sticky = runCatching {
+        runCatching {
             context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-        }.getOrNull()
-        if (sticky != null && sticky.action == Intent.ACTION_BATTERY_CHANGED) {
-            handleBatteryIntent(sticky)
         }
     }
 
@@ -911,107 +871,6 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val r = systemReceiver ?: return
         runCatching { hostContext?.unregisterReceiver(r) }
         systemReceiver = null
-    }
-
-    private fun handleBatteryIntent(intent: Intent) {
-        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-        val voltage = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)
-
-        val isCharging = plugged != 0 &&
-            (status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL)
-        val pct = if (level >= 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else lastBatteryLevel
-
-        val justPluggedIn = !wasPlugged && isCharging
-        wasPlugged = isCharging
-        lastPlugged = isCharging
-        lastBatteryPluggedType = plugged
-        lastBatteryLevel = pct
-        lastBatteryVoltageMv = voltage
-
-        if (!isCharging) {
-            lastMaxWattage = -1
-            lastQuickChargeType = 0
-            chargingPulseUntilMs = 0L
-            chargingCard = null
-            main.removeCallbacks(pulseEndRunnable)
-            main.removeCallbacks(chargingTickRunnable)
-            syncToView()
-            return
-        }
-
-        if (justPluggedIn) {
-            dismissedIds.remove("charging")
-            chargingPulseUntilMs = SystemClock.elapsedRealtime() + CHARGING_PULSE_DURATION_MS
-            main.removeCallbacks(pulseEndRunnable)
-            main.postDelayed(pulseEndRunnable, CHARGING_PULSE_DURATION_MS)
-        }
-        refreshChargingCard(forcePulse = justPluggedIn)
-        syncToView()
-        main.removeCallbacks(chargingTickRunnable)
-        main.postDelayed(chargingTickRunnable, CHARGING_REFRESH_MS)
-    }
-
-    private fun refreshChargingCard(forcePulse: Boolean) {
-        if (!lastPlugged || lastBatteryLevel < 0) {
-            chargingCard = null
-            return
-        }
-        val host = hostContext ?: return
-        val bm = host.getSystemService(BatteryManager::class.java)
-        val currentUa = runCatching {
-            bm?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Long.MIN_VALUE
-        }.getOrDefault(Long.MIN_VALUE)
-        val remainingMs = runCatching { bm?.computeChargeTimeRemaining() ?: -1L }.getOrDefault(-1L)
-
-        val watts = LockscreenNowBar.estimateChargingWatts(
-            voltageMv = lastBatteryVoltageMv,
-            currentUa = currentUa,
-            maxWattageFallback = lastMaxWattage,
-        )
-        val isWireless = lastBatteryPluggedType == BatteryManager.BATTERY_PLUGGED_WIRELESS
-        val isFast = lastQuickChargeType >= 1 || (watts != null && watts >= 18f)
-        val subtitle = LockscreenNowBar.formatChargingSubtitle(
-            watts = watts,
-            remainingMs = remainingMs,
-            isFastCharge = isFast,
-            isWireless = isWireless,
-        )
-
-        val chips = ArrayList<String>(2)
-        if (watts != null && watts >= 1f) {
-            val wText = if (watts >= 10f) "${watts.toInt()}W" else "${watts}W"
-            chips += when {
-                isWireless -> "无线 $wText"
-                isFast -> "快充 $wText"
-                else -> "功率 $wText"
-            }
-        } else {
-            chips += if (isWireless) "无线充电" else if (isFast) "快速充电" else "常规充电"
-        }
-        LockscreenNowBar.formatChargeRemaining(remainingMs)?.let { chips += it }
-            ?: run { chips += if (lastBatteryLevel >= 100) "已充满" else "电量 ${lastBatteryLevel}%" }
-
-        val inPulse = forcePulse || SystemClock.elapsedRealtime() < chargingPulseUntilMs
-        val title = when {
-            lastBatteryLevel >= 100 -> "已充满"
-            inPulse && isFast -> "快速充电中"
-            isWireless -> "无线充电中"
-            else -> "正在充电"
-        }
-
-        chargingCard = NowBarCard(
-            id = "charging",
-            kind = if (inPulse) LockscreenNowBar.CardKind.CHARGING_PULSE else LockscreenNowBar.CardKind.CHARGING,
-            title = title,
-            subtitle = subtitle,
-            badgeText = "${lastBatteryLevel}%",
-            accentColor = Color.parseColor("#22C55E"),
-            progress = (lastBatteryLevel / 100f).coerceIn(0f, 1f),
-            detailChips = chips,
-        )
     }
 
     // ── 5. 计时器 / 录音 / 实况岛 / 普通通知统一接入 ───────────────────────
@@ -1140,8 +999,15 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             !extras.getCharSequence("android.shortCriticalText").isNullOrBlank()
         val isTsuzuriIsland = pkg == PasscodeIsland.SYSTEM_UI_PACKAGE &&
             (n.channelId?.startsWith("tsuzuri_") == true)
+        val isChargingSystemIsland = !isTsuzuriIsland &&
+            pkg in SYSTEM_NOISE_PACKAGES &&
+            isChargingOrUsbNoise(extras)
 
         val kind = when {
+            isChargingSystemIsland -> {
+                if (notifCards.remove(cardId) != null) main.post { syncToView() }
+                return
+            }
             isTimerRec -> LockscreenNowBar.CardKind.TIMER_RECORDER
             isFocusIsland || isPromoted || isTsuzuriIsland -> LockscreenNowBar.CardKind.LIVE_ISLAND
             isEligibleNormalNotification(sbn, n, extras, rankingMap, directImportance) -> LockscreenNowBar.CardKind.NOTIFICATION
@@ -1276,6 +1142,18 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         if (!lines.isNullOrEmpty()) return lines.joinToString("\n")
 
         return fallback
+    }
+
+    private fun isChargingOrUsbNoise(extras: Bundle): Boolean {
+        val combined = buildString {
+            extras.getCharSequence(Notification.EXTRA_TITLE)?.let { append(it).append(' ') }
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.let { append(it).append(' ') }
+            extras.getString("miui.focus.param")?.let { append(it) }
+        }.lowercase()
+        return combined.contains("充电") ||
+            combined.contains("快充") ||
+            combined.contains("charging") ||
+            combined.contains("usb")
     }
 
     private fun isSensitiveNotification(n: Notification, title: String, body: String): Boolean {
@@ -1413,7 +1291,6 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             }
 
             buildList {
-                if (cfg.charging) chargingCard?.let { add(it) }
                 if (cfg.media) mediaCard?.let { add(it) }
                 for (c in notifCards.values) {
                     if (c.kind == LockscreenNowBar.CardKind.TIMER_RECORDER && cfg.timerRecorder) add(c)
