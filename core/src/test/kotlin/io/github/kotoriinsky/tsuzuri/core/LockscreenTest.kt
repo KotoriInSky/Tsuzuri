@@ -2,6 +2,8 @@ package io.github.kotoriinsky.tsuzuri.core
 
 import io.github.kotoriinsky.tsuzuri.core.geometry.FingerSensor
 import io.github.kotoriinsky.tsuzuri.core.geometry.LockscreenNowBarGeometry
+import io.github.kotoriinsky.tsuzuri.core.geometry.ShortcutMetrics
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -33,9 +35,11 @@ class LockscreenTest {
         assertTrue(cfg.charging)
         assertTrue(cfg.timerRecorder)
         assertTrue(cfg.liveIslands)
+        assertTrue(cfg.normalNotifications)
         assertFalse(cfg.hideTopIsland)
         assertTrue(cfg.privacyRedact)
         assertEquals(LockscreenNowBar.MATERIAL_BLUR, cfg.material)
+        assertTrue(cfg.alignShortcuts)
         assertEquals(LockscreenNowBar.DEFAULT_WIDTH_PERCENT, cfg.widthPercent)
         assertEquals(LockscreenNowBar.DEFAULT_HEIGHT_DP, cfg.heightDp)
         assertEquals(LockscreenNowBar.DEFAULT_BOTTOM_OFFSET_DP, cfg.bottomOffsetDp)
@@ -114,7 +118,7 @@ class LockscreenTest {
         assertTrue(bottomLayout.expandedRect.width >= bottomLayout.collapsedRect.width)
         assertTrue(bottomLayout.previewViewport.top < bottomLayout.expandedRect.top)
 
-        // 把底部偏移抬到正好压住指纹中心 y=1910（距离底部 746px ≈ 229dp -> 220dp 附近）
+        // 把底部偏移抬到正好压住指纹中心 y=1910（关闭快捷对齐时由 bottomOffsetDp 手动控制）
         val overlapLayout = LockscreenNowBarGeometry.solve(
             screenWidthPx = 1220f,
             screenHeightPx = 2656f,
@@ -123,8 +127,33 @@ class LockscreenTest {
             heightDp = 50f,
             bottomOffsetDp = 210f,
             cornerRadiusDp = 25f,
+            alignShortcuts = false,
             sensor = sensor,
         )
         assertTrue(overlapLayout.overlapsFingerSensor, "抬高到指纹高度时应检出重叠")
+    }
+
+    @Test fun alignShortcutsCentersVerticallyAndClampsBetweenShortcutIcons() {
+        val shortcuts = ShortcutMetrics(
+            leftCenterX = 169.5f,
+            rightCenterX = 1050.5f,
+            centerY = 2486.5f,
+            iconRadiusPx = 78f,
+        )
+        val aligned = LockscreenNowBarGeometry.solve(
+            screenWidthPx = 1220f,
+            screenHeightPx = 2656f,
+            density = 3.25f,
+            widthPercent = 88f,
+            heightDp = 50f,
+            bottomOffsetDp = 120f,
+            cornerRadiusDp = 25f,
+            alignShortcuts = true,
+            shortcuts = shortcuts,
+        )
+        val pillCenterY = (aligned.collapsedRect.top + aligned.collapsedRect.bottom) * 0.5f
+        assertTrue(abs(pillCenterY - shortcuts.centerY) < 0.5f, "收起态应与快捷方式垂直居中对齐")
+        assertTrue(aligned.collapsedRect.left >= shortcuts.leftCenterX + shortcuts.iconRadiusPx)
+        assertTrue(aligned.collapsedRect.right <= shortcuts.rightCenterX - shortcuts.iconRadiusPx)
     }
 }

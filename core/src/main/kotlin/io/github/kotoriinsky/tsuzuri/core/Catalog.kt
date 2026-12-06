@@ -1808,6 +1808,13 @@ object Catalog {
                     group = LockscreenNowBar.GROUP_SOURCES,
                 ),
                 PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_NORMAL_NOTIFICATIONS),
+                    labelKey = "pref.lockscreen_nowbar.normal_notifications",
+                    hintKey = "pref.lockscreen_nowbar.normal_notifications.hint",
+                    default = LockscreenNowBar.DEFAULT_NORMAL_NOTIFICATIONS,
+                    group = LockscreenNowBar.GROUP_SOURCES,
+                ),
+                PrefSpec.Toggle(
                     key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_HIDE_TOP_ISLAND),
                     labelKey = "pref.lockscreen_nowbar.hide_top_island",
                     hintKey = "pref.lockscreen_nowbar.hide_top_island.hint",
@@ -1830,15 +1837,22 @@ object Catalog {
                     },
                     group = LockscreenNowBar.GROUP_LAYOUT,
                 ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_ALIGN_SHORTCUTS),
+                    labelKey = "pref.lockscreen_nowbar.align_shortcuts",
+                    hintKey = "pref.lockscreen_nowbar.align_shortcuts.hint",
+                    default = LockscreenNowBar.DEFAULT_ALIGN_SHORTCUTS,
+                    group = LockscreenNowBar.GROUP_LAYOUT,
+                ),
                 PrefSpec.Slider(
                     key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_WIDTH_PERCENT),
                     labelKey = "pref.lockscreen_nowbar.width_percent",
                     default = LockscreenNowBar.DEFAULT_WIDTH_PERCENT,
                     min = LockscreenNowBar.MIN_WIDTH_PERCENT,
                     max = LockscreenNowBar.MAX_WIDTH_PERCENT,
-                    steps = 39,
+                    steps = 43,
                     unit = "%",
-                    recommended = 60f..76f,
+                    recommended = 50f..64f,
                     group = LockscreenNowBar.GROUP_LAYOUT,
                 ),
                 PrefSpec.Slider(

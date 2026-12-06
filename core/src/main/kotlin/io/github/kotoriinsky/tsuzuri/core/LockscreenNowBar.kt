@@ -17,11 +17,13 @@ object LockscreenNowBar {
     const val PREF_CHARGING = "charging"
     const val PREF_TIMER_RECORDER = "timer_recorder"
     const val PREF_LIVE_ISLANDS = "live_islands"
+    const val PREF_NORMAL_NOTIFICATIONS = "normal_notifications"
     const val PREF_HIDE_TOP_ISLAND = "hide_top_island"
     const val PREF_PRIVACY_REDACT = "privacy_redact"
 
     // ── 外观与布局 ────────────────────────────────────────────────────────
     const val PREF_MATERIAL = "material"
+    const val PREF_ALIGN_SHORTCUTS = "align_shortcuts"
     const val PREF_WIDTH_PERCENT = "width_percent"
     const val PREF_HEIGHT_DP = "height_dp"
     const val PREF_BOTTOM_OFFSET_DP = "bottom_offset_dp"
@@ -40,12 +42,14 @@ object LockscreenNowBar {
     const val DEFAULT_CHARGING = true
     const val DEFAULT_TIMER_RECORDER = true
     const val DEFAULT_LIVE_ISLANDS = true
+    const val DEFAULT_NORMAL_NOTIFICATIONS = true
     const val DEFAULT_HIDE_TOP_ISLAND = false
     const val DEFAULT_PRIVACY_REDACT = true
 
     const val DEFAULT_MATERIAL = MATERIAL_BLUR
-    const val DEFAULT_WIDTH_PERCENT = 68f
-    const val MIN_WIDTH_PERCENT = 48f
+    const val DEFAULT_ALIGN_SHORTCUTS = true
+    const val DEFAULT_WIDTH_PERCENT = 56f
+    const val MIN_WIDTH_PERCENT = 44f
     const val MAX_WIDTH_PERCENT = 88f
 
     const val DEFAULT_HEIGHT_DP = 50f
@@ -71,6 +75,8 @@ object LockscreenNowBar {
         LIVE_ISLAND(70),
         /** 正在播放或暂停中的媒体会话。 */
         MEDIA(60),
+        /** 普通锁屏通知（即时消息、提醒等）。 */
+        NOTIFICATION(50),
         /** 持续充电中的常驻电量与功率卡片。 */
         CHARGING(40),
     }
@@ -81,9 +87,11 @@ object LockscreenNowBar {
         val charging: Boolean,
         val timerRecorder: Boolean,
         val liveIslands: Boolean,
+        val normalNotifications: Boolean,
         val hideTopIsland: Boolean,
         val privacyRedact: Boolean,
         val material: String,
+        val alignShortcuts: Boolean,
         val widthPercent: Float,
         val heightDp: Float,
         val bottomOffsetDp: Float,
@@ -101,9 +109,14 @@ object LockscreenNowBar {
             charging = prefs.rawBoolean(Keys.pref(KEY, PREF_CHARGING), DEFAULT_CHARGING),
             timerRecorder = prefs.rawBoolean(Keys.pref(KEY, PREF_TIMER_RECORDER), DEFAULT_TIMER_RECORDER),
             liveIslands = prefs.rawBoolean(Keys.pref(KEY, PREF_LIVE_ISLANDS), DEFAULT_LIVE_ISLANDS),
+            normalNotifications = prefs.rawBoolean(
+                Keys.pref(KEY, PREF_NORMAL_NOTIFICATIONS),
+                DEFAULT_NORMAL_NOTIFICATIONS,
+            ),
             hideTopIsland = prefs.rawBoolean(Keys.pref(KEY, PREF_HIDE_TOP_ISLAND), DEFAULT_HIDE_TOP_ISLAND),
             privacyRedact = prefs.rawBoolean(Keys.pref(KEY, PREF_PRIVACY_REDACT), DEFAULT_PRIVACY_REDACT),
             material = mat,
+            alignShortcuts = prefs.rawBoolean(Keys.pref(KEY, PREF_ALIGN_SHORTCUTS), DEFAULT_ALIGN_SHORTCUTS),
             widthPercent = (prefs.rawFloatOrNull(Keys.pref(KEY, PREF_WIDTH_PERCENT)) ?: DEFAULT_WIDTH_PERCENT)
                 .coerceIn(MIN_WIDTH_PERCENT, MAX_WIDTH_PERCENT),
             heightDp = (prefs.rawFloatOrNull(Keys.pref(KEY, PREF_HEIGHT_DP)) ?: DEFAULT_HEIGHT_DP)

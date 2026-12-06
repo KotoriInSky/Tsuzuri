@@ -46,16 +46,43 @@ data class LockscreenNowBarLayout(
     val previewViewport: ScreenRect,
 )
 
+/**
+ * 锁屏底部左右快捷方式的实际几何参数（整屏 px 坐标系）。
+ *
+ * 默认值按 HyperOS 4 实机实测（`keyguard_affordance_fixed_width/height = 104.3dp`）推导；
+ * SystemUI 运行时可直接传入 `keyguard_shortcut_container` 的真实测量值。
+ */
+data class ShortcutMetrics(
+    val leftCenterX: Float,
+    val rightCenterX: Float,
+    val centerY: Float,
+    val iconRadiusPx: Float,
+)
+
 object LockscreenNowBarGeometry {
 
     const val EXPANDED_WIDTH_RATIO = 0.90f
     const val EXPANDED_HEIGHT_DP = 160f
     const val EXPANDED_RADIUS_DP = 28f
-    const val SHORTCUT_MARGIN_H_DP = 36f
-    const val SHORTCUT_MARGIN_BOTTOM_DP = 38f
+    /** HyperOS 4 `keyguard_affordance_fixed_height` / `fixed_width` 实测值（339px @ 3.25 = 104.3dp）。 */
+    const val SHORTCUT_BAND_DP = 104.3f
     const val SHORTCUT_RADIUS_DP = 24f
+    const val SHORTCUT_SAFE_GAP_DP = 10f
     const val NOTIFICATION_GAP_DP = 14f
-    const val BOTTOM_TEXT_MARGIN_DP = 22f
+    const val BOTTOM_TEXT_MARGIN_DP = 18f
+
+    fun defaultShortcuts(screenWidthPx: Float, screenHeightPx: Float, density: Float): ShortcutMetrics {
+        val sw = max(1f, screenWidthPx)
+        val sh = max(1f, screenHeightPx)
+        val d = max(0.5f, density)
+        val halfBand = SHORTCUT_BAND_DP * 0.5f * d
+        return ShortcutMetrics(
+            leftCenterX = halfBand,
+            rightCenterX = sw - halfBand,
+            centerY = sh - halfBand,
+            iconRadiusPx = SHORTCUT_RADIUS_DP * d,
+        )
+    }
 
     fun solve(
         screenWidthPx: Float,
@@ -65,7 +92,9 @@ object LockscreenNowBarGeometry {
         heightDp: Float = LockscreenNowBar.DEFAULT_HEIGHT_DP,
         bottomOffsetDp: Float = LockscreenNowBar.DEFAULT_BOTTOM_OFFSET_DP,
         cornerRadiusDp: Float = LockscreenNowBar.DEFAULT_CORNER_RADIUS_DP,
+        alignShortcuts: Boolean = LockscreenNowBar.DEFAULT_ALIGN_SHORTCUTS,
         sensor: FingerSensor = FingerprintQuickGeometry.resolveFingerSensor(screenWidthPx, screenHeightPx),
+        shortcuts: ShortcutMetrics = defaultShortcuts(screenWidthPx, screenHeightPx, density),
     ): LockscreenNowBarLayout {
         val sw = max(1f, screenWidthPx)
         val sh = max(1f, screenHeightPx)
@@ -75,17 +104,33 @@ object LockscreenNowBarGeometry {
             LockscreenNowBar.MIN_WIDTH_PERCENT,
             LockscreenNowBar.MAX_WIDTH_PERCENT,
         ) / 100f
-        val collapsedW = sw * wRatio
+        val requestedW = sw * wRatio
         val collapsedH = heightDp.coerceIn(
             LockscreenNowBar.MIN_HEIGHT_DP,
             LockscreenNowBar.MAX_HEIGHT_DP,
         ) * d
-        val bottomMargin = bottomOffsetDp.coerceIn(
-            LockscreenNowBar.MIN_BOTTOM_OFFSET_DP,
-            LockscreenNowBar.MAX_BOTTOM_OFFSET_DP,
-        ) * d
 
-        val collapsedBottom = (sh - bottomMargin).coerceIn(collapsedH, sh)
+        val shortcutSafeSpan = (
+            (shortcuts.rightCenterX - shortcuts.leftCenterX) -
+                shortcuts.iconRadiusPx * 2f -
+                SHORTCUT_SAFE_GAP_DP * 2f * d
+            ).coerceAtLeast(collapsedH * 2.2f)
+
+        val collapsedW = if (alignShortcuts) {
+            min(requestedW, shortcutSafeSpan)
+        } else {
+            requestedW
+        }
+
+        val collapsedBottom = if (alignShortcuts) {
+            (shortcuts.centerY + collapsedH * 0.5f).coerceIn(collapsedH, sh)
+        } else {
+            val bottomMargin = bottomOffsetDp.coerceIn(
+                LockscreenNowBar.MIN_BOTTOM_OFFSET_DP,
+                LockscreenNowBar.MAX_BOTTOM_OFFSET_DP,
+            ) * d
+            (sh - bottomMargin).coerceIn(collapsedH, sh)
+        }
         val collapsedTop = max(0f, collapsedBottom - collapsedH)
         val collapsedLeft = (sw - collapsedW) * 0.5f
         val collapsedRect = ScreenRect(
@@ -116,10 +161,10 @@ object LockscreenNowBarGeometry {
         )
         val expandedRadius = EXPANDED_RADIUS_DP * d
 
-        val shortcutR = SHORTCUT_RADIUS_DP * d
-        val shortcutCenterY = sh - SHORTCUT_MARGIN_BOTTOM_DP * d - shortcutR
-        val leftShortcutX = SHORTCUT_MARGIN_H_DP * d + shortcutR
-        val rightShortcutX = sw - SHORTCUT_MARGIN_H_DP * d - shortcutR
+        val shortcutR = shortcuts.iconRadiusPx
+        val shortcutCenterY = shortcuts.centerY
+        val leftShortcutX = shortcuts.leftCenterX
+        val rightShortcutX = shortcuts.rightCenterX
         val bottomTextY = sh - BOTTOM_TEXT_MARGIN_DP * d
 
         val overlapsSensor = collapsedRect.intersectsCircle(
