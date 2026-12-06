@@ -92,4 +92,24 @@ object LockscreenTweaks {
      */
     fun shouldSuppressIndicationType(indicationType: Int): Boolean =
         indicationType !in PRESERVED_INDICATION_TYPES
+
+    private val ERROR_KEYWORDS = arrayOf(
+        "失败", "错误", "再试", "重试", "无法", "锁定", "次数", "密码", "图案",
+        "稍后", "过快", "遮挡", "湿手", "不匹配", "未识别", "请重", "异常",
+        "error", "failed", "fail", "try again", "locked", "too many", "wrong", "incorrect",
+    )
+
+    /**
+     * 结合提示类型与文案精细判定是否屏蔽锁屏底部文字：
+     * - 非报错类型一律屏蔽；
+     * - 即使是 `5/11/12`（瞬态/生物识别提示），也仅放行真正的失败/错误/锁定告警，
+     *   过滤掉 HyperOS 常驻的「上滑解锁 / 轻触指纹 / 已通过人脸解锁」等引导文字。
+     */
+    fun shouldSuppressIndication(indicationType: Int, message: CharSequence?): Boolean {
+        if (shouldSuppressIndicationType(indicationType)) return true
+        val text = message?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return true
+        val lower = text.lowercase()
+        return ERROR_KEYWORDS.none { lower.contains(it) }
+    }
 }

@@ -98,6 +98,13 @@ class LockscreenTest {
         // 静态充电(3)与上滑解锁提示(13)可被屏蔽
         assertTrue(LockscreenTweaks.shouldSuppressIndicationType(3))
         assertTrue(LockscreenTweaks.shouldSuppressIndicationType(13))
+
+        // 精细文案判定：瞬态/生物识别通道中的真实错误放行，引导文案屏蔽
+        assertFalse(LockscreenTweaks.shouldSuppressIndication(11, "指纹无法识别，请再试一次"))
+        assertFalse(LockscreenTweaks.shouldSuppressIndication(5, "密码错误，请重试"))
+        assertTrue(LockscreenTweaks.shouldSuppressIndication(5, "向上滑动解锁"))
+        assertTrue(LockscreenTweaks.shouldSuppressIndication(11, "请轻触指纹"))
+        assertTrue(LockscreenTweaks.shouldSuppressIndication(3, "正在快速充电 82%"))
     }
 
     @Test fun nowBarGeometryDetectsFingerOverlapAndNotificationClearance() {
