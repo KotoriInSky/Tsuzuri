@@ -106,6 +106,7 @@ internal fun LockscreenNowBarPreviewSection(prefs: Prefs) {
             wallpaper = wallpaper.bitmap,
             hideFodIcon = tweaks.hideFodIcon,
             hideBottomText = tweaks.hideBottomText,
+            hideNativeNotifications = nowBar.enabled && nowBar.normalNotifications,
             avoidNotifications = nowBar.avoidNotifications,
             notifSinkDp = tweaks.notifSinkDp,
             overlapWarningText = fpString("lockscreen_preview_overlap"),
@@ -114,7 +115,6 @@ internal fun LockscreenNowBarPreviewSection(prefs: Prefs) {
         PreviewSegmentedBar(
             items = listOf(
                 NowBarPreviewMode.COLLAPSED to fpString("lockscreen_preview_collapsed"),
-                NowBarPreviewMode.EXPANDED to fpString("lockscreen_preview_expanded"),
                 NowBarPreviewMode.STACKED to fpString("lockscreen_preview_stacked"),
             ),
             selected = mode,

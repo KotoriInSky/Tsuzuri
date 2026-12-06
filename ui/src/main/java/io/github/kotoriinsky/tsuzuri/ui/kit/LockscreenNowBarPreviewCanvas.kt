@@ -37,7 +37,6 @@ import kotlin.math.min
 
 enum class NowBarPreviewMode {
     COLLAPSED,
-    EXPANDED,
     STACKED,
 }
 
@@ -66,6 +65,7 @@ fun LockscreenNowBarPreviewCanvas(
     wallpaper: ImageBitmap?,
     hideFodIcon: Boolean,
     hideBottomText: Boolean,
+    hideNativeNotifications: Boolean = false,
     avoidNotifications: Boolean,
     notifSinkDp: Float,
     overlapWarningText: String,
@@ -126,7 +126,7 @@ fun LockscreenNowBarPreviewCanvas(
 
             // ── 层 2：锁屏元素（通知示意、指纹圆、左右快捷、底部文字、Now Bar） ──
             Canvas(Modifier.fillMaxSize()) {
-                if (tone != NowBarPreviewTone.AOD) {
+                if (tone != NowBarPreviewTone.AOD && !hideNativeNotifications) {
                     drawMockNotification(
                         layout = layout,
                         scale = scale,
@@ -186,27 +186,6 @@ fun LockscreenNowBarPreviewCanvas(
                         isCharging = true,
                         stacked = true,
                     )
-                    NowBarPreviewMode.EXPANDED -> {
-                        // 展开态轻暗遮罩 + 抬升至快捷方式上方
-                        drawRect(Color.Black.copy(alpha = 0.26f))
-                        val expBottom = min(
-                            layout.collapsedRect.bottom,
-                            layout.shortcutCenterY - layout.shortcutRadiusPx - 18f * layout.density,
-                        )
-                        val expH = 190f * layout.density
-                        val liftedRect = ScreenRect(
-                            left = layout.expandedRect.left,
-                            top = (expBottom - expH).coerceAtLeast(layout.previewViewport.top + 8f * layout.density),
-                            right = layout.expandedRect.right,
-                            bottom = expBottom,
-                        )
-                        drawExpandedCard(
-                            rect = mapRect(liftedRect, sx, sy),
-                            radius = layout.expandedRadiusPx * scale,
-                            material = material,
-                            tone = tone,
-                        )
-                    }
                 }
             }
 
@@ -593,122 +572,47 @@ private fun DrawScope.drawCollapsedPill(
             cornerRadius = CornerRadius(badgeH * 0.5f, badgeH * 0.5f),
         )
     } else {
-        drawCircle(fg.copy(alpha = 0.16f), radius = iconR * 0.88f, center = Offset(rightCx, cy))
-        val bw = iconR * 0.22f
-        val bh = iconR * 0.72f
+        // 媒体内联三键示意：上一首 / 暂停圆钮 / 下一首
+        val playR = iconR * 0.80f
+        val step = playR * 1.65f
+        val nextCx = rect.right - pad - playR * 0.55f
+        val playCx = nextCx - step
+        val prevCx = playCx - step
+
+        // 上一首
+        val triS = playR * 0.42f
+        val prevPath = Path().apply {
+            moveTo(prevCx + triS * 0.7f, cy - triS * 0.65f)
+            lineTo(prevCx - triS * 0.5f, cy)
+            lineTo(prevCx + triS * 0.7f, cy + triS * 0.65f)
+            close()
+        }
+        drawPath(prevPath, fg.copy(alpha = 0.85f))
+
+        // 播放暂停圆底
+        drawCircle(fg.copy(alpha = 0.16f), radius = playR, center = Offset(playCx, cy))
+        val bw = playR * 0.22f
+        val bh = playR * 0.72f
         drawRoundRect(
             color = fg,
-            topLeft = Offset(rightCx - bw * 1.35f, cy - bh * 0.5f),
+            topLeft = Offset(playCx - bw * 1.35f, cy - bh * 0.5f),
             size = Size(bw, bh),
             cornerRadius = CornerRadius(2f, 2f),
         )
         drawRoundRect(
             color = fg,
-            topLeft = Offset(rightCx + bw * 0.35f, cy - bh * 0.5f),
+            topLeft = Offset(playCx + bw * 0.35f, cy - bh * 0.5f),
             size = Size(bw, bh),
             cornerRadius = CornerRadius(2f, 2f),
         )
+
+        // 下一首
+        val nextPath = Path().apply {
+            moveTo(nextCx - triS * 0.7f, cy - triS * 0.65f)
+            lineTo(nextCx + triS * 0.5f, cy)
+            lineTo(nextCx - triS * 0.7f, cy + triS * 0.65f)
+            close()
+        }
+        drawPath(nextPath, fg.copy(alpha = 0.85f))
     }
-}
-
-private fun DrawScope.drawExpandedCard(
-    rect: ScreenRect,
-    radius: Float,
-    material: String,
-    tone: NowBarPreviewTone,
-) {
-    drawPillBackground(rect, radius, material, tone)
-
-    val fg = when (tone) {
-        NowBarPreviewTone.LIGHT -> Color(0xFF111318)
-        NowBarPreviewTone.AOD -> Color.White.copy(alpha = 0.72f)
-        NowBarPreviewTone.DARK -> Color.White
-    }
-
-    val pad = rect.height * 0.11f
-    val coverSize = rect.height * 0.28f
-    val coverLeft = rect.left + pad
-    val coverTop = rect.top + pad
-    drawRoundRect(
-        brush = Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF6366F1))),
-        topLeft = Offset(coverLeft, coverTop),
-        size = Size(coverSize, coverSize),
-        cornerRadius = CornerRadius(coverSize * 0.24f, coverSize * 0.24f),
-    )
-
-    val textLeft = coverLeft + coverSize + pad * 0.75f
-    drawRoundRect(
-        color = fg.copy(alpha = 0.90f),
-        topLeft = Offset(textLeft, coverTop + coverSize * 0.18f),
-        size = Size(rect.width * 0.38f, coverSize * 0.24f),
-        cornerRadius = CornerRadius(6f, 6f),
-    )
-    drawRoundRect(
-        color = fg.copy(alpha = 0.52f),
-        topLeft = Offset(textLeft, coverTop + coverSize * 0.58f),
-        size = Size(rect.width * 0.25f, coverSize * 0.19f),
-        cornerRadius = CornerRadius(5f, 5f),
-    )
-
-    val progY = coverTop + coverSize + pad * 0.75f
-    val progW = rect.width - pad * 2f
-    val progH = (rect.height * 0.032f).coerceIn(3f, 6f)
-    drawRoundRect(
-        color = fg.copy(alpha = 0.18f),
-        topLeft = Offset(coverLeft, progY),
-        size = Size(progW, progH),
-        cornerRadius = CornerRadius(progH * 0.5f, progH * 0.5f),
-    )
-    drawRoundRect(
-        color = Color(0xFF60A5FA),
-        topLeft = Offset(coverLeft, progY),
-        size = Size(progW * 0.58f, progH),
-        cornerRadius = CornerRadius(progH * 0.5f, progH * 0.5f),
-    )
-
-    // 底部三枚媒体控制圆（高对比主播控圆 + 底部多卡指示点）
-    val btnCy = rect.bottom - pad - rect.height * 0.19f
-    val cx = (rect.left + rect.right) * 0.5f
-    val bigR = rect.height * 0.13f
-    val smallR = rect.height * 0.098f
-    val step = rect.width * 0.21f
-
-    drawCircle(fg.copy(alpha = 0.12f), radius = smallR, center = Offset(cx - step, btnCy))
-    drawCircle(
-        if (tone == NowBarPreviewTone.LIGHT) Color(0xE814171F) else Color(0xF0FFFFFF),
-        radius = bigR,
-        center = Offset(cx, btnCy),
-    )
-    drawCircle(fg.copy(alpha = 0.12f), radius = smallR, center = Offset(cx + step, btnCy))
-
-    val centerGlyphColor = if (tone == NowBarPreviewTone.LIGHT) Color.White else Color(0xF0111318)
-    val bw = bigR * 0.24f
-    val bh = bigR * 0.72f
-    drawRoundRect(
-        color = centerGlyphColor,
-        topLeft = Offset(cx - bw * 1.4f, btnCy - bh * 0.5f),
-        size = Size(bw, bh),
-        cornerRadius = CornerRadius(2f, 2f),
-    )
-    drawRoundRect(
-        color = centerGlyphColor,
-        topLeft = Offset(cx + bw * 0.4f, btnCy - bh * 0.5f),
-        size = Size(bw, bh),
-        cornerRadius = CornerRadius(2f, 2f),
-    )
-
-    // 底部多卡圆点指示器
-    val dotY = rect.bottom - pad * 0.48f
-    val dotR = (rect.height * 0.015f).coerceIn(2f, 4f)
-    val pillW = dotR * 5.2f
-    val gap = dotR * 2.4f
-    val startX = cx - (pillW + dotR * 4f + gap * 2f) * 0.5f
-    drawRoundRect(
-        color = fg.copy(alpha = 0.78f),
-        topLeft = Offset(startX, dotY - dotR),
-        size = Size(pillW, dotR * 2f),
-        cornerRadius = CornerRadius(dotR, dotR),
-    )
-    drawCircle(fg.copy(alpha = 0.28f), radius = dotR, center = Offset(startX + pillW + gap + dotR, dotY))
-    drawCircle(fg.copy(alpha = 0.28f), radius = dotR, center = Offset(startX + pillW + gap * 2f + dotR * 3f, dotY))
 }

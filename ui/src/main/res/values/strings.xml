@@ -1139,15 +1139,14 @@
     <!-- 锁屏（C29 锁屏实时窗 / C30 锁屏增强） -->
     <string name="lockscreen_settings_title">锁屏</string>
     <string name="lockscreen_settings_summary">实时窗、去媒体卡与交互增强</string>
-    <string name="lockscreen_preview_collapsed">收起</string>
-    <string name="lockscreen_preview_expanded">展开</string>
+    <string name="lockscreen_preview_collapsed">直读</string>
     <string name="lockscreen_preview_stacked">堆叠</string>
     <string name="lockscreen_preview_overlap">与指纹区重叠</string>
     <string name="lockscreen_preview_tone_dark">深色模式</string>
     <string name="lockscreen_preview_tone_light">浅色模式</string>
     <string name="lockscreen_preview_tone_aod">息屏</string>
     <string name="feature_lockscreen_nowbar_title">锁屏实时窗</string>
-    <string name="feature_lockscreen_nowbar_summary">锁屏底部实时胶囊与交互卡片</string>
+    <string name="feature_lockscreen_nowbar_summary">锁屏底部实时通知、控播与状态胶囊</string>
     <string name="feature_lockscreen_tweaks_title">锁屏增强</string>
     <string name="feature_lockscreen_tweaks_summary">去原生媒体卡、精简元素与交互增强</string>
     <string name="pref_group_nowbar_sources">内容源</string>
@@ -1159,7 +1158,7 @@
     <string name="pref_lockscreen_nowbar_timer_recorder">计时与录音</string>
     <string name="pref_lockscreen_nowbar_live_islands">实况投影</string>
     <string name="pref_lockscreen_nowbar_normal_notifications">普通通知</string>
-    <string name="pref_lockscreen_nowbar_normal_notifications_hint">锁屏即时消息同步进实时窗</string>
+    <string name="pref_lockscreen_nowbar_normal_notifications_hint">锁屏消息进实时窗，同步隐藏原生列表</string>
     <string name="pref_lockscreen_nowbar_hide_top_island">锁屏隐藏顶部超级岛</string>
     <string name="pref_lockscreen_nowbar_hide_top_island_hint">有底部实时窗时隐藏顶部超级岛</string>
     <string name="pref_lockscreen_nowbar_privacy_redact">锁屏隐私脱敏</string>
@@ -1171,7 +1170,7 @@
     <string name="pref_lockscreen_nowbar_align_shortcuts">对齐快捷方式</string>
     <string name="pref_lockscreen_nowbar_align_shortcuts_hint">与底部左右快捷图标齐平且不遮挡</string>
     <string name="pref_lockscreen_nowbar_width_percent">宽度比例</string>
-    <string name="pref_lockscreen_nowbar_height_dp">收起高度</string>
+    <string name="pref_lockscreen_nowbar_height_dp">胶囊高度</string>
     <string name="pref_lockscreen_nowbar_bottom_offset_dp">距底偏移</string>
     <string name="pref_lockscreen_nowbar_corner_radius_dp">胶囊圆角</string>
     <string name="pref_lockscreen_nowbar_avoid_notifications">通知自动避让</string>
