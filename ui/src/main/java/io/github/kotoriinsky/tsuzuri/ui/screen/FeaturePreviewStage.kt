@@ -37,6 +37,7 @@ internal fun FeaturePreviewBlock(spec: FeatureSpec, prefs: Prefs, groups: List<P
         }
         FeaturePreview.STATUS_BAR -> StatusBarPreviewFor(spec, prefs)
         FeaturePreview.FINGERPRINT_QUICK -> Unit
+        FeaturePreview.LOCKSCREEN_NOWBAR -> LockscreenNowBarPreviewSection(prefs)
         FeaturePreview.NONE -> Unit
     }
 }
@@ -63,5 +64,6 @@ internal fun previewKindOf(spec: FeatureSpec, groups: List<PrefGroup>): FeatureP
         }
         FeaturePreview.STATUS_BAR -> FeaturePreview.STATUS_BAR
         FeaturePreview.FINGERPRINT_QUICK -> FeaturePreview.FINGERPRINT_QUICK
+        FeaturePreview.LOCKSCREEN_NOWBAR -> FeaturePreview.LOCKSCREEN_NOWBAR
         FeaturePreview.NONE -> null
     }

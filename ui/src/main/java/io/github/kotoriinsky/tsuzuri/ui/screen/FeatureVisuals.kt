@@ -1,6 +1,7 @@
 package io.github.kotoriinsky.tsuzuri.ui.screen
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -40,6 +41,9 @@ internal fun groupIcon(group: FeatureGroup): FpIcon = when (group) {
 /** 首页「状态栏」聚合入口图标。 */
 internal fun statusBarGroupIcon(): FpIcon = FpIcon(FpGlyphs.SignalCellularAlt, PlateColors.Indigo)
 
+/** 首页「锁屏」聚合入口图标。 */
+internal fun lockScreenGroupIcon(): FpIcon = FpIcon(Icons.Rounded.Lock, PlateColors.Purple)
+
 /** 特性的图标。首页列出的每个功能都在这里有一项；未列出的隐藏特性退回分组图标。 */
 internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
     // 手势与小窗：蓝 / 橙 / 紫 / 青 / 靛 / 绿（相邻不撞色）
@@ -72,6 +76,8 @@ internal fun featureIcon(spec: FeatureSpec): FpIcon = when (spec.key) {
     Catalog.CLEAN_STATUSBAR -> FpIcon(FpGlyphs.SignalCellularAlt, PlateColors.Indigo)
     Catalog.STATUSBAR_ICONS -> FpIcon(Icons.Rounded.Notifications, PlateColors.Blue)
     Catalog.BATTERY_STYLE -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.Battery, PlateColors.Green)
+    Catalog.LOCKSCREEN_NOWBAR -> FpIcon(Icons.Rounded.Lock, PlateColors.Blue)
+    Catalog.LOCKSCREEN_TWEAKS -> FpIcon(FpGlyphs.ToggleOn, PlateColors.Purple)
     Catalog.VPN_HOTSPOT -> FpIcon(io.github.kotoriinsky.tsuzuri.ui.icon.FpCustomGlyphs.VpnHotspot, PlateColors.Blue)
     Catalog.TEXT_TOOLBAR -> FpIcon(FpGlyphs.TextFields, PlateColors.Gray)
     Catalog.SHARE_ORDER -> FpIcon(Icons.Rounded.Share, PlateColors.Green)

@@ -158,6 +158,7 @@ private fun entryIcon(entry: SearchEntry): io.github.kotoriinsky.tsuzuri.ui.kit.
             io.github.kotoriinsky.tsuzuri.ui.icon.PlateColors.Teal,
         )
         Dest.StatusBarSettings -> return statusBarGroupIcon()
+        Dest.LockScreenSettings -> return lockScreenGroupIcon()
         Dest.Proactive -> return groupIcon(io.github.kotoriinsky.tsuzuri.core.FeatureGroup.CLIPBOARD)
         else -> Unit
     }

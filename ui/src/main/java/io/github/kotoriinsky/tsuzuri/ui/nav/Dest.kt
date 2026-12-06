@@ -27,6 +27,7 @@ sealed interface Dest : top.yukonga.miuix.kmp.nav.core.NavKey {
     data object Setup : Dest
     data object WidgetSettings : Dest
     data object StatusBarSettings : Dest
+    data object LockScreenSettings : Dest
     data object Proactive : Dest
     data class FeatureDetail(val featureKey: String, val focusPrefKey: String? = null) : Dest
 

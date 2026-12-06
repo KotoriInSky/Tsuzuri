@@ -181,6 +181,12 @@ fun FeatureDetailScreen(featureKey: String, padding: PaddingValues, onNavigate: 
             return
         }
 
+        // 锁屏实时窗 / 锁屏增强：详情页顶部内联下半屏 1:1 实时预览
+        if (spec.presentation.preview == io.github.kotoriinsky.tsuzuri.core.FeaturePreview.LOCKSCREEN_NOWBAR) {
+            kit.VSpace(FpSpace.m)
+            LockscreenNowBarPreviewSection(prefs)
+        }
+
         // 参数一多就必须分组（超过约 8 个）。分组**从 Catalog 现算**，
         // 这一页不认识任何具体的参数名或分组名。
         val groups = spec.prefGroups()

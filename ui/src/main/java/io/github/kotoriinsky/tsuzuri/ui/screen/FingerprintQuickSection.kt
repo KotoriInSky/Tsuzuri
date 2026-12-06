@@ -386,7 +386,7 @@ private fun renderCircleBadge(sizePx: Int, startColor: Int, endColor: Int, glyph
     return bmp
 }
 
-private fun readHardwareFingerSensor(screenW: Float, screenH: Float): FingerSensor {
+internal fun readHardwareFingerSensor(screenW: Float, screenH: Float): FingerSensor {
     val loc = getSysProp("persist.vendor.sys.fp.fod.location.X_Y")
     val size = getSysProp("persist.vendor.sys.fp.fod.size.width_height")
     val locParts = loc.split(',')

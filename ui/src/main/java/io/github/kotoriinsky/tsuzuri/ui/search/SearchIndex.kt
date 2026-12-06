@@ -77,6 +77,7 @@ private fun buildIndex(tr: (String) -> String): List<SearchEntry> = buildList {
     }
     groupEntry("widget_settings_title", "widget_settings_summary", Dest.WidgetSettings, "widget 小部件 桌面 负一屏 堆叠")
     groupEntry("statusbar_settings_title", "statusbar_settings_summary", Dest.StatusBarSettings, "statusbar 状态栏 电池 通知图标 演示模式")
+    groupEntry("lockscreen_settings_title", "lockscreen_settings_summary", Dest.LockScreenSettings, "lockscreen 锁屏 nowbar 实时窗 媒体卡片 双击息屏 指纹")
     groupEntry("proactive_scenes_title", "proactive_scenes_summary", Dest.Proactive, "proactive 主动智能 建议 胶囊 超时 退出 停留时长 场景建议 新应用 音乐 常亮 传送门 隐藏")
 
     for (spec in Catalog.settingsFeatures) {

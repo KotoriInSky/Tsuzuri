@@ -58,6 +58,7 @@ internal fun triggerHotZones(
             )
         }
         FeaturePreview.FINGERPRINT_QUICK,
+        FeaturePreview.LOCKSCREEN_NOWBAR,
         FeaturePreview.NONE -> emptyList()
     }
 }

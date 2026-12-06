@@ -138,6 +138,16 @@ fun HomeScreen(padding: PaddingValues, navigate: (Dest) -> Unit) {
                         continue
                     }
                     if (spec.key in STATUSBAR_FEATURE_KEYS) continue
+                    if (spec.key == LOCKSCREEN_FEATURE_KEYS.first()) {
+                        AggregatedEntryRow(
+                            title = fpString("lockscreen_settings_title"),
+                            summary = fpString("lockscreen_settings_summary"),
+                            icon = lockScreenGroupIcon(),
+                            onClick = { navigate(Dest.LockScreenSettings) },
+                        )
+                        continue
+                    }
+                    if (spec.key in LOCKSCREEN_FEATURE_KEYS) continue
                     ScopedFeatureRow(spec, prefs) { navigate(Dest.FeatureDetail(spec.key)) }
                 }
             }

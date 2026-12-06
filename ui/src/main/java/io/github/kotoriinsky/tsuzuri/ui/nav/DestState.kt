@@ -21,6 +21,7 @@ internal fun Dest.stateKey(): String {
         Dest.Setup -> listOf("setup")
         Dest.WidgetSettings -> listOf("widget-settings")
         Dest.StatusBarSettings -> listOf("statusbar-settings")
+        Dest.LockScreenSettings -> listOf("lockscreen-settings")
         Dest.Proactive -> listOf("proactive")
         Dest.LogViewer -> listOf("logs")
         is Dest.FeatureDetail -> listOf("feature", featureKey, focusPrefKey.orEmpty())
@@ -63,6 +64,7 @@ private fun restoreDest(route: String): Dest? {
         "setup" -> Dest.Setup
         "widget-settings" -> Dest.WidgetSettings
         "statusbar-settings" -> Dest.StatusBarSettings
+        "lockscreen-settings" -> Dest.LockScreenSettings
         "proactive" -> Dest.Proactive
         "logs" -> Dest.LogViewer
         "feature" -> Catalog.find(arg)?.let { Dest.FeatureDetail(arg, fields.getOrNull(2)?.takeIf(String::isNotEmpty)) }
