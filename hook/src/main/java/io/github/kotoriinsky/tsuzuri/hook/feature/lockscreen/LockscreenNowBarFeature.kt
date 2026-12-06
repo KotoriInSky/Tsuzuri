@@ -302,7 +302,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val view = NowBarOverlayView(
             context = bottomArea.context,
             onDismissCard = { cardId ->
-                dismissedIds.add(cardId)
+                dismissCardOrGroup(cardId)
                 syncToView()
             },
             onDismissAllNotifications = {
@@ -1198,6 +1198,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val card = NowBarCard(
             id = cardId,
             kind = kind,
+            packageName = targetPkg,
             title = title,
             subtitle = body,
             fullBody = fullBody,
@@ -1348,7 +1349,20 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
     }
 
-    // ── 6. 汇聚、刷新视图与顶部超级岛联动 ─────────────────────────────────
+    private fun dismissCardOrGroup(cardId: String) {
+        if (cardId.startsWith("group:")) {
+            val pkg = cardId.removePrefix("group:")
+            for (c in notifCards.values) {
+                if (c.kind == LockscreenNowBar.CardKind.NOTIFICATION && c.packageName == pkg) {
+                    dismissedIds.add(c.id)
+                }
+            }
+        } else {
+            dismissedIds.add(cardId)
+        }
+    }
+
+    // ── 6. 汇聚、同 App 分组合并、刷新视图与顶部超级岛联动 ──────────────────
 
     private fun syncToView() {
         val cfg = currentConfig()
@@ -1359,10 +1373,38 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             emptyList()
         } else {
             val normalNotifs = if (cfg.normalNotifications) {
-                notifCards.values
+                val activeNormal = notifCards.values
                     .filter { card ->
                         card.kind == LockscreenNowBar.CardKind.NOTIFICATION &&
                             card.id !in dismissedIds
+                    }
+                    .sortedByDescending { it.updatedAt }
+
+                // 按应用包名自动合并（对照 HyperOS 4 通知中心同 App 分组策略）
+                activeNormal
+                    .groupBy { it.packageName.ifBlank { it.id } }
+                    .values
+                    .map { group ->
+                        if (group.size <= 1) {
+                            group.first()
+                        } else {
+                            val latest = group.first()
+                            val summaryBody = group.take(4).joinToString("\n") { item ->
+                                val t = item.title.takeIf { it.isNotBlank() && it != latest.sourceAppName }
+                                val b = item.subtitle.takeIf { it.isNotBlank() }
+                                when {
+                                    t != null && b != null -> "$t：$b"
+                                    b != null -> b
+                                    else -> t.orEmpty()
+                                }
+                            }
+                            latest.copy(
+                                id = "group:${latest.packageName}",
+                                fullBody = summaryBody.ifBlank { latest.fullBody },
+                                badgeText = "${group.size}条",
+                                groupChildren = group,
+                            )
+                        }
                     }
                     .sortedByDescending { it.updatedAt }
                     .take(MAX_NORMAL_NOTIFICATION_CARDS)
@@ -1386,8 +1428,13 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                 )
         }
 
-        val focusId = pendingFocusCardId
+        val rawFocusId = pendingFocusCardId
         pendingFocusCardId = null
+        val focusId = if (rawFocusId != null && visibleCards.none { it.id == rawFocusId }) {
+            visibleCards.firstOrNull { c -> c.groupChildren.any { it.id == rawFocusId } }?.id ?: rawFocusId
+        } else {
+            rawFocusId
+        }
         overlayView?.updateState(
             newConfig = cfg,
             newSensor = cachedSensor,

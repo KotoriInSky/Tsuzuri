@@ -61,6 +61,7 @@ internal data class NowBarAction(
 internal data class NowBarCard(
     val id: String,
     val kind: LockscreenNowBar.CardKind,
+    val packageName: String = "",
     val title: String,
     val subtitle: String,
     val fullBody: String = subtitle,
@@ -81,6 +82,7 @@ internal data class NowBarCard(
     val chronometerCountDown: Boolean = false,
     val detailChips: List<String> = emptyList(),
     val actions: List<NowBarAction> = emptyList(),
+    val groupChildren: List<NowBarCard> = emptyList(),
     val onContentTap: (() -> Unit)? = null,
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -146,6 +148,7 @@ internal class NowBarOverlayView(
 
     // ── 全屏通知中心状态与 120Hz MiuiX 物理弹簧组 ──────────────────────────
     private var fullscreenOpen: Boolean = false
+    private val expandedGroupIds = HashSet<String>()
     private val fullscreenShells = ArrayList<MiuiCardShellView>()
     private val fullscreenCardItems = ArrayList<View>()
     private var fullscreenPulling: Boolean = false
@@ -206,7 +209,17 @@ internal class NowBarOverlayView(
     private var gestureStartedInCard = false
     private var gestureStartedInStackPeek = false
     private var scrubbingZoneActive = false
+    private var longPressTriggered = false
     private var velocityTracker: VelocityTracker? = null
+
+    private val longPressExpandRunnable = Runnable {
+        if (gestureStartedInCard && !scrubbingZoneActive && draggingAxis == 0 && !fullscreenOpen && dozeAmount <= 0.35f) {
+            longPressTriggered = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
+            setFullscreenOpen(true, animate = true)
+        }
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -709,6 +722,8 @@ internal class NowBarOverlayView(
         fullscreenOpen = false
         fullscreenPulling = false
         scrubbingZoneActive = false
+        expandedGroupIds.clear()
+        main.removeCallbacks(longPressExpandRunnable)
         pillPageDots.setScrubbing(false)
         expandSpring.cancel()
         pillOffsetXSpring.cancel()
@@ -797,6 +812,7 @@ internal class NowBarOverlayView(
         toneAnimator?.cancel()
         recycleVelocityTracker()
         main.removeCallbacks(ticker)
+        main.removeCallbacks(longPressExpandRunnable)
         titleView.marqueeActive = false
         subtitleView.marqueeActive = false
         clearAllHardwareMaterials()
@@ -868,6 +884,8 @@ internal class NowBarOverlayView(
                 downLocalY = ev.y
                 draggingAxis = 0
                 scrubbingZoneActive = false
+                longPressTriggered = false
+                main.removeCallbacks(longPressExpandRunnable)
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
                 gestureStartedInStackPeek = !gestureStartedInCard &&
                     cards.size > 1 &&
@@ -882,6 +900,7 @@ internal class NowBarOverlayView(
                         return true
                     }
                     pillScaleSpring.animateTo(0.965f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
+                    main.postDelayed(longPressExpandRunnable, ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 return false
             }
@@ -891,6 +910,7 @@ internal class NowBarOverlayView(
                 val dx = ev.rawX - downRawX
                 val dy = ev.rawY - downRawY
                 if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                    main.removeCallbacks(longPressExpandRunnable)
                     draggingAxis = if (abs(dx) > abs(dy) * 1.15f) 1 else 2
                     if (draggingAxis == 1 || (draggingAxis == 2 && (dy < 0f || cards.size > 1))) {
                         parent?.requestDisallowInterceptTouchEvent(true)
@@ -899,6 +919,7 @@ internal class NowBarOverlayView(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                main.removeCallbacks(longPressExpandRunnable)
                 if (gestureStartedInCard) {
                     pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
                 }
@@ -979,6 +1000,8 @@ internal class NowBarOverlayView(
                 downLocalX = ev.x
                 downLocalY = ev.y
                 draggingAxis = 0
+                longPressTriggered = false
+                main.removeCallbacks(longPressExpandRunnable)
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
                 gestureStartedInStackPeek = !gestureStartedInCard &&
                     cards.size > 1 &&
@@ -993,6 +1016,7 @@ internal class NowBarOverlayView(
                         return true
                     }
                     pillScaleSpring.animateTo(0.965f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
+                    main.postDelayed(longPressExpandRunnable, ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 return gestureStartedInCard || gestureStartedInStackPeek
             }
@@ -1002,6 +1026,7 @@ internal class NowBarOverlayView(
                 val dx = ev.rawX - downRawX
                 val dy = ev.rawY - downRawY
                 if (draggingAxis == 0 && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                    main.removeCallbacks(longPressExpandRunnable)
                     draggingAxis = if (abs(dx) > abs(dy) * 1.15f) 1 else 2
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
@@ -1016,16 +1041,17 @@ internal class NowBarOverlayView(
                         cardShell.alpha = 1f - frac * 0.55f
                     }
                 } else if (draggingAxis == 2) {
-                    val ty = (dy * 0.32f).coerceIn(-dp(30f), dp(20f))
+                    val ty = (dy * 0.34f).coerceIn(-dp(28f), dp(28f))
                     pillOffsetYSpring.snapTo(ty, notifyEnd = false)
                     if (cards.size > 1) {
-                        val frac = (abs(dy) / dp(44f)).coerceIn(0f, 1f)
+                        val frac = (abs(dy) / dp(40f)).coerceIn(0f, 1f)
                         updateStackDeckDragProgress(frac)
                     }
                 }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                main.removeCallbacks(longPressExpandRunnable)
                 val dx = ev.rawX - downRawX
                 val dy = ev.rawY - downRawY
                 val cancelled = ev.actionMasked == MotionEvent.ACTION_CANCEL
@@ -1036,8 +1062,17 @@ internal class NowBarOverlayView(
                 recycleVelocityTracker()
                 pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
 
+                if (longPressTriggered) {
+                    longPressTriggered = false
+                    gestureStartedInCard = false
+                    gestureStartedInStackPeek = false
+                    draggingAxis = 0
+                    return true
+                }
+
                 if (gestureStartedInStackPeek) {
                     if (!cancelled && abs(dx) <= touchSlop * 2f && abs(dy) <= touchSlop * 2f && cards.size > 1) {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         cycleCard(1, vertical = true)
                     }
                     gestureStartedInStackPeek = false
@@ -1049,7 +1084,12 @@ internal class NowBarOverlayView(
                 if (!cancelled && draggingAxis == 0 && abs(dx) <= touchSlop && abs(dy) <= touchSlop) {
                     val card = currentCard()
                     if (card?.kind == LockscreenNowBar.CardKind.MEDIA) {
-                        card.onContentTap?.invoke()
+                        // 多卡时点媒体卡左区展开全屏通知中心（含媒体大卡+所有分组通知）；单张媒体卡直接解锁开播放器
+                        if (cards.size > 1) {
+                            setFullscreenOpen(true, animate = true)
+                        } else {
+                            card.onContentTap?.invoke()
+                        }
                     } else if (cards.size > 1 && !activeCardRect.isEmpty) {
                         // 非媒体多卡选区点按：左 24% 选区上一卡 / 右 24% 选区下一卡 / 中间 52% 展开全屏通知中心
                         val relX = ((downLocalX - activeCardRect.left) / max(1f, activeCardRect.width())).coerceIn(0f, 1f)
@@ -1068,19 +1108,22 @@ internal class NowBarOverlayView(
                         setFullscreenOpen(true, animate = true)
                     }
                 } else if (!cancelled && draggingAxis == 1 && cards.size > 1 && (abs(dx) > dp(22f) || abs(vx) > 380f)) {
+                    // 左右对称翻页（左滑下一卡 / 右滑上一卡）
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     cycleCard(if (dx < 0f) 1 else -1, vertical = false)
                 } else if (!cancelled && draggingAxis == 1 && cards.size == 1 && abs(dx) > activeCardRect.width() * 0.28f) {
                     val dismissed = currentCard()
                     springResetPill(vx, vy)
                     if (dismissed != null) onDismissCard(dismissed.id)
-                } else if (!cancelled && draggingAxis == 2 && (dy < -dp(26f) || vy < -650f)) {
+                } else if (!cancelled && draggingAxis == 2 && cards.size > 1 && (abs(dy) > dp(20f) || abs(vy) > 380f)) {
+                    // 上下对称翻页（上滑下一卡 / 下滑上一卡）
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    cycleCard(if (dy < 0f) 1 else -1, vertical = true)
+                } else if (!cancelled && draggingAxis == 2 && cards.size == 1 && (dy < -dp(24f) || vy < -450f)) {
+                    // 单卡上滑展开全屏通知中心
                     springResetPill(0f, 0f)
                     val openVel = (-vy / max(dp(260f), height * 0.42f)).coerceIn(0f, 5f)
                     setFullscreenOpen(true, animate = true, initialVelocity = openVel)
-                } else if (!cancelled && draggingAxis == 2 && dy > dp(18f) && cards.size > 1) {
-                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    cycleCard(1, vertical = true)
                 } else {
                     springResetPill(vx, vy)
                 }
@@ -1137,7 +1180,7 @@ internal class NowBarOverlayView(
             pillOffsetXSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
             pillOffsetYSpring.snapTo(0f, notifyEnd = false)
         } else {
-            pillOffsetYSpring.snapTo(if (delta > 0) -dp(18f) else dp(18f), notifyEnd = false)
+            pillOffsetYSpring.snapTo(if (delta > 0) dp(18f) else -dp(18f), notifyEnd = false)
             pillOffsetYSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
             pillOffsetXSpring.snapTo(0f, notifyEnd = false)
         }
@@ -1296,8 +1339,9 @@ internal class NowBarOverlayView(
         val actionFg = lerpColor(0xCC000000.toInt(), 0xD9FFFFFF.toInt(), effDark)
         val headerBtnBg = lerpColor(0x16000000, 0x24FFFFFF, effDark)
 
-        // 顶部通知中心时钟与日期（自适应浅深色）
+        // 顶部通知中心时钟与日期（自适应浅深色，条数汇总组内全部通知）
         val now = Date()
+        val totalNotifCount = cards.sumOf { if (it.groupChildren.isNotEmpty()) it.groupChildren.size else 1 }
         grabHandleView.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(2f)
@@ -1305,7 +1349,7 @@ internal class NowBarOverlayView(
         }
         fullscreenClockText.text = clockFormat.format(now)
         fullscreenClockText.setTextColor(titleFg)
-        fullscreenDateText.text = "${dateFormat.format(now)} · ${cards.size} 条通知"
+        fullscreenDateText.text = "${dateFormat.format(now)} · $totalNotifCount 条通知"
         fullscreenDateText.setTextColor(bodyFg)
 
         fullscreenCloseBtn.setTextColor(titleFg)
@@ -1344,78 +1388,283 @@ internal class NowBarOverlayView(
         val cardRadius = miuiTokens.cardRadiusPx.coerceIn(dp(20f), dp(26f))
         val targetCardW = (width - fullscreenColumn.paddingLeft - fullscreenColumn.paddingRight).coerceAtLeast(dpInt(240f))
 
-        for ((idx, card) in cards.withIndex()) {
-            val redacted = config.privacyRedact && card.sensitive && deviceLocked
-            val shell = MiuiCardShellView(context, isStackPeek = false).apply {
-                setCornerRadius(cardRadius)
-                elevation = dp(5f)
-            }
-            fullscreenShells += shell
-            fullscreenCardItems += shell
+        var itemCount = 0
+        for (card in cards) {
+            val isGroup = card.groupChildren.size >= 2
+            val isExpandedGroup = isGroup && card.id in expandedGroupIds
 
-            val canSwipeDismiss = card.kind == LockscreenNowBar.CardKind.NOTIFICATION ||
-                card.kind == LockscreenNowBar.CardKind.LIVE_ISLAND
-
-            // HyperOS 4 通知卡片主行：padding 14dp/13dp/15dp/13dp
-            val cardRoot = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
-                setPadding(dpInt(14f), dpInt(13f), dpInt(15f), dpInt(13f))
-            }
-
-            // 左侧 38dp 应用图标（与 14dp 左边距 + 11dp 间距构成 HyperOS 精确 63dp 正文起位）
-            val iconSize = if (card.kind == LockscreenNowBar.CardKind.MEDIA) dpInt(46f) else dpInt(38f)
-            val leftIconHost = FrameLayout(context)
-            if (card.icon != null) {
-                val iv = ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(card.icon)
-                    outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(view: View, outline: Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, dp(10f))
-                        }
-                    }
-                    clipToOutline = true
+            if (isExpandedGroup) {
+                // 展开态同 App 分组：顶部分组标题栏（应用图标 + 应用名 + 条数 + 收起按钮）+ 逐条独立通知卡
+                val groupHeader = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dpInt(8f), dpInt(4f), dpInt(4f), dpInt(4f))
                 }
-                leftIconHost.addView(iv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                if (card.icon != null) {
+                    val gIcon = ImageView(context).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        setImageBitmap(card.icon)
+                        outlineProvider = object : ViewOutlineProvider() {
+                            override fun getOutline(view: View, outline: Outline) {
+                                outline.setRoundRect(0, 0, view.width, view.height, dp(5f))
+                            }
+                        }
+                        clipToOutline = true
+                    }
+                    groupHeader.addView(
+                        gIcon,
+                        LinearLayout.LayoutParams(dpInt(18f), dpInt(18f)).apply { marginEnd = dpInt(6f) },
+                    )
+                }
+                val gTitle = TextView(context).apply {
+                    text = "${card.sourceAppName.ifBlank { card.title }} · ${card.groupChildren.size} 条"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(bodyFg)
+                    includeFontPadding = false
+                }
+                val collapseBtn = TextView(context).apply {
+                    text = "收起 ▴"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(titleFg)
+                    includeFontPadding = false
+                    setPadding(dpInt(10f), dpInt(4f), dpInt(10f), dpInt(4f))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(12f)
+                        setColor(headerBtnBg)
+                    }
+                    setOnClickListener {
+                        expandedGroupIds.remove(card.id)
+                        rebuildFullscreenCards()
+                    }
+                }
+                groupHeader.addView(gTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                groupHeader.addView(collapseBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+                fullscreenListContainer.addView(
+                    groupHeader,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        if (itemCount > 0) topMargin = dpInt(10f)
+                    },
+                )
+                fullscreenCardItems += groupHeader
+                itemCount++
+
+                for (child in card.groupChildren) {
+                    val childShell = buildFullscreenCardShell(
+                        card = child,
+                        titleFg = titleFg,
+                        bodyFg = bodyFg,
+                        timeFg = timeFg,
+                        actionBg = actionBg,
+                        actionFg = actionFg,
+                        effDark = effDark,
+                        cardRadius = cardRadius,
+                        targetCardW = targetCardW,
+                        groupBadgeText = null,
+                        onTapOverride = null,
+                    )
+                    fullscreenShells += childShell
+                    fullscreenCardItems += childShell
+                    fullscreenListContainer.addView(
+                        childShell,
+                        LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = dpInt(6f)
+                        },
+                    )
+                    itemCount++
+                }
+            } else if (isGroup) {
+                // 折叠态同 App 分组卡：底部露出一层 HyperOS 堆叠影卡 + 右上「N ▾」徽标，点按原地展开全部子通知
+                val groupWrapper = FrameLayout(context).apply {
+                    clipChildren = false
+                    clipToPadding = false
+                }
+                val peekBack = MiuiCardShellView(context, isStackPeek = true).apply {
+                    setCornerRadius((cardRadius - dp(3f)).coerceAtLeast(dp(16f)))
+                    alpha = 0.72f
+                }
+                peekBack.updateSurface(
+                    material = config.material,
+                    darkProgress = systemDarkProgress,
+                    doze = dozeAmount,
+                    fullReset = true,
+                    shadowAlphaScale = 0.35f,
+                    nativeColor1 = nativeBlendColor1,
+                    nativeMode1 = nativeBlendMode1,
+                    nativeColor2 = nativeBlendColor2,
+                    nativeMode2 = nativeBlendMode2,
+                    nativeGlassParams = nativeGlassParams,
+                )
+                fullscreenShells += peekBack
+                groupWrapper.addView(
+                    peekBack,
+                    LayoutParams(LayoutParams.MATCH_PARENT, dpInt(28f), Gravity.BOTTOM).apply {
+                        leftMargin = dpInt(11f)
+                        rightMargin = dpInt(11f)
+                    },
+                )
+
+                val topShell = buildFullscreenCardShell(
+                    card = card,
+                    titleFg = titleFg,
+                    bodyFg = bodyFg,
+                    timeFg = timeFg,
+                    actionBg = actionBg,
+                    actionFg = actionFg,
+                    effDark = effDark,
+                    cardRadius = cardRadius,
+                    targetCardW = targetCardW,
+                    groupBadgeText = "${card.groupChildren.size} ▾",
+                    onTapOverride = {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        expandedGroupIds.add(card.id)
+                        rebuildFullscreenCards()
+                    },
+                )
+                fullscreenShells += topShell
+                groupWrapper.addView(
+                    topShell,
+                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dpInt(7f)
+                    },
+                )
+                fullscreenCardItems += groupWrapper
+                fullscreenListContainer.addView(
+                    groupWrapper,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        if (itemCount > 0) topMargin = dpInt(8f)
+                    },
+                )
+                itemCount++
             } else {
-                val dot = AccentGlyphView(context).apply { setStyle(card.kind, card.accentColor) }
-                leftIconHost.addView(dot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                val shell = buildFullscreenCardShell(
+                    card = card,
+                    titleFg = titleFg,
+                    bodyFg = bodyFg,
+                    timeFg = timeFg,
+                    actionBg = actionBg,
+                    actionFg = actionFg,
+                    effDark = effDark,
+                    cardRadius = cardRadius,
+                    targetCardW = targetCardW,
+                    groupBadgeText = null,
+                    onTapOverride = null,
+                )
+                fullscreenShells += shell
+                fullscreenCardItems += shell
+                fullscreenListContainer.addView(
+                    shell,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        if (itemCount > 0) topMargin = dpInt(8f)
+                    },
+                )
+                itemCount++
             }
-            cardRoot.addView(
-                leftIconHost,
-                LinearLayout.LayoutParams(iconSize, iconSize).apply {
-                    marginEnd = dpInt(11f)
-                    topMargin = dpInt(1f)
+        }
+    }
+
+    private fun buildFullscreenCardShell(
+        card: NowBarCard,
+        titleFg: Int,
+        bodyFg: Int,
+        timeFg: Int,
+        actionBg: Int,
+        actionFg: Int,
+        effDark: Float,
+        cardRadius: Float,
+        targetCardW: Int,
+        groupBadgeText: String?,
+        onTapOverride: (() -> Unit)?,
+    ): MiuiCardShellView {
+        val redacted = config.privacyRedact && card.sensitive && deviceLocked
+        val shell = MiuiCardShellView(context, isStackPeek = false).apply {
+            setCornerRadius(cardRadius)
+            elevation = dp(5f)
+        }
+        val canSwipeDismiss = card.kind == LockscreenNowBar.CardKind.NOTIFICATION ||
+            card.kind == LockscreenNowBar.CardKind.LIVE_ISLAND
+
+        // HyperOS 4 通知卡片主行：padding 14dp/13dp/15dp/13dp
+        val cardRoot = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            setPadding(dpInt(14f), dpInt(13f), dpInt(15f), dpInt(13f))
+        }
+
+        // 左侧 38dp 应用图标（与 14dp 左边距 + 11dp 间距构成 HyperOS 精确 63dp 正文起位）
+        val iconSize = if (card.kind == LockscreenNowBar.CardKind.MEDIA) dpInt(46f) else dpInt(38f)
+        val leftIconHost = FrameLayout(context)
+        if (card.icon != null) {
+            val iv = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(card.icon)
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(10f))
+                    }
+                }
+                clipToOutline = true
+            }
+            leftIconHost.addView(iv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        } else {
+            val dot = AccentGlyphView(context).apply { setStyle(card.kind, card.accentColor) }
+            leftIconHost.addView(dot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        cardRoot.addView(
+            leftIconHost,
+            LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                marginEnd = dpInt(11f)
+                topMargin = dpInt(1f)
+            },
+        )
+
+        val mainCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleText = if (redacted) {
+            card.sourceAppName.takeIf { it.isNotBlank() } ?: "敏感通知"
+        } else {
+            card.title.ifBlank { card.sourceAppName.ifBlank { "实时活动" } }
+        }
+        val titleTv = TextView(context).apply {
+            text = titleText
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(titleFg)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+        }
+        titleRow.addView(titleTv, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+
+        if (groupBadgeText != null) {
+            val groupPill = TextView(context).apply {
+                text = groupBadgeText
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(actionFg)
+                includeFontPadding = false
+                setPadding(dpInt(8f), dpInt(2.5f), dpInt(8f), dpInt(2.5f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(10f)
+                    setColor(actionBg)
+                }
+            }
+            titleRow.addView(
+                groupPill,
+                LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dpInt(6f)
                 },
             )
-
-            // 正文主列（mMainColumn）
-            val mainCol = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-
-            // 第一行：15sp 标题 + 12sp 右上相对时间（对标 MiuiNotificationTemplateViewWrapper.mTitle + mTimeLine1）
-            val titleRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val titleText = if (redacted) {
-                card.sourceAppName.takeIf { it.isNotBlank() } ?: "敏感通知"
-            } else {
-                card.title.ifBlank { card.sourceAppName.ifBlank { "实时活动" } }
-            }
-            val titleTv = TextView(context).apply {
-                text = titleText
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(titleFg)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                includeFontPadding = false
-            }
-            titleRow.addView(titleTv, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-
+        } else {
             val metaLabel = when (card.kind) {
                 LockscreenNowBar.CardKind.CHARGING,
                 LockscreenNowBar.CardKind.CHARGING_PULSE -> card.badgeText.orEmpty()
@@ -1457,230 +1706,219 @@ internal class NowBarOverlayView(
                     },
                 )
             }
-            mainCol.addView(titleRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        mainCol.addView(titleRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-            // 正文区 + 可选右侧联系人头像（mRightIcon）
-            val bodyAndAvatarRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
+        val bodyAndAvatarRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        val bodyText = when {
+            redacted -> "包含验证码等敏感信息，解锁后查看"
+            card.fullBody.isNotBlank() -> card.fullBody
+            else -> card.subtitle
+        }
+        if (bodyText.isNotBlank()) {
+            val bodyTv = TextView(context).apply {
+                text = bodyText
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+                typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                setTextColor(bodyFg)
+                setLineSpacing(dp(2.5f), 1f)
+                maxLines = if (groupBadgeText != null) 4 else 10
+                ellipsize = TextUtils.TruncateAt.END
+                includeFontPadding = false
             }
-            val bodyText = when {
-                redacted -> "包含验证码等敏感信息，解锁后查看"
-                card.fullBody.isNotBlank() -> card.fullBody
-                else -> card.subtitle
-            }
-            if (bodyText.isNotBlank()) {
-                val bodyTv = TextView(context).apply {
-                    text = bodyText
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
-                    typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-                    setTextColor(bodyFg)
-                    setLineSpacing(dp(2.5f), 1f)
-                    maxLines = 10
-                    ellipsize = TextUtils.TruncateAt.END
-                    includeFontPadding = false
-                }
-                bodyAndAvatarRow.addView(bodyTv, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            }
+            bodyAndAvatarRow.addView(bodyTv, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        }
 
-            if (!redacted && card.rightIcon != null && card.kind == LockscreenNowBar.CardKind.NOTIFICATION) {
-                val avatarIv = ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(card.rightIcon)
-                    outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(view: View, outline: Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, dp(10f))
-                        }
+        if (!redacted && groupBadgeText == null && card.rightIcon != null && card.kind == LockscreenNowBar.CardKind.NOTIFICATION) {
+            val avatarIv = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(card.rightIcon)
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(10f))
                     }
-                    clipToOutline = true
                 }
-                bodyAndAvatarRow.addView(
-                    avatarIv,
-                    LinearLayout.LayoutParams(dpInt(38f), dpInt(38f)).apply {
-                        marginStart = dpInt(10f)
-                        topMargin = dpInt(2f)
-                    },
-                )
+                clipToOutline = true
             }
-            if (bodyAndAvatarRow.childCount > 0) {
-                mainCol.addView(
-                    bodyAndAvatarRow,
-                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dpInt(4f)
-                    },
-                )
-            }
-
-            // BigPictureStyle 大图预览（notification_big_picture_max_height = 145dp）
-            if (!redacted && card.bigPicture != null) {
-                val picIv = ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(card.bigPicture)
-                    outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(view: View, outline: Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, dp(14f))
-                        }
-                    }
-                    clipToOutline = true
-                }
-                mainCol.addView(
-                    picIv,
-                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dpInt(145f)).apply {
-                        topMargin = dpInt(9f)
-                    },
-                )
-            }
-
-            // 媒体进度条与三键 / 充电信息胶囊 / 通知 29dp 原生操作按钮行
-            if (card.kind == LockscreenNowBar.CardKind.MEDIA && card.actions.isNotEmpty()) {
-                if (card.progress != null) {
-                    val progBar = ProgressBarStripView(context).apply {
-                        setProgress(card.progress, card.accentColor, actionBg)
-                    }
-                    mainCol.addView(
-                        progBar,
-                        LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dpInt(4f)).apply {
-                            topMargin = dpInt(10f)
-                        },
-                    )
-                }
-                val ctrlRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                val prevAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.PREV }
-                val toggleAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.PLAY || it.iconKind == NowBarIconKind.PAUSE }
-                val nextAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.NEXT }
-                val pBtn = MediaControlButtonView(context, NowBarIconKind.PREV, showCircleBg = false).apply {
-                    setColors(Color.TRANSPARENT, titleFg)
-                    setOnClickListener { prevAct?.onClick?.invoke() }
-                }
-                val tBtn = MediaControlButtonView(
-                    context,
-                    if (card.isPlaying) NowBarIconKind.PAUSE else NowBarIconKind.PLAY,
-                    showCircleBg = true,
-                ).apply {
-                    setColors(actionBg, titleFg)
-                    setOnClickListener { toggleAct?.onClick?.invoke() }
-                }
-                val nBtn = MediaControlButtonView(context, NowBarIconKind.NEXT, showCircleBg = false).apply {
-                    setColors(Color.TRANSPARENT, titleFg)
-                    setOnClickListener { nextAct?.onClick?.invoke() }
-                }
-                ctrlRow.addView(pBtn, LinearLayout.LayoutParams(dpInt(34f), dpInt(34f)))
-                ctrlRow.addView(
-                    tBtn,
-                    LinearLayout.LayoutParams(dpInt(36f), dpInt(36f)).apply {
-                        marginStart = dpInt(10f)
-                        marginEnd = dpInt(10f)
-                    },
-                )
-                ctrlRow.addView(nBtn, LinearLayout.LayoutParams(dpInt(34f), dpInt(34f)))
-                mainCol.addView(
-                    ctrlRow,
-                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dpInt(8f)
-                    },
-                )
-            } else if (card.detailChips.isNotEmpty()) {
-                val chipRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                }
-                for ((cIdx, chip) in card.detailChips.take(2).withIndex()) {
-                    val chipTv = TextView(context).apply {
-                        text = chip
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                        setTextColor(actionFg)
-                        gravity = Gravity.CENTER
-                        setPadding(dpInt(11f), 0, dpInt(11f), 0)
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.RECTANGLE
-                            cornerRadius = dp(13f)
-                            setColor(actionBg)
-                        }
-                    }
-                    chipRow.addView(
-                        chipTv,
-                        LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dpInt(26f)).apply {
-                            if (cIdx > 0) marginStart = dpInt(8f)
-                        },
-                    )
-                }
-                mainCol.addView(
-                    chipRow,
-                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dpInt(8f)
-                    },
-                )
-            } else if (!redacted && card.actions.isNotEmpty()) {
-                // notification_action_list_height = 29dp, notification_action_spacing = 12dp, text = 13sp
-                val actRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                }
-                for ((aIdx, act) in card.actions.take(3).withIndex()) {
-                    val actBtn = TextView(context).apply {
-                        text = act.label
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                        setTextColor(actionFg)
-                        gravity = Gravity.CENTER
-                        setPadding(dpInt(13f), 0, dpInt(13f), 0)
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.RECTANGLE
-                            cornerRadius = dp(14.5f)
-                            setColor(actionBg)
-                        }
-                        setOnClickListener { act.onClick.invoke() }
-                    }
-                    actRow.addView(
-                        actBtn,
-                        LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dpInt(29f)).apply {
-                            if (aIdx > 0) marginStart = dpInt(12f)
-                        },
-                    )
-                }
-                mainCol.addView(
-                    actRow,
-                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dpInt(9f)
-                    },
-                )
-            }
-
-            cardRoot.addView(mainCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            shell.addView(cardRoot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-
-            // 原生通知中心手势：单卡点按解锁打开 + 单卡左右横滑消除
-            attachNotificationCardGestures(
-                shell = shell,
-                card = card,
-                allowSwipeDismiss = canSwipeDismiss,
-            )
-
-            shell.updateSurface(
-                material = config.material,
-                darkProgress = systemDarkProgress,
-                doze = dozeAmount,
-                fullReset = true,
-                shadowAlphaScale = 0.85f,
-                nativeColor1 = nativeBlendColor1,
-                nativeMode1 = nativeBlendMode1,
-                nativeColor2 = nativeBlendColor2,
-                nativeMode2 = nativeBlendMode2,
-                nativeGlassParams = nativeGlassParams,
-            )
-            shell.updateSdfSize(targetCardW.toFloat(), dp(92f))
-
-            // notification_divider_height = 8dp
-            fullscreenListContainer.addView(
-                shell,
-                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    if (idx > 0) topMargin = dpInt(8f)
+            bodyAndAvatarRow.addView(
+                avatarIv,
+                LinearLayout.LayoutParams(dpInt(38f), dpInt(38f)).apply {
+                    marginStart = dpInt(10f)
+                    topMargin = dpInt(2f)
                 },
             )
         }
+        if (bodyAndAvatarRow.childCount > 0) {
+            mainCol.addView(
+                bodyAndAvatarRow,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dpInt(4f)
+                },
+            )
+        }
+
+        if (!redacted && groupBadgeText == null && card.bigPicture != null) {
+            val picIv = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(card.bigPicture)
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(14f))
+                    }
+                }
+                clipToOutline = true
+            }
+            mainCol.addView(
+                picIv,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dpInt(145f)).apply {
+                    topMargin = dpInt(9f)
+                },
+            )
+        }
+
+        if (card.kind == LockscreenNowBar.CardKind.MEDIA && card.actions.isNotEmpty()) {
+            if (card.progress != null) {
+                val progBar = ProgressBarStripView(context).apply {
+                    setProgress(card.progress, card.accentColor, actionBg)
+                }
+                mainCol.addView(
+                    progBar,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dpInt(4f)).apply {
+                        topMargin = dpInt(10f)
+                    },
+                )
+            }
+            val ctrlRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val prevAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.PREV }
+            val toggleAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.PLAY || it.iconKind == NowBarIconKind.PAUSE }
+            val nextAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.NEXT }
+            val pBtn = MediaControlButtonView(context, NowBarIconKind.PREV, showCircleBg = false).apply {
+                setColors(Color.TRANSPARENT, titleFg)
+                setOnClickListener { prevAct?.onClick?.invoke() }
+            }
+            val tBtn = MediaControlButtonView(
+                context,
+                if (card.isPlaying) NowBarIconKind.PAUSE else NowBarIconKind.PLAY,
+                showCircleBg = true,
+            ).apply {
+                setColors(actionBg, titleFg)
+                setOnClickListener { toggleAct?.onClick?.invoke() }
+            }
+            val nBtn = MediaControlButtonView(context, NowBarIconKind.NEXT, showCircleBg = false).apply {
+                setColors(Color.TRANSPARENT, titleFg)
+                setOnClickListener { nextAct?.onClick?.invoke() }
+            }
+            ctrlRow.addView(pBtn, LinearLayout.LayoutParams(dpInt(34f), dpInt(34f)))
+            ctrlRow.addView(
+                tBtn,
+                LinearLayout.LayoutParams(dpInt(36f), dpInt(36f)).apply {
+                    marginStart = dpInt(10f)
+                    marginEnd = dpInt(10f)
+                },
+            )
+            ctrlRow.addView(nBtn, LinearLayout.LayoutParams(dpInt(34f), dpInt(34f)))
+            mainCol.addView(
+                ctrlRow,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dpInt(8f)
+                },
+            )
+        } else if (card.detailChips.isNotEmpty()) {
+            val chipRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            for ((cIdx, chip) in card.detailChips.take(2).withIndex()) {
+                val chipTv = TextView(context).apply {
+                    text = chip
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(actionFg)
+                    gravity = Gravity.CENTER
+                    setPadding(dpInt(11f), 0, dpInt(11f), 0)
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(13f)
+                        setColor(actionBg)
+                    }
+                }
+                chipRow.addView(
+                    chipTv,
+                    LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dpInt(26f)).apply {
+                        if (cIdx > 0) marginStart = dpInt(8f)
+                    },
+                )
+            }
+            mainCol.addView(
+                chipRow,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dpInt(8f)
+                },
+            )
+        } else if (!redacted && groupBadgeText == null && card.actions.isNotEmpty()) {
+            val actRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            }
+            for ((aIdx, act) in card.actions.take(3).withIndex()) {
+                val actBtn = TextView(context).apply {
+                    text = act.label
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(actionFg)
+                    gravity = Gravity.CENTER
+                    setPadding(dpInt(13f), 0, dpInt(13f), 0)
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(14.5f)
+                        setColor(actionBg)
+                    }
+                    setOnClickListener { act.onClick.invoke() }
+                }
+                actRow.addView(
+                    actBtn,
+                    LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dpInt(29f)).apply {
+                        if (aIdx > 0) marginStart = dpInt(12f)
+                    },
+                )
+            }
+            mainCol.addView(
+                actRow,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dpInt(9f)
+                },
+            )
+        }
+
+        cardRoot.addView(mainCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        shell.addView(cardRoot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        attachNotificationCardGestures(
+            shell = shell,
+            card = card,
+            allowSwipeDismiss = canSwipeDismiss,
+            onTapOverride = onTapOverride,
+        )
+
+        shell.updateSurface(
+            material = config.material,
+            darkProgress = systemDarkProgress,
+            doze = dozeAmount,
+            fullReset = true,
+            shadowAlphaScale = 0.85f,
+            nativeColor1 = nativeBlendColor1,
+            nativeMode1 = nativeBlendMode1,
+            nativeColor2 = nativeBlendColor2,
+            nativeMode2 = nativeBlendMode2,
+            nativeGlassParams = nativeGlassParams,
+        )
+        shell.updateSdfSize(targetCardW.toFloat(), dp(92f))
+        return shell
     }
 
     /**
@@ -1690,6 +1928,7 @@ internal class NowBarOverlayView(
         shell: MiuiCardShellView,
         card: NowBarCard,
         allowSwipeDismiss: Boolean,
+        onTapOverride: (() -> Unit)? = null,
     ) {
         var startX = 0f
         var startY = 0f
@@ -1762,10 +2001,14 @@ internal class NowBarOverlayView(
                         }
                         true
                     } else if (!cancelled && abs(dx) <= touchSlop && abs(dy) <= touchSlop) {
-                        val tap = card.onContentTap
-                        if (tap != null) {
-                            closeFullscreenImmediate()
-                            tap.invoke()
+                        if (onTapOverride != null) {
+                            onTapOverride.invoke()
+                        } else {
+                            val tap = card.onContentTap
+                            if (tap != null) {
+                                closeFullscreenImmediate()
+                                tap.invoke()
+                            }
                         }
                         true
                     } else {
