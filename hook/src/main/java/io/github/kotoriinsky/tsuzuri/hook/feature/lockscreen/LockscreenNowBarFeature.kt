@@ -1176,6 +1176,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val progress = if (prog >= 0 && progMax > 0) (prog.toFloat() / progMax.toFloat()).coerceIn(0f, 1f) else null
 
         val iconBitmap = loadAppIconBitmap(targetPkg, 112)
+        val rightAvatarBitmap = extractNotificationLargeIcon(n, hostContext)
+        val bigPictureBitmap = extractNotificationBigPicture(extras, hostContext)
 
         val actions = n.actions?.take(2)?.mapNotNull { act ->
             val label = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -1203,6 +1205,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             badgeText = extras.getCharSequence("android.shortCriticalText")?.toString()?.take(8),
             accentColor = accent,
             icon = iconBitmap,
+            rightIcon = rightAvatarBitmap,
+            bigPicture = bigPictureBitmap,
             sensitive = sensitive,
             progress = progress,
             chronometerBase = chronoBase,
@@ -1459,6 +1463,34 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val nw = (src.width * ratio).toInt().coerceAtLeast(1)
         val nh = (src.height * ratio).toInt().coerceAtLeast(1)
         return Bitmap.createScaledBitmap(src, nw, nh, true)
+    }
+
+    /** 提取通知右侧大图标/联系人头像（对标 `MiuiNotificationTemplateViewWrapper.mRightIcon`）。 */
+    private fun extractNotificationLargeIcon(n: Notification, ctx: Context?): Bitmap? {
+        ctx ?: return null
+        return runCatching {
+            val icon = n.getLargeIcon() ?: return@runCatching null
+            val d = icon.loadDrawable(ctx) ?: return@runCatching null
+            drawableToBitmap(d, 128)
+        }.getOrNull()
+    }
+
+    /** 提取 BigPictureStyle 通知大图预览（限制最大边 720px，防止 SystemUI 内存膨胀）。 */
+    private fun extractNotificationBigPicture(extras: Bundle, ctx: Context?): Bitmap? {
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val bmp = extras.getParcelable<Bitmap>(Notification.EXTRA_PICTURE)
+            if (bmp != null && !bmp.isRecycled) {
+                return@runCatching scaleBitmap(bmp, 720)
+            }
+            if (ctx != null) {
+                @Suppress("DEPRECATION")
+                val icon = extras.getParcelable<android.graphics.drawable.Icon>(Notification.EXTRA_PICTURE_ICON)
+                val d = icon?.loadDrawable(ctx)
+                if (d != null) return@runCatching drawableToBitmap(d, 720)
+            }
+            null
+        }.getOrNull()
     }
 
     /** 轻量采样专辑封面 / 应用图标的饱和主色，用于 One UI 氛围微光。 */
