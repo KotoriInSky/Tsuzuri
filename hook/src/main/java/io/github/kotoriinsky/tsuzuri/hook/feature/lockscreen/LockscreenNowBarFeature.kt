@@ -42,6 +42,7 @@ import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
 
 /**
  * 锁屏实时窗（One UI 7/8 交互 + 小米原生深浅色/全屏息屏同步，SystemUI 侧，[Catalog.LOCKSCREEN_NOWBAR]）。
@@ -91,6 +92,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     @Volatile private var fullAodControllerRef: WeakReference<Any>? = null
     @Volatile private var fullAodCallbackHandle: LockscreenCompat.FullAodCallbackHandle? = null
     @Volatile private var activeNotificationsSeeded = false
+    @Volatile private var focusNotificationsSeeded = false
 
     // ── 小米原生深浅色与全屏息屏过渡状态 ───────────────────────────────────
     @Volatile private var systemDarkMode: Boolean = true
@@ -144,6 +146,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val missing = ArrayList<String>()
         hookKeyguardBottomArea(ctx, missing)
         hookNotificationListener(ctx, missing)
+        hookFocusCoordinator(ctx)
         hookNativeLockscreenNotificationHide(ctx, missing)
         hookNativeThemeAndFullAod(ctx, missing)
 
@@ -184,6 +187,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         dismissedIds.clear()
         notifListenerRef = null
         activeNotificationsSeeded = false
+        focusNotificationsSeeded = false
         cachedShortcuts = null
         fullAodActive = false
         fullAodAnimating = false
@@ -977,6 +981,107 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         syncToView()
     }
 
+    /**
+     * 挂载 HyperOS 4 `FocusCoordinator` 监听全部超级岛 / 焦点通知（含 `show_notification=false`
+     * 及 `miui.focus.rv` 自定义超级岛），并在热重载后立刻从 `mFocusNotifications` 补种活跃岛。
+     */
+    private fun hookFocusCoordinator(ctx: HookContext) {
+        val listenerCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_FOCUS_COORDINATOR_LISTENER)
+        if (listenerCls != null) {
+            val onAdded = listenerCls.declaredMethods.firstOrNull {
+                it.name == "onEntryAdded" && it.parameterTypes.size == 1
+            }
+            if (onAdded != null) {
+                track(ctx.module.hook(onAdded).intercept { chain ->
+                    val res = chain.proceed()
+                    runCatching {
+                        seedFocusCoordinatorIfNeeded(LockscreenCompat.getField(chain.thisObject, "this\$0"))
+                        val entry = chain.getArg(0)
+                        val sbn = LockscreenCompat.getField(entry, "mSbn") as? StatusBarNotification
+                        if (sbn != null && isFocusOrIslandNotification(sbn)) {
+                            onNotificationPosted(sbn, rankingMap = null, isNewEvent = true)
+                        }
+                    }
+                    res
+                })
+            }
+
+            val onUpdated = listenerCls.declaredMethods.firstOrNull {
+                it.name == "onEntryUpdated" && it.parameterTypes.size >= 1
+            }
+            if (onUpdated != null) {
+                track(ctx.module.hook(onUpdated).intercept { chain ->
+                    val res = chain.proceed()
+                    runCatching {
+                        seedFocusCoordinatorIfNeeded(LockscreenCompat.getField(chain.thisObject, "this\$0"))
+                        val entry = chain.getArg(0)
+                        val sbn = LockscreenCompat.getField(entry, "mSbn") as? StatusBarNotification
+                        if (sbn != null && isFocusOrIslandNotification(sbn)) {
+                            onNotificationPosted(sbn, rankingMap = null, isNewEvent = false)
+                        }
+                    }
+                    res
+                })
+            }
+
+            val onRemoved = listenerCls.declaredMethods.firstOrNull {
+                it.name == "onEntryRemoved" && it.parameterTypes.size >= 1
+            }
+            if (onRemoved != null) {
+                track(ctx.module.hook(onRemoved).intercept { chain ->
+                    val res = chain.proceed()
+                    runCatching {
+                        val entry = chain.getArg(0)
+                        val sbn = LockscreenCompat.getField(entry, "mSbn") as? StatusBarNotification
+                        if (sbn != null) onNotificationRemoved(sbn)
+                    }
+                    res
+                })
+            }
+        }
+
+        val beforeFilterCls = LockscreenCompat.loadClassOrNull(
+            ctx.classLoader,
+            LockscreenCompat.CLS_FOCUS_COORDINATOR_BEFORE_FILTER,
+        )
+        val beforeFilter = beforeFilterCls?.declaredMethods?.firstOrNull {
+            it.name == "onBeforeFinalizeFilter" && it.parameterTypes.size == 1
+        }
+        if (beforeFilter != null) {
+            track(ctx.module.hook(beforeFilter).intercept { chain ->
+                val res = chain.proceed()
+                if (!focusNotificationsSeeded) {
+                    runCatching {
+                        seedFocusCoordinatorIfNeeded(LockscreenCompat.getField(chain.thisObject, "this\$0"))
+                    }
+                }
+                res
+            })
+        }
+    }
+
+    private fun seedFocusCoordinatorIfNeeded(coordinator: Any?) {
+        if (coordinator == null || focusNotificationsSeeded) return
+        val map = LockscreenCompat.getField(coordinator, "mFocusNotifications") as? Map<*, *> ?: return
+        focusNotificationsSeeded = true
+        for (entry in map.values) {
+            val sbn = LockscreenCompat.getField(entry, "mSbn") as? StatusBarNotification ?: continue
+            runCatching { onNotificationPosted(sbn, rankingMap = null, isNewEvent = false) }
+        }
+        main.post { syncToView() }
+    }
+
+    private fun isFocusOrIslandNotification(sbn: StatusBarNotification): Boolean {
+        val n = sbn.notification ?: return false
+        val extras = n.extras ?: Bundle.EMPTY
+        return !extras.getString("miui.focus.param").isNullOrBlank() ||
+            !extras.getString("miui.focus.param.custom").isNullOrBlank() ||
+            extras.containsKey("miui.focus.rv") ||
+            (n.flags and FLAG_PROMOTED_ONGOING) != 0 ||
+            !extras.getCharSequence("android.shortCriticalText").isNullOrBlank() ||
+            (sbn.packageName == PasscodeIsland.SYSTEM_UI_PACKAGE && n.channelId?.startsWith("tsuzuri_") == true)
+    }
+
     private fun onNotificationPosted(
         sbn: StatusBarNotification?,
         rankingMap: NotificationListenerService.RankingMap?,
@@ -994,7 +1099,9 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
                 extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
             )
-        val isFocusIsland = !extras.getString("miui.focus.param").isNullOrBlank()
+        val isFocusIsland = !extras.getString("miui.focus.param").isNullOrBlank() ||
+            !extras.getString("miui.focus.param.custom").isNullOrBlank() ||
+            extras.containsKey("miui.focus.rv")
         val isPromoted = (n.flags and FLAG_PROMOTED_ONGOING) != 0 ||
             !extras.getCharSequence("android.shortCriticalText").isNullOrBlank()
         val isTsuzuriIsland = pkg == PasscodeIsland.SYSTEM_UI_PACKAGE &&
@@ -1019,11 +1126,26 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
 
         val targetPkg = extras.getString("miui.targetPkg")?.takeIf { it.isNotBlank() } ?: pkg
         val appLabel = resolveAppLabel(targetPkg)
-        val title = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val focusPayload = if (kind == LockscreenNowBar.CardKind.LIVE_ISLAND) {
+            parseFocusIslandPayload(extras)
+        } else {
+            null
+        }
+
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
             ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val rawBody = extractNotificationBody(extras)
+        val rawFullBody = extractFullNotificationBody(extras, fallback = rawBody)
+
+        val title = focusPayload?.title?.takeIf { it.isNotBlank() }
+            ?: rawTitle
             ?: appLabel
-        val body = extractNotificationBody(extras)
-        val fullBody = extractFullNotificationBody(extras, fallback = body)
+        val body = focusPayload?.body?.takeIf { it.isNotBlank() && it != title }
+            ?: rawBody.takeIf { it.isNotBlank() && it != title }
+            ?: focusPayload?.secondary?.takeIf { it.isNotBlank() && it != title }
+            ?: ""
+        val fullBody = focusPayload?.fullBody?.takeIf { it.isNotBlank() }
+            ?: rawFullBody.ifBlank { body }
 
         // Android 普通应用默认 visibility == VISIBILITY_PRIVATE(0)，不能一刀切脱敏；
         // 仅对显式 VISIBILITY_SECRET 或包含验证码/动态密码/OTP 的通知做隐私脱敏。
@@ -1039,19 +1161,26 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
 
         val prog = extras.getInt(Notification.EXTRA_PROGRESS, -1)
         val progMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
-        val progress = if (prog >= 0 && progMax > 0) (prog.toFloat() / progMax.toFloat()).coerceIn(0f, 1f) else null
+        val progress = focusPayload?.progress
+            ?: if (prog >= 0 && progMax > 0) (prog.toFloat() / progMax.toFloat()).coerceIn(0f, 1f) else null
 
-        val iconBitmap = loadAppIconBitmap(targetPkg, 112)
+        val focusPicBitmap = if (kind == LockscreenNowBar.CardKind.LIVE_ISLAND) {
+            extractFocusIslandIcon(extras, hostContext)
+        } else {
+            null
+        }
+        val iconBitmap = if (focusPicBitmap != null && (targetPkg == PasscodeIsland.SYSTEM_UI_PACKAGE || targetPkg == "io.github.kotoriinsky.tsuzuri")) {
+            focusPicBitmap
+        } else {
+            loadAppIconBitmap(targetPkg, 112) ?: focusPicBitmap
+        }
         val rightAvatarBitmap = extractNotificationLargeIcon(n, hostContext)
         val bigPictureBitmap = extractNotificationBigPicture(extras, hostContext)
 
-        val actions = n.actions?.take(2)?.mapNotNull { act ->
-            val label = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            val pi: PendingIntent? = act.actionIntent
-            NowBarAction(label = label, iconKind = NowBarIconKind.TEXT) {
-                runCatching { pi?.send() }
-            }
-        }.orEmpty()
+        val actions = extractNotificationAndFocusActions(n, extras)
+
+        val badgeText = focusPayload?.badge?.takeIf { it.isNotBlank() && it != title }?.take(10)
+            ?: extras.getCharSequence("android.shortCriticalText")?.toString()?.trim()?.takeIf { it.isNotBlank() }?.take(10)
 
         val accent = when (kind) {
             LockscreenNowBar.CardKind.TIMER_RECORDER -> Color.parseColor("#F59E0B")
@@ -1069,7 +1198,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             subtitle = body,
             fullBody = fullBody,
             sourceAppName = appLabel,
-            badgeText = extras.getCharSequence("android.shortCriticalText")?.toString()?.take(8),
+            badgeText = badgeText,
             accentColor = accent,
             icon = iconBitmap,
             rightIcon = rightAvatarBitmap,
@@ -1142,6 +1271,140 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         if (!lines.isNullOrEmpty()) return lines.joinToString("\n")
 
         return fallback
+    }
+
+    private data class FocusIslandPayload(
+        val title: String?,
+        val body: String?,
+        val secondary: String?,
+        val fullBody: String?,
+        val badge: String?,
+        val progress: Float?,
+    )
+
+    /**
+     * 解析 HyperOS 4 超级岛 `miui.focus.param`（含 `param_v2`）与 `miui.focus.param.custom`（扁平 JSON），
+     * 提取主标题、副正文、右侧高亮角标（取餐码/到达时间/状态）与进度比例。
+     */
+    private fun parseFocusIslandPayload(extras: Bundle): FocusIslandPayload? {
+        val rawCustom = extras.getString("miui.focus.param.custom")?.takeIf { it.isNotBlank() }
+        val rawParam = extras.getString("miui.focus.param")?.takeIf { it.isNotBlank() }
+        val root = runCatching {
+            val baseJson = JSONObject(rawParam ?: rawCustom ?: return null)
+            baseJson.optJSONObject("param_v2") ?: baseJson
+        }.getOrNull() ?: return null
+        val customObj = if (rawCustom != null && rawCustom != rawParam) {
+            runCatching { JSONObject(rawCustom) }.getOrNull()
+        } else {
+            null
+        }
+
+        fun optStr(obj: JSONObject?, key: String): String? =
+            obj?.optString(key, "")?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+        val baseInfo = root.optJSONObject("baseInfo") ?: customObj?.optJSONObject("baseInfo")
+        val chatInfo = root.optJSONObject("chatInfo") ?: customObj?.optJSONObject("chatInfo")
+        val highlightInfo = root.optJSONObject("highlightInfo") ?: customObj?.optJSONObject("highlightInfo")
+        val hintInfo = root.optJSONObject("hintInfo") ?: customObj?.optJSONObject("hintInfo")
+        val paramIsland = root.optJSONObject("param_island") ?: customObj?.optJSONObject("param_island")
+        val bigArea = paramIsland?.optJSONObject("bigIslandArea")
+        val smallArea = paramIsland?.optJSONObject("smallIslandArea")
+
+        val islandLeftTitle = optStr(bigArea?.optJSONObject("imageTextInfoLeft")?.optJSONObject("textInfo"), "title")
+            ?: optStr(bigArea?.optJSONObject("textInfo"), "title")
+        val islandRightTitle = optStr(bigArea?.optJSONObject("imageTextInfoRight")?.optJSONObject("textInfo"), "title")
+            ?: optStr(bigArea?.optJSONObject("sameWidthDigitInfo"), "content")
+            ?: optStr(bigArea?.optJSONObject("textInfo"), "content")
+            ?: optStr(smallArea?.optJSONObject("combinePicInfo")?.optJSONObject("textInfo"), "title")
+
+        val title = optStr(baseInfo, "title")
+            ?: optStr(chatInfo, "title")
+            ?: optStr(highlightInfo, "title")
+            ?: optStr(hintInfo, "title")
+            ?: islandLeftTitle
+            ?: optStr(root, "ticker")
+
+        val content1 = optStr(baseInfo, "content")
+            ?: optStr(chatInfo, "content")
+            ?: optStr(highlightInfo, "content")
+            ?: optStr(hintInfo, "content")
+            ?: optStr(baseInfo, "subContent")
+            ?: islandRightTitle
+        val content2 = optStr(baseInfo, "subContent")?.takeIf { it != content1 }
+            ?: optStr(baseInfo, "extraTitle")?.takeIf { it != title && it != content1 }
+            ?: optStr(hintInfo, "title")?.takeIf { it != title && it != content1 }
+
+        val fullLines = listOfNotNull(content1, content2).distinct()
+        val fullBody = fullLines.joinToString(" · ").takeIf { it.isNotBlank() }
+
+        val badge = listOfNotNull(
+            optStr(bigArea?.optJSONObject("sameWidthDigitInfo"), "content"),
+            optStr(bigArea?.optJSONObject("imageTextInfoRight")?.optJSONObject("textInfo"), "title"),
+            optStr(highlightInfo, "title")?.takeIf { it.length <= 10 && it != title },
+            optStr(bigArea?.optJSONObject("textInfo"), "title")?.takeIf { it.length <= 10 && it != title },
+        ).firstOrNull()
+
+        val progRaw = (root.optJSONObject("progressInfo") ?: root.optJSONObject("multiProgressInfo"))
+            ?.optInt("progress", -1)
+            ?: -1
+        val progress = if (progRaw in 0..100) progRaw / 100f else null
+
+        if (title == null && content1 == null && badge == null && progress == null) return null
+        return FocusIslandPayload(
+            title = title,
+            body = content1,
+            secondary = content2,
+            fullBody = fullBody,
+            badge = badge,
+            progress = progress,
+        )
+    }
+
+    private fun extractFocusIslandIcon(extras: Bundle, ctx: Context?): Bitmap? {
+        ctx ?: return null
+        val pics = extras.getBundle("miui.focus.pics") ?: return null
+        val keys = pics.keySet().orEmpty()
+        if (keys.isEmpty()) return null
+        val orderedKeys = keys.sortedBy { k ->
+            val lower = k.lowercase()
+            when {
+                lower.contains("app") -> 0
+                lower.contains("icon") || lower.contains("logo") -> 1
+                lower.contains("dark") -> 3
+                else -> 2
+            }
+        }
+        for (k in orderedKeys) {
+            @Suppress("DEPRECATION")
+            val icon = pics.getParcelable<android.graphics.drawable.Icon>(k) ?: continue
+            val d = runCatching { icon.loadDrawable(ctx) }.getOrNull() ?: continue
+            return drawableToBitmap(d, 112)
+        }
+        return null
+    }
+
+    private fun extractNotificationAndFocusActions(n: Notification, extras: Bundle): List<NowBarAction> {
+        val out = ArrayList<NowBarAction>(3)
+        val seenLabels = HashSet<String>()
+        fun appendAction(act: Notification.Action?) {
+            act ?: return
+            if (out.size >= 3) return
+            val label = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            if (!seenLabels.add(label)) return
+            val pi: PendingIntent? = act.actionIntent
+            out += NowBarAction(label = label, iconKind = NowBarIconKind.TEXT) {
+                runCatching { pi?.send() }
+            }
+        }
+        n.actions?.forEach { appendAction(it) }
+        val focusActs = extras.getBundle("miui.focus.actions")
+        if (focusActs != null) {
+            for (k in focusActs.keySet().orEmpty()) {
+                @Suppress("DEPRECATION")
+                appendAction(focusActs.getParcelable(k))
+            }
+        }
+        return out
     }
 
     private fun isChargingOrUsbNoise(extras: Bundle): Boolean {

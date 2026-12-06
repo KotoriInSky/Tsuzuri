@@ -88,6 +88,10 @@ internal object LockscreenCompat {
         "com.miui.systemui.keyguard.data.repository.MiuiKeyguardRepositoryImpl\$notificationBottomOnKeyguard\$2\$1"
     const val CLS_NOTIF_LISTENER =
         "com.android.systemui.statusbar.notification.MiuiNotificationListener"
+    const val CLS_FOCUS_COORDINATOR_BEFORE_FILTER =
+        "com.android.systemui.statusbar.notification.focus.FocusCoordinator\$3"
+    const val CLS_FOCUS_COORDINATOR_LISTENER =
+        "com.android.systemui.statusbar.notification.focus.FocusCoordinator\$4"
     const val CLS_NOTIF_LISTENER_AOSP =
         "com.android.systemui.statusbar.NotificationListener"
     const val CLS_MIUI_CHARGE_MANAGER =
@@ -781,7 +785,8 @@ internal object LockscreenCompat {
 
     /**
      * 全屏展开背景磨砂幕层：复用同一 `blurHost` 的 100dp 硬件模糊缓冲，
-     * 随展开弹簧进度平滑混入浅色/深色半透明面纱，收起后立即释放硬件模糊。
+     * 对标 HyperOS 4 通知中心仅保留通透硬件模糊与极轻中性暗度（绝不叠乳白色雾层），
+     * 收起后立即释放硬件模糊。
      */
     fun updateFullscreenBlurBackdrop(backdrop: View, enabled: Boolean, effDark: Float, progress: Float) {
         val p = progress.coerceIn(0f, 1f)
@@ -798,9 +803,9 @@ internal object LockscreenCompat {
             mClearBlendColor?.invoke(backdrop)
             true
         }.getOrDefault(false)
-        val lightVeil = Color.argb(((if (hasBlur) 142f else 224f) * p).roundToInt(), 242, 245, 250)
-        val darkVeil = Color.argb(((if (hasBlur) 156f else 228f) * p).roundToInt(), 10, 12, 18)
-        backdrop.setBackgroundColor(lerpArgb(lightVeil, darkVeil, dark))
+        val lightDim = Color.argb(((if (hasBlur) 36f else 118f) * p).roundToInt(), 0, 0, 0)
+        val darkDim = Color.argb(((if (hasBlur) 96f else 176f) * p).roundToInt(), 0, 0, 0)
+        backdrop.setBackgroundColor(lerpArgb(lightDim, darkDim, dark))
     }
 
     // ── NotifiFullAodController 120Hz 原生回调代理 ──────────────────────────

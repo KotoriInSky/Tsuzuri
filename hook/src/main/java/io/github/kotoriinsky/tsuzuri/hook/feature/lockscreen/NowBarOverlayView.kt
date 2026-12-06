@@ -1353,26 +1353,30 @@ internal class NowBarOverlayView(
         val timeFg = lerpColor(0x4D000000, 0x66FFFFFF, effDark)
         val actionBg = lerpColor(0x0F000000, 0x1AFFFFFF, effDark)
         val actionFg = lerpColor(0xCC000000.toInt(), 0xD9FFFFFF.toInt(), effDark)
-        val headerBtnBg = lerpColor(0x16000000, 0x24FFFFFF, effDark)
 
-        // 顶部通知中心时钟与日期（自适应浅深色，条数汇总组内全部通知）
+        // 顶部通知中心时钟与日期（通透壁纸模糊底上使用清晰浅色字+微阴影，与 HyperOS 4 通知中心一致）
         val now = Date()
         val totalNotifCount = cards.sumOf { if (it.groupChildren.isNotEmpty()) it.groupChildren.size else 1 }
+        val wallpaperHeaderFg = 0xF5FFFFFF.toInt()
+        val wallpaperSubFg = 0xD9FFFFFF.toInt()
+        val wallpaperBtnBg = 0x2EFFFFFF
         grabHandleView.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(2f)
-            setColor(lerpColor(0x36000000, 0x48FFFFFF, effDark))
+            setColor(0x55FFFFFF)
         }
         fullscreenClockText.text = clockFormat.format(now)
-        fullscreenClockText.setTextColor(titleFg)
+        fullscreenClockText.setTextColor(wallpaperHeaderFg)
+        fullscreenClockText.setShadowLayer(dp(4f), 0f, dp(1f), 0x44000000)
         fullscreenDateText.text = "${dateFormat.format(now)} · $totalNotifCount 条通知"
-        fullscreenDateText.setTextColor(bodyFg)
+        fullscreenDateText.setTextColor(wallpaperSubFg)
+        fullscreenDateText.setShadowLayer(dp(3f), 0f, dp(1f), 0x44000000)
 
-        fullscreenCloseBtn.setTextColor(titleFg)
+        fullscreenCloseBtn.setTextColor(wallpaperHeaderFg)
         fullscreenCloseBtn.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(16f)
-            setColor(headerBtnBg)
+            setColor(wallpaperBtnBg)
         }
 
         // 底部居中 51dp 圆形「清除全部」硬件玻璃钮（对标 NotificationDismissViewGlassEffect）
@@ -1436,20 +1440,21 @@ internal class NowBarOverlayView(
                     text = "${card.sourceAppName.ifBlank { card.title }} · ${card.groupChildren.size} 条"
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(bodyFg)
+                    setTextColor(wallpaperSubFg)
+                    setShadowLayer(dp(3f), 0f, dp(1f), 0x44000000)
                     includeFontPadding = false
                 }
                 val collapseBtn = TextView(context).apply {
                     text = "收起 ▴"
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(titleFg)
+                    setTextColor(wallpaperHeaderFg)
                     includeFontPadding = false
                     setPadding(dpInt(10f), dpInt(4f), dpInt(10f), dpInt(4f))
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(12f)
-                        setColor(headerBtnBg)
+                        setColor(wallpaperBtnBg)
                     }
                     setOnClickListener {
                         expandedGroupIds.remove(card.id)
@@ -1776,6 +1781,18 @@ internal class NowBarOverlayView(
                 bodyTv,
                 LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dpInt(4f)
+                },
+            )
+        }
+
+        if (!redacted && groupBadgeText == null && card.progress != null && card.kind == LockscreenNowBar.CardKind.LIVE_ISLAND) {
+            val islandProg = ProgressBarStripView(context).apply {
+                setProgress(card.progress, card.accentColor, actionBg)
+            }
+            mainCol.addView(
+                islandProg,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dpInt(4f)).apply {
+                    topMargin = dpInt(8f)
                 },
             )
         }
