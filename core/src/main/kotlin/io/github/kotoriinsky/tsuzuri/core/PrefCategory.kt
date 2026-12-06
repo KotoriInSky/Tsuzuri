@@ -69,6 +69,8 @@ object PrefCategories {
         "portal_capture" to CategoryDecl(PrefCategory.CONTENT),
         "portal_card" to CategoryDecl(PrefCategory.CONTENT),
         "portal_capsules" to CategoryDecl(PrefCategory.CONTENT),
+        "nowbar_sources" to CategoryDecl(PrefCategory.CONTENT),
+        "lockscreen_interact" to CategoryDecl(PrefCategory.CONTENT),
 
         // 外观：长什么样
         // 扇形排布决定长什么样，和预览、图标放一起（用户 2026-10-31）
@@ -79,6 +81,8 @@ object PrefCategories {
         "side_panel" to CategoryDecl(PrefCategory.APPEARANCE),
         "side_material" to CategoryDecl(PrefCategory.APPEARANCE),
         "copy_direct_interaction" to CategoryDecl(PrefCategory.APPEARANCE),
+        "nowbar_layout" to CategoryDecl(PrefCategory.APPEARANCE),
+        "lockscreen_clean" to CategoryDecl(PrefCategory.APPEARANCE),
 
         // 反馈：摸得出来的手感
         "corner_selection" to CategoryDecl(PrefCategory.FEEDBACK),

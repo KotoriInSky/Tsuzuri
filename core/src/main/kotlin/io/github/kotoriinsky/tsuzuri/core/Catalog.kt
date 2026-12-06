@@ -84,6 +84,12 @@ object Catalog {
     /** 状态栏电池样式：纯数字 / 环形 / 竖条 / 横向。契约见 [BatteryStyle]。 */
     const val BATTERY_STYLE = "battery_style"
 
+    /** 锁屏实时窗（三星 Now Bar 风格）：底部单手胶囊栈、上下滑切卡与点击展开。契约见 [LockscreenNowBar]。 */
+    const val LOCKSCREEN_NOWBAR = LockscreenNowBar.KEY
+
+    /** 锁屏增强（非仿 iOS）：屏蔽系统锁屏媒体卡、净化底部与通知交互优化。契约见 [LockscreenTweaks]。 */
+    const val LOCKSCREEN_TWEAKS = LockscreenTweaks.KEY
+
     /** 恢复原生 Android VPN 热点共享（允许客户端使用本机 VPN），并在系统「个人热点」页提供开关。契约见 [VpnHotspot]。 */
     const val VPN_HOTSPOT = "vpn_hotspot"
 
@@ -1762,6 +1768,196 @@ object Catalog {
                     labelKey = "pref.battery_style.colored",
                     hintKey = "pref.battery_style.colored.hint",
                     default = true,
+                ),
+            ),
+        ),
+
+        FeatureSpec(
+            key = LOCKSCREEN_NOWBAR,
+            group = FeatureGroup.APPS,
+            scope = listOf(ScopeTarget.SYSTEM_UI),
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
+            presentation = FeaturePresentation(
+                preview = FeaturePreview.LOCKSCREEN_NOWBAR,
+                previewGroups = setOf(LockscreenNowBar.GROUP_SOURCES, LockscreenNowBar.GROUP_LAYOUT),
+            ),
+            prefs = listOf(
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_MEDIA),
+                    labelKey = "pref.lockscreen_nowbar.media",
+                    default = LockscreenNowBar.DEFAULT_MEDIA,
+                    group = LockscreenNowBar.GROUP_SOURCES,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_CHARGING),
+                    labelKey = "pref.lockscreen_nowbar.charging",
+                    default = LockscreenNowBar.DEFAULT_CHARGING,
+                    group = LockscreenNowBar.GROUP_SOURCES,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_TIMER_RECORDER),
+                    labelKey = "pref.lockscreen_nowbar.timer_recorder",
+                    default = LockscreenNowBar.DEFAULT_TIMER_RECORDER,
+                    group = LockscreenNowBar.GROUP_SOURCES,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_LIVE_ISLANDS),
+                    labelKey = "pref.lockscreen_nowbar.live_islands",
+                    default = LockscreenNowBar.DEFAULT_LIVE_ISLANDS,
+                    group = LockscreenNowBar.GROUP_SOURCES,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_HIDE_TOP_ISLAND),
+                    labelKey = "pref.lockscreen_nowbar.hide_top_island",
+                    hintKey = "pref.lockscreen_nowbar.hide_top_island.hint",
+                    default = LockscreenNowBar.DEFAULT_HIDE_TOP_ISLAND,
+                    group = LockscreenNowBar.GROUP_SOURCES,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_PRIVACY_REDACT),
+                    labelKey = "pref.lockscreen_nowbar.privacy_redact",
+                    hintKey = "pref.lockscreen_nowbar.privacy_redact.hint",
+                    default = LockscreenNowBar.DEFAULT_PRIVACY_REDACT,
+                    group = LockscreenNowBar.GROUP_SOURCES,
+                ),
+                PrefSpec.Choice(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_MATERIAL),
+                    labelKey = "pref.lockscreen_nowbar.material",
+                    default = LockscreenNowBar.DEFAULT_MATERIAL,
+                    options = LockscreenNowBar.MATERIALS.map {
+                        PrefSpec.Choice.Option(it, "pref.lockscreen_nowbar.material.$it")
+                    },
+                    group = LockscreenNowBar.GROUP_LAYOUT,
+                ),
+                PrefSpec.Slider(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_WIDTH_PERCENT),
+                    labelKey = "pref.lockscreen_nowbar.width_percent",
+                    default = LockscreenNowBar.DEFAULT_WIDTH_PERCENT,
+                    min = LockscreenNowBar.MIN_WIDTH_PERCENT,
+                    max = LockscreenNowBar.MAX_WIDTH_PERCENT,
+                    steps = 39,
+                    unit = "%",
+                    recommended = 60f..76f,
+                    group = LockscreenNowBar.GROUP_LAYOUT,
+                ),
+                PrefSpec.Slider(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_HEIGHT_DP),
+                    labelKey = "pref.lockscreen_nowbar.height_dp",
+                    default = LockscreenNowBar.DEFAULT_HEIGHT_DP,
+                    min = LockscreenNowBar.MIN_HEIGHT_DP,
+                    max = LockscreenNowBar.MAX_HEIGHT_DP,
+                    steps = 23,
+                    unit = "dp",
+                    recommended = 46f..56f,
+                    group = LockscreenNowBar.GROUP_LAYOUT,
+                ),
+                PrefSpec.Slider(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_BOTTOM_OFFSET_DP),
+                    labelKey = "pref.lockscreen_nowbar.bottom_offset_dp",
+                    default = LockscreenNowBar.DEFAULT_BOTTOM_OFFSET_DP,
+                    min = LockscreenNowBar.MIN_BOTTOM_OFFSET_DP,
+                    max = LockscreenNowBar.MAX_BOTTOM_OFFSET_DP,
+                    steps = 101,
+                    unit = "dp",
+                    recommended = 24f..56f,
+                    group = LockscreenNowBar.GROUP_LAYOUT,
+                ),
+                PrefSpec.Slider(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_CORNER_RADIUS_DP),
+                    labelKey = "pref.lockscreen_nowbar.corner_radius_dp",
+                    default = LockscreenNowBar.DEFAULT_CORNER_RADIUS_DP,
+                    min = LockscreenNowBar.MIN_CORNER_RADIUS_DP,
+                    max = LockscreenNowBar.MAX_CORNER_RADIUS_DP,
+                    steps = 15,
+                    unit = "dp",
+                    group = LockscreenNowBar.GROUP_LAYOUT,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_NOWBAR, LockscreenNowBar.PREF_AVOID_NOTIFICATIONS),
+                    labelKey = "pref.lockscreen_nowbar.avoid_notifications",
+                    default = LockscreenNowBar.DEFAULT_AVOID_NOTIFICATIONS,
+                    group = LockscreenNowBar.GROUP_LAYOUT,
+                ),
+            ),
+        ),
+
+        FeatureSpec(
+            key = LOCKSCREEN_TWEAKS,
+            group = FeatureGroup.APPS,
+            scope = listOf(ScopeTarget.SYSTEM_UI),
+            restart = RestartPolicy.HOT,
+            maturity = Maturity.EXPERIMENTAL,
+            presentation = FeaturePresentation(
+                preview = FeaturePreview.LOCKSCREEN_NOWBAR,
+                previewGroups = setOf(LockscreenTweaks.GROUP_CLEAN),
+            ),
+            prefs = listOf(
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_HIDE_MEDIA_CARD),
+                    labelKey = "pref.lockscreen_tweaks.hide_media_card",
+                    hintKey = "pref.lockscreen_tweaks.hide_media_card.hint",
+                    default = LockscreenTweaks.DEFAULT_HIDE_MEDIA_CARD,
+                    group = LockscreenTweaks.GROUP_CLEAN,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_HIDE_BOTTOM_TEXT),
+                    labelKey = "pref.lockscreen_tweaks.hide_bottom_text",
+                    hintKey = "pref.lockscreen_tweaks.hide_bottom_text.hint",
+                    default = LockscreenTweaks.DEFAULT_HIDE_BOTTOM_TEXT,
+                    group = LockscreenTweaks.GROUP_CLEAN,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_HIDE_FOD_ICON),
+                    labelKey = "pref.lockscreen_tweaks.hide_fod_icon",
+                    default = LockscreenTweaks.DEFAULT_HIDE_FOD_ICON,
+                    group = LockscreenTweaks.GROUP_CLEAN,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_HIDE_FACE_ICON),
+                    labelKey = "pref.lockscreen_tweaks.hide_face_icon",
+                    default = LockscreenTweaks.DEFAULT_HIDE_FACE_ICON,
+                    group = LockscreenTweaks.GROUP_CLEAN,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_HIDE_STATUS_BAR),
+                    labelKey = "pref.lockscreen_tweaks.hide_status_bar",
+                    default = LockscreenTweaks.DEFAULT_HIDE_STATUS_BAR,
+                    group = LockscreenTweaks.GROUP_CLEAN,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_HIDE_BLE_TOAST),
+                    labelKey = "pref.lockscreen_tweaks.hide_ble_toast",
+                    default = LockscreenTweaks.DEFAULT_HIDE_BLE_TOAST,
+                    group = LockscreenTweaks.GROUP_INTERACT,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_DOUBLE_TAP_SLEEP),
+                    labelKey = "pref.lockscreen_tweaks.double_tap_sleep",
+                    default = LockscreenTweaks.DEFAULT_DOUBLE_TAP_SLEEP,
+                    group = LockscreenTweaks.GROUP_INTERACT,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_BLOCK_CONTROL_CENTER),
+                    labelKey = "pref.lockscreen_tweaks.block_control_center",
+                    default = LockscreenTweaks.DEFAULT_BLOCK_CONTROL_CENTER,
+                    group = LockscreenTweaks.GROUP_INTERACT,
+                ),
+                PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_KEEP_NOTIFICATIONS),
+                    labelKey = "pref.lockscreen_tweaks.keep_notifications",
+                    default = LockscreenTweaks.DEFAULT_KEEP_NOTIFICATIONS,
+                    group = LockscreenTweaks.GROUP_INTERACT,
+                ),
+                PrefSpec.Slider(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_NOTIF_SINK_DP),
+                    labelKey = "pref.lockscreen_tweaks.notif_sink_dp",
+                    default = LockscreenTweaks.DEFAULT_NOTIF_SINK_DP,
+                    min = LockscreenTweaks.MIN_NOTIF_SINK_DP,
+                    max = LockscreenTweaks.MAX_NOTIF_SINK_DP,
+                    steps = 35,
+                    unit = "dp",
+                    group = LockscreenTweaks.GROUP_INTERACT,
                 ),
             ),
         ),
