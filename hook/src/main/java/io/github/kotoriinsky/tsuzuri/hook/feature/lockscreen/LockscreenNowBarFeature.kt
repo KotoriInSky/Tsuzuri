@@ -26,11 +26,12 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
+import android.view.ViewTreeObserver
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.LockscreenNowBar
 import io.github.kotoriinsky.tsuzuri.core.PasscodeIsland
 import io.github.kotoriinsky.tsuzuri.core.geometry.FingerSensor
+import io.github.kotoriinsky.tsuzuri.core.geometry.ShortcutMetrics
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
@@ -43,11 +44,12 @@ import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 锁屏实时窗（三星 Now Bar 风格，SystemUI 侧，[Catalog.LOCKSCREEN_NOWBAR]）。
+ * 锁屏实时窗（One UI 7/8 交互 + 小米原生深浅色/全屏息屏同步，SystemUI 侧，[Catalog.LOCKSCREEN_NOWBAR]）。
  *
- * - 挂载在 `KeyguardBottomAreaView` 同进程层，不另建悬浮窗，自动随密码页/解锁/息屏切换；
- * - 聚合 4 类数据源：媒体播放、充电状态（含插电瞬态药丸）、计时/秒表/录音、实况/超级岛投影；
- * - 支持热更新所有开关与几何布局，关闭或卸载时完整移除视图并恢复顶部超级岛及通知底边界。
+ * - 统一聚合 5 类锁屏实时内容：媒体播放、充电状态（含插电瞬态药丸）、计时/秒表/录音、系统/Tsuzuri 实况岛、普通锁屏通知；
+ * - 自动对齐 `keyguard_shortcut_container` 左右快捷方式中心且不遮挡快捷按钮；
+ * - 深浅色与息屏行为与小米原生 `NotifiFullAodController` / `UI_MODE_NIGHT_YES` 完全一致，
+ *   并在全屏息屏（Full AOD）期间挂载在 `KeyguardRootView` 保持可见并平滑渐变到低亮暗底。
  */
 internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSCREEN_NOWBAR)) {
 
@@ -58,19 +60,34 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     private const val FLAG_PROMOTED_ONGOING = 0x00004000
     private const val CHARGING_PULSE_DURATION_MS = 6_000L
     private const val CHARGING_REFRESH_MS = 8_000L
+    private const val MAX_NORMAL_NOTIFICATION_CARDS = 6
 
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile private var hookCtx: HookContext? = null
     @Volatile private var hostContext: Context? = null
     @Volatile private var cachedSensor: FingerSensor? = null
+    @Volatile private var cachedShortcuts: ShortcutMetrics? = null
 
-    @Volatile private var bottomContainerRef: WeakReference<ViewGroup>? = null
+    @Volatile private var bottomAreaRef: WeakReference<ViewGroup>? = null
+    @Volatile private var mountHostRef: WeakReference<ViewGroup>? = null
+    @Volatile private var shortcutContainerRef: WeakReference<View>? = null
+    @Volatile private var shortcutLayoutListener: View.OnLayoutChangeListener? = null
+    @Volatile private var preDrawListener: ViewTreeObserver.OnPreDrawListener? = null
     @Volatile private var overlayView: NowBarOverlayView? = null
+    @Volatile private var notifListenerRef: WeakReference<NotificationListenerService>? = null
+    @Volatile private var activeNotificationsSeeded = false
+
+    // ── 小米原生深浅色与全屏息屏过渡状态 ───────────────────────────────────
+    @Volatile private var systemDarkMode: Boolean = true
+    @Volatile private var fullAodActive: Boolean = false
+    @Volatile private var isDozing: Boolean = false
+    @Volatile private var dozeAmount: Float = 0f
 
     // ── 数据源状态 ────────────────────────────────────────────────────────
     @Volatile private var mediaCard: NowBarCard? = null
     @Volatile private var chargingCard: NowBarCard? = null
+    @Volatile private var pendingFocusCardId: String? = null
     private val notifCards = ConcurrentHashMap<String, NowBarCard>()
     private val dismissedIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val hiddenIslandViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
@@ -127,12 +144,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         hookCtx = ctx
         hostContext = host
         cachedSensor = LockscreenCompat.readFingerSensor(host, ctx.classLoader)
+        systemDarkMode = LockscreenCompat.isSystemNightMode(host)
 
         ctx.store?.registerOnSharedPreferenceChangeListener(prefListener)
 
         val missing = ArrayList<String>()
         hookKeyguardBottomArea(ctx, missing)
         hookNotificationListener(ctx, missing)
+        hookNativeThemeAndFullAod(ctx, missing)
 
         main.post {
             registerSystemReceiver(host)
@@ -140,7 +159,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             syncToView()
         }
 
-        ctx.log(Log.INFO, "[$TAG] 锁屏实时窗已安装：hooked=$installedHooks missing=$missing")
+        ctx.log(Log.INFO, "[$TAG] 锁屏实时窗已安装：hooked=$installedHooks missing=$missing dark=$systemDarkMode")
         return InstallReport(installedHooks, missing = missing)
     }
 
@@ -159,12 +178,19 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         super.uninstall()
         mediaCard = null
         chargingCard = null
+        pendingFocusCardId = null
         notifCards.clear()
         dismissedIds.clear()
+        notifListenerRef = null
+        activeNotificationsSeeded = false
+        cachedShortcuts = null
+        fullAodActive = false
+        isDozing = false
+        dozeAmount = 0f
         hookCtx = null
     }
 
-    // ── 1. 挂载到 KeyguardBottomAreaView ──────────────────────────────────
+    // ── 1. 挂载与实时快捷方式对齐 + 全屏息屏可见性同步 ─────────────────────
 
     private fun hookKeyguardBottomArea(ctx: HookContext, missing: MutableList<String>) {
         val injectorCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_KEYGUARD_BOTTOM_INJECTOR)
@@ -176,9 +202,17 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         } else {
             track(ctx.module.hook(setView).intercept { chain ->
                 val res = chain.proceed()
-                val container = chain.getArg(0) as? ViewGroup
-                if (container != null) {
-                    main.post { attachToContainer(container) }
+                val injector = chain.thisObject
+                if (injector != null) {
+                    val stateCtrl = LockscreenCompat.getField(injector, "mStatusBarStateController")
+                    val initialDoze = (LockscreenCompat.callNoArg(stateCtrl, "getDozeAmount") as? Float) ?: dozeAmount
+                    val initialDozing = (LockscreenCompat.callNoArg(stateCtrl, "isDozing") as? Boolean) ?: isDozing
+                    dozeAmount = initialDoze.coerceIn(0f, 1f)
+                    isDozing = initialDozing
+                }
+                val bottomArea = chain.getArg(0) as? ViewGroup
+                if (bottomArea != null) {
+                    main.post { attachForBottomArea(bottomArea) }
                 }
                 res
             })
@@ -192,9 +226,9 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             track(ctx.module.hook(bindData).intercept { chain ->
                 val res = chain.proceed()
                 val root = chain.getArg(0) as? ViewGroup
-                if (root != null && bottomContainerRef?.get() == null) {
+                if (root != null && bottomAreaRef?.get() == null) {
                     main.post {
-                        findKeyguardBottomView(root)?.let { attachToContainer(it) }
+                        findKeyguardBottomView(root)?.let { attachForBottomArea(it) }
                     }
                 }
                 res
@@ -212,16 +246,23 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         return null
     }
 
-    private fun attachToContainer(container: ViewGroup) {
+    private fun attachForBottomArea(bottomArea: ViewGroup) {
+        val parentHost = (bottomArea.parent as? ViewGroup) ?: bottomArea
         val existing = overlayView
-        if (existing != null && existing.parent === container) {
+        if (existing != null && existing.parent === parentHost && bottomAreaRef?.get() === bottomArea) {
+            cachedShortcuts = LockscreenCompat.readShortcutMetrics(bottomArea)
+            systemDarkMode = LockscreenCompat.isSystemNightMode(bottomArea.context)
+            existing.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
             syncToView()
             return
         }
         detachOverlayView()
 
+        cachedShortcuts = LockscreenCompat.readShortcutMetrics(bottomArea)
+        systemDarkMode = LockscreenCompat.isSystemNightMode(bottomArea.context)
+
         val view = NowBarOverlayView(
-            context = container.context,
+            context = bottomArea.context,
             onDismissCard = { cardId ->
                 dismissedIds.add(cardId)
                 syncToView()
@@ -230,35 +271,238 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                 LockscreenTweaksFeature.activeNowBarAvoidBottomPx = avoidBottomPx
             },
         )
-        container.clipChildren = false
-        container.clipToPadding = false
-        val lp = FrameLayout.LayoutParams(
+        view.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
+
+        val lp = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
-        runCatching {
-            container.addView(view, lp)
-            overlayView = view
-            bottomContainerRef = WeakReference(container)
-            LockscreenTweaksFeature.nowBarTouchGuard = { x, y ->
-                overlayView?.containsRawPoint(x, y) == true
+        val mountedIntoParent = runCatching {
+            parentHost.clipChildren = false
+            parentHost.clipToPadding = false
+            val bottomIdx = parentHost.indexOfChild(bottomArea)
+            if (parentHost !== bottomArea && bottomIdx >= 0) {
+                parentHost.addView(view, bottomIdx + 1, lp)
+            } else {
+                parentHost.addView(view, lp)
             }
-            syncToView()
-        }.onFailure {
-            hookCtx?.log(Log.WARN, "[$TAG] 挂载 NowBarOverlayView 失败", it)
+            true
+        }.getOrDefault(false)
+
+        val finalHost = if (mountedIntoParent) {
+            parentHost
+        } else {
+            runCatching {
+                bottomArea.clipChildren = false
+                bottomArea.clipToPadding = false
+                bottomArea.addView(view, lp)
+                bottomArea
+            }.getOrNull() ?: return
         }
+
+        overlayView = view
+        bottomAreaRef = WeakReference(bottomArea)
+        mountHostRef = WeakReference(finalHost)
+        observeShortcutLayout(bottomArea)
+        if (finalHost !== bottomArea) {
+            observeBottomAreaTransform(bottomArea, view)
+        }
+        LockscreenTweaksFeature.nowBarTouchGuard = { x, y ->
+            overlayView?.containsRawPoint(x, y) == true
+        }
+        syncToView()
+    }
+
+    private fun observeShortcutLayout(bottomArea: ViewGroup) {
+        val shortcutContainer = LockscreenCompat.findShortcutContainer(bottomArea) ?: return
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val metrics = LockscreenCompat.readShortcutMetrics(bottomArea)
+            cachedShortcuts = metrics
+            overlayView?.updateShortcutMetrics(metrics)
+        }
+        shortcutContainer.addOnLayoutChangeListener(listener)
+        shortcutContainerRef = WeakReference(shortcutContainer)
+        shortcutLayoutListener = listener
+    }
+
+    /**
+     * 当挂载在 `KeyguardRootView`（与 `KeyguardBottomAreaView` 同级）时，
+     * 亮屏态严格同步原生底部区域的透明度/缩放/显隐，而在全屏息屏（Full AOD）态保持可见并随息屏过渡变暗。
+     */
+    private fun observeBottomAreaTransform(bottomArea: ViewGroup, overlay: NowBarOverlayView) {
+        val listener = ViewTreeObserver.OnPreDrawListener {
+            val locked = LockscreenCompat.isKeyguardLocked(bottomArea.context)
+            val hasCards = currentConfig().enabled && overlay.visibility == View.VISIBLE
+            if (hasCards) {
+                if (!locked) {
+                    overlay.alpha = 0f
+                } else if (fullAodActive || isDozing || dozeAmount > 0.01f) {
+                    // 息屏（含全屏息屏与普通 AOD 过渡期）强制保持可见，避免原生底部快捷方式淡出把实时窗一并隐藏
+                    overlay.alpha = 1f
+                    overlay.translationY = 0f
+                    overlay.scaleX = 1f
+                    overlay.scaleY = 1f
+                } else {
+                    val bottomVisible = bottomArea.visibility == View.VISIBLE
+                    val targetAlpha = if (bottomVisible) {
+                        (bottomArea.alpha * bottomArea.transitionAlpha).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    overlay.alpha = targetAlpha
+                    overlay.translationY = bottomArea.translationY
+                    overlay.scaleX = bottomArea.scaleX
+                    overlay.scaleY = bottomArea.scaleY
+                }
+            }
+            true
+        }
+        bottomArea.viewTreeObserver.addOnPreDrawListener(listener)
+        preDrawListener = listener
     }
 
     private fun detachOverlayView() {
+        shortcutLayoutListener?.let { l ->
+            shortcutContainerRef?.get()?.removeOnLayoutChangeListener(l)
+        }
+        shortcutLayoutListener = null
+        shortcutContainerRef = null
+
+        preDrawListener?.let { l ->
+            runCatching { bottomAreaRef?.get()?.viewTreeObserver?.removeOnPreDrawListener(l) }
+        }
+        preDrawListener = null
+
         val view = overlayView ?: return
         (view.parent as? ViewGroup)?.removeView(view)
         overlayView = null
-        bottomContainerRef = null
+        bottomAreaRef = null
+        mountHostRef = null
         LockscreenTweaksFeature.nowBarTouchGuard = null
         LockscreenTweaksFeature.activeNowBarAvoidBottomPx = 0f
     }
 
-    // ── 2. 媒体播放源（MediaSessionManager） ──────────────────────────────
+    // ── 2. 小米原生深浅色与全屏息屏同步（NotifiFullAodController + Doze） ──
+
+    private fun hookNativeThemeAndFullAod(ctx: HookContext, missing: MutableList<String>) {
+        // 2.1 小米原生 NotifiFullAodController（全屏息屏/亮屏同帧过渡与深浅切换）
+        val fullAodCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_NOTIFI_FULL_AOD)
+        val listenerCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_NOTIFI_FULL_AOD_LISTENER)
+
+        val onUpdate = listenerCls?.declaredMethods?.firstOrNull {
+            it.name == "onUpdate" && it.parameterTypes.size == 2
+        }
+        if (onUpdate != null && fullAodCls != null) {
+            track(ctx.module.hook(onUpdate).intercept { chain ->
+                val res = chain.proceed()
+                val outer = LockscreenCompat.getField(chain.thisObject, "this\$0")
+                val enabled = runCatching {
+                    fullAodCls.getDeclaredField("mEnableFullAod").apply { isAccessible = true }.getBoolean(null)
+                }.getOrDefault(fullAodActive)
+                val fraction = ((LockscreenCompat.getField(outer, "mCurrentFraction") as? Float) ?: 0f).coerceIn(0f, 1f)
+                fullAodActive = enabled
+                val targetDoze = if (enabled) fraction else (1f - fraction)
+                dozeAmount = targetDoze.coerceIn(0f, 1f)
+                main.post {
+                    if (enabled) overlayView?.collapseIfExpanded()
+                    overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
+                }
+                res
+            })
+        }
+
+        val resetFullAod = fullAodCls?.declaredMethods?.firstOrNull {
+            it.name == "resetRowFullAodStyle" && it.parameterTypes.isEmpty()
+        }
+        if (resetFullAod != null) {
+            track(ctx.module.hook(resetFullAod).intercept { chain ->
+                val res = chain.proceed()
+                fullAodActive = false
+                dozeAmount = 0f
+                systemDarkMode = LockscreenCompat.isSystemNightMode(hostContext)
+                main.post {
+                    overlayView?.setSurfaceTone(systemDarkMode, 0f, animateTheme = false)
+                }
+                res
+            })
+        }
+
+        val updateStyle = fullAodCls?.declaredMethods?.firstOrNull {
+            it.name == "updateNotificationStyle" && it.parameterTypes.isEmpty()
+        }
+        if (updateStyle != null) {
+            track(ctx.module.hook(updateStyle).intercept { chain ->
+                val res = chain.proceed()
+                val enabled = runCatching {
+                    fullAodCls.getDeclaredField("mEnableFullAod").apply { isAccessible = true }.getBoolean(null)
+                }.getOrDefault(fullAodActive)
+                val dark = runCatching {
+                    fullAodCls.getDeclaredField("mDarkMode").apply { isAccessible = true }.getBoolean(null)
+                }.getOrDefault(LockscreenCompat.isSystemNightMode(hostContext))
+                fullAodActive = enabled
+                systemDarkMode = dark
+                dozeAmount = if (enabled) 1f else 0f
+                main.post {
+                    if (enabled) overlayView?.collapseIfExpanded()
+                    overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = true)
+                }
+                res
+            })
+        }
+
+        // 2.2 AOSP StatusBarStateControllerImpl 息屏量兜底
+        val stateCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_STATUS_BAR_STATE_CTRL)
+        if (stateCls == null) {
+            missing += LockscreenCompat.CLS_STATUS_BAR_STATE_CTRL
+            return
+        }
+        val setDozeAmount = stateCls.declaredMethods.firstOrNull {
+            it.name == "setDozeAmountInternal" &&
+                it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == Float::class.javaPrimitiveType
+        }
+        if (setDozeAmount != null) {
+            track(ctx.module.hook(setDozeAmount).intercept { chain ->
+                val res = chain.proceed()
+                val amount = (chain.getArg(0) as? Float)?.coerceIn(0f, 1f)
+                if (amount != null && amount != dozeAmount) {
+                    dozeAmount = amount
+                    main.post {
+                        if (amount > 0.6f) overlayView?.collapseIfExpanded()
+                        overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
+                    }
+                }
+                res
+            })
+        }
+
+        val setIsDozing = stateCls.declaredMethods.firstOrNull {
+            it.name == "setIsDozing" &&
+                it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == Boolean::class.javaPrimitiveType
+        }
+        if (setIsDozing != null) {
+            track(ctx.module.hook(setIsDozing).intercept { chain ->
+                val res = chain.proceed()
+                val dozing = chain.getArg(0) as? Boolean
+                if (dozing != null) {
+                    isDozing = dozing
+                    if (dozing && dozeAmount < 0.01f) dozeAmount = 1f
+                    if (!dozing) {
+                        fullAodActive = false
+                        if (dozeAmount > 0.99f) dozeAmount = 0f
+                    }
+                    main.post {
+                        if (dozing) overlayView?.collapseIfExpanded()
+                        overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
+                    }
+                }
+                res
+            })
+        }
+    }
+
+    // ── 3. 媒体播放源（MediaSessionManager + 专辑主色提取 + 实时进度） ─────
 
     private fun registerMediaObserver(context: Context) {
         runCatching {
@@ -336,26 +580,30 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             syncToView()
             return
         }
+        val appLabel = resolveAppLabel(controller.packageName)
         val meta = controller.metadata
         val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
             ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.takeIf { it.isNotBlank() }
-            ?: resolveAppLabel(controller.packageName)
+            ?: appLabel
         val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
             ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }
-            ?: resolveAppLabel(controller.packageName)
+            ?: appLabel
 
         val art = (meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON))
-            ?.let { scaleBitmap(it, 128) }
-            ?: loadAppIconBitmap(controller.packageName, 96)
+            ?.let { scaleBitmap(it, 160) }
+            ?: loadAppIconBitmap(controller.packageName, 112)
 
         val playing = isPlayingState(state)
         if (playing) dismissedIds.remove("media")
 
         val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
-        val pos = state?.position ?: 0L
+        val pos = state?.position ?: -1L
+        val speed = state?.playbackSpeed?.takeIf { it > 0f } ?: 1f
+        val updateTime = state?.lastPositionUpdateTime ?: 0L
         val progress = if (duration > 0L && pos >= 0L) (pos.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else null
+        val accent = art?.let { extractDominantColor(it) } ?: Color.parseColor("#60A5FA")
 
         val controls = controller.transportControls
         val actions = listOf(
@@ -374,10 +622,15 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             kind = LockscreenNowBar.CardKind.MEDIA,
             title = title,
             subtitle = artist,
-            accentColor = Color.parseColor("#60A5FA"),
+            sourceAppName = appLabel,
+            accentColor = accent,
             icon = art,
             progress = progress,
             isPlaying = playing,
+            positionMs = pos,
+            durationMs = duration,
+            playbackSpeed = speed,
+            positionUpdateTimeMs = updateTime,
             actions = actions,
             onContentTap = { runCatching { controller.sessionActivity?.send() } },
         )
@@ -394,13 +647,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             s == PlaybackState.STATE_PAUSED
     }
 
-    // ── 3. 充电状态 + 锁屏生命周期广播 ────────────────────────────────────
+    // ── 4. 充电状态 + 系统深浅色/亮灭屏广播 ───────────────────────────────
 
     private fun registerSystemReceiver(context: Context) {
         if (systemReceiver != null) return
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(ACTION_QUICK_CHARGE_TYPE)
+            addAction(Intent.ACTION_CONFIGURATION_CHANGED)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SCREEN_ON)
@@ -416,6 +670,13 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                         refreshChargingCard(forcePulse = false)
                         syncToView()
                     }
+                    Intent.ACTION_CONFIGURATION_CHANGED -> {
+                        val isDark = LockscreenCompat.isSystemNightMode(hostContext ?: ctx)
+                        if (isDark != systemDarkMode) {
+                            systemDarkMode = isDark
+                            overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = true)
+                        }
+                    }
                     Intent.ACTION_SCREEN_OFF -> {
                         overlayView?.collapseIfExpanded()
                         dismissedIds.clear()
@@ -424,11 +685,20 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                     Intent.ACTION_USER_PRESENT -> {
                         overlayView?.collapseIfExpanded()
                         dismissedIds.clear()
+                        fullAodActive = false
+                        isDozing = false
+                        dozeAmount = 0f
+                        overlayView?.setSurfaceTone(systemDarkMode, 0f, animateTheme = false)
                         restoreTopDynamicIslands()
                         syncToView()
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         if (lastPlugged) refreshChargingCard(forcePulse = false)
+                        systemDarkMode = LockscreenCompat.isSystemNightMode(hostContext ?: ctx)
+                        if (!fullAodActive && !isDozing && dozeAmount > 0.5f) {
+                            dozeAmount = 0f
+                        }
+                        overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
                         syncToView()
                     }
                 }
@@ -516,10 +786,25 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             isWireless = isWireless,
         )
 
+        val chips = ArrayList<String>(2)
+        if (watts != null && watts >= 1f) {
+            val wText = if (watts >= 10f) "${watts.toInt()}W" else "${watts}W"
+            chips += when {
+                isWireless -> "无线 $wText"
+                isFast -> "快充 $wText"
+                else -> "功率 $wText"
+            }
+        } else {
+            chips += if (isWireless) "无线充电" else if (isFast) "快速充电" else "常规充电"
+        }
+        LockscreenNowBar.formatChargeRemaining(remainingMs)?.let { chips += it }
+            ?: run { chips += if (lastBatteryLevel >= 100) "已充满" else "电量 ${lastBatteryLevel}%" }
+
         val inPulse = forcePulse || SystemClock.elapsedRealtime() < chargingPulseUntilMs
         val title = when {
             lastBatteryLevel >= 100 -> "已充满"
             inPulse && isFast -> "快速充电中"
+            isWireless -> "无线充电中"
             else -> "正在充电"
         }
 
@@ -531,10 +816,11 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             badgeText = "${lastBatteryLevel}%",
             accentColor = Color.parseColor("#22C55E"),
             progress = (lastBatteryLevel / 100f).coerceIn(0f, 1f),
+            detailChips = chips,
         )
     }
 
-    // ── 4. 计时器 / 录音 / 实况通知源（MiuiNotificationListener） ──────────
+    // ── 5. 计时器 / 录音 / 实况岛 / 普通通知统一接入 ───────────────────────
 
     private fun hookNotificationListener(ctx: HookContext, missing: MutableList<String>) {
         val listenerCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_NOTIF_LISTENER)
@@ -544,27 +830,80 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             return
         }
 
-        val posted = runCatching {
-            listenerCls.getDeclaredMethod(
-                "onNotificationPosted",
-                StatusBarNotification::class.java,
-                NotificationListenerService.RankingMap::class.java,
-            )
-        }.getOrNull()
+        val onConnected = LockscreenCompat.findMethodInHierarchy(listenerCls, "onListenerConnected")
+        if (onConnected != null) {
+            track(ctx.module.hook(onConnected).intercept { chain ->
+                val res = chain.proceed()
+                val svc = chain.thisObject as? NotificationListenerService
+                if (svc != null) {
+                    notifListenerRef = WeakReference(svc)
+                    activeNotificationsSeeded = true
+                    main.postDelayed({ seedActiveNotifications(svc) }, 450L)
+                }
+                res
+            })
+        }
+
+        val posted = LockscreenCompat.findMethodInHierarchy(
+            listenerCls,
+            "onNotificationPosted",
+            StatusBarNotification::class.java,
+            NotificationListenerService.RankingMap::class.java,
+        ) ?: LockscreenCompat.findMethodInHierarchy(
+            listenerCls,
+            "onNotificationPosted",
+            StatusBarNotification::class.java,
+        )
         if (posted == null) {
             missing += "${listenerCls.name}#onNotificationPosted"
         } else {
             track(ctx.module.hook(posted).intercept { chain ->
-                runCatching { onNotificationPosted(chain.getArg(0) as? StatusBarNotification) }
+                val svc = chain.thisObject as? NotificationListenerService
+                if (svc != null) {
+                    notifListenerRef = WeakReference(svc)
+                    if (!activeNotificationsSeeded) {
+                        activeNotificationsSeeded = true
+                        main.post { seedActiveNotifications(svc) }
+                    }
+                }
+                runCatching { onNotificationPosted(chain.getArg(0) as? StatusBarNotification, isNewEvent = true) }
                 chain.proceed()
             })
         }
 
-        val removed = listenerCls.declaredMethods.firstOrNull {
-            it.name == "onNotificationRemoved" &&
-                it.parameterTypes.size >= 2 &&
-                it.parameterTypes[0] == StatusBarNotification::class.java
+        val onRankingUpdate = LockscreenCompat.findMethodInHierarchy(
+            listenerCls,
+            "onNotificationRankingUpdate",
+            NotificationListenerService.RankingMap::class.java,
+        )
+        if (onRankingUpdate != null) {
+            track(ctx.module.hook(onRankingUpdate).intercept { chain ->
+                val svc = chain.thisObject as? NotificationListenerService
+                if (svc != null && !activeNotificationsSeeded) {
+                    notifListenerRef = WeakReference(svc)
+                    activeNotificationsSeeded = true
+                    main.post { seedActiveNotifications(svc) }
+                }
+                chain.proceed()
+            })
         }
+
+        val removed = LockscreenCompat.findMethodInHierarchy(
+            listenerCls,
+            "onNotificationRemoved",
+            StatusBarNotification::class.java,
+            NotificationListenerService.RankingMap::class.java,
+            Int::class.javaPrimitiveType!!,
+        ) ?: LockscreenCompat.findMethodInHierarchy(
+            listenerCls,
+            "onNotificationRemoved",
+            StatusBarNotification::class.java,
+            NotificationListenerService.RankingMap::class.java,
+        ) ?: LockscreenCompat.findMethodInHierarchy(
+            listenerCls,
+            "onNotificationRemoved",
+            StatusBarNotification::class.java,
+        )
         if (removed == null) {
             missing += "${listenerCls.name}#onNotificationRemoved"
         } else {
@@ -575,7 +914,15 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
     }
 
-    private fun onNotificationPosted(sbn: StatusBarNotification?) {
+    private fun seedActiveNotifications(service: NotificationListenerService) {
+        val active = runCatching { service.activeNotifications }.getOrNull() ?: return
+        for (sbn in active) {
+            runCatching { onNotificationPosted(sbn, isNewEvent = false) }
+        }
+        syncToView()
+    }
+
+    private fun onNotificationPosted(sbn: StatusBarNotification?, isNewEvent: Boolean) {
         sbn ?: return
         val n = sbn.notification ?: return
         val extras = n.extras ?: Bundle.EMPTY
@@ -595,18 +942,19 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val kind = when {
             isTimerRec -> LockscreenNowBar.CardKind.TIMER_RECORDER
             isFocusIsland || isPromoted || isTsuzuriIsland -> LockscreenNowBar.CardKind.LIVE_ISLAND
+            isEligibleNormalNotification(sbn, n, extras) -> LockscreenNowBar.CardKind.NOTIFICATION
             else -> {
                 if (notifCards.remove(cardId) != null) main.post { syncToView() }
                 return
             }
         }
 
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: resolveAppLabel(pkg)
-        val body = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        val targetPkg = extras.getString("miui.targetPkg")?.takeIf { it.isNotBlank() } ?: pkg
+        val appLabel = resolveAppLabel(targetPkg)
+        val title = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: appLabel
+        val body = extractNotificationBody(extras)
 
         val sensitive = n.visibility == Notification.VISIBILITY_PRIVATE ||
             n.visibility == Notification.VISIBILITY_SECRET ||
@@ -626,8 +974,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val progMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
         val progress = if (prog >= 0 && progMax > 0) (prog.toFloat() / progMax.toFloat()).coerceIn(0f, 1f) else null
 
-        val targetPkg = extras.getString("miui.targetPkg")?.takeIf { it.isNotBlank() } ?: pkg
-        val iconBitmap = loadAppIconBitmap(targetPkg, 96)
+        val iconBitmap = loadAppIconBitmap(targetPkg, 112)
 
         val actions = n.actions?.take(2)?.mapNotNull { act ->
             val label = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -637,18 +984,22 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             }
         }.orEmpty()
 
+        val accent = when (kind) {
+            LockscreenNowBar.CardKind.TIMER_RECORDER -> Color.parseColor("#F59E0B")
+            LockscreenNowBar.CardKind.LIVE_ISLAND -> iconBitmap?.let { extractDominantColor(it) } ?: Color.parseColor("#38BDF8")
+            LockscreenNowBar.CardKind.NOTIFICATION -> iconBitmap?.let { extractDominantColor(it) } ?: Color.parseColor("#6366F1")
+            else -> Color.parseColor("#3B82F6")
+        }
+
         val contentIntent = n.contentIntent
         val card = NowBarCard(
             id = cardId,
             kind = kind,
             title = title,
             subtitle = body,
+            sourceAppName = appLabel,
             badgeText = extras.getCharSequence("android.shortCriticalText")?.toString()?.take(8),
-            accentColor = if (kind == LockscreenNowBar.CardKind.TIMER_RECORDER) {
-                Color.parseColor("#F59E0B")
-            } else {
-                Color.parseColor("#38BDF8")
-            },
+            accentColor = accent,
             icon = iconBitmap,
             sensitive = sensitive,
             progress = progress,
@@ -656,9 +1007,58 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             chronometerCountDown = chronoDown,
             actions = actions,
             onContentTap = contentIntent?.let { pi -> { runCatching { pi.send() } } },
+            updatedAt = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis(),
         )
+        if (isNewEvent) {
+            dismissedIds.remove(cardId)
+            pendingFocusCardId = cardId
+        }
         notifCards[cardId] = card
         main.post { syncToView() }
+    }
+
+    private fun extractNotificationBody(extras: Bundle): String {
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+        if (!bigText.isNullOrEmpty()) return bigText
+
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+        if (!text.isNullOrEmpty()) return text
+
+        // 聊天类 MessagingStyle（微信/QQ 折叠消息）：取最新一条
+        @Suppress("DEPRECATION")
+        val msgs = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        if (msgs != null && msgs.isNotEmpty()) {
+            val last = msgs.lastOrNull() as? Bundle
+            val msgText = last?.getCharSequence("text")?.toString()?.trim()
+            if (!msgText.isNullOrEmpty()) return msgText
+        }
+
+        // 汇总类 InboxStyle（多条通知折叠）：取最新一行
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        if (lines != null && lines.isNotEmpty()) {
+            val lastLine = lines.lastOrNull()?.toString()?.trim()
+            if (!lastLine.isNullOrEmpty()) return lastLine
+        }
+
+        return extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+    }
+
+    private fun isEligibleNormalNotification(
+        sbn: StatusBarNotification,
+        n: Notification,
+        extras: Bundle,
+    ): Boolean {
+        val pkg = sbn.packageName.orEmpty()
+        if (pkg.isBlank() || pkg == "android" || pkg == PasscodeIsland.SYSTEM_UI_PACKAGE) return false
+        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return false
+        if ((n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0) return false
+        if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return false
+        if (n.visibility == Notification.VISIBILITY_SECRET) return false
+        if (extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return false
+
+        val hasTitle = !extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().isNullOrEmpty()
+        val hasBody = extractNotificationBody(extras).isNotEmpty()
+        return hasTitle || hasBody
     }
 
     private fun onNotificationRemoved(sbn: StatusBarNotification?) {
@@ -670,7 +1070,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
     }
 
-    // ── 5. 汇聚、刷新视图与顶部超级岛联动 ─────────────────────────────────
+    // ── 6. 汇聚、刷新视图与顶部超级岛联动 ─────────────────────────────────
 
     private fun syncToView() {
         val cfg = currentConfig()
@@ -680,6 +1080,15 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val visibleCards = if (!cfg.enabled) {
             emptyList()
         } else {
+            val normalNotifs = if (cfg.normalNotifications) {
+                notifCards.values
+                    .filter { it.kind == LockscreenNowBar.CardKind.NOTIFICATION && it.id !in dismissedIds }
+                    .sortedByDescending { it.updatedAt }
+                    .take(MAX_NORMAL_NOTIFICATION_CARDS)
+            } else {
+                emptyList()
+            }
+
             buildList {
                 if (cfg.charging) chargingCard?.let { add(it) }
                 if (cfg.media) mediaCard?.let { add(it) }
@@ -687,6 +1096,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                     if (c.kind == LockscreenNowBar.CardKind.TIMER_RECORDER && cfg.timerRecorder) add(c)
                     if (c.kind == LockscreenNowBar.CardKind.LIVE_ISLAND && cfg.liveIslands) add(c)
                 }
+                addAll(normalNotifs)
             }
                 .filterNot { it.id in dismissedIds }
                 .sortedWith(
@@ -695,11 +1105,15 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                 )
         }
 
+        val focusId = pendingFocusCardId
+        pendingFocusCardId = null
         overlayView?.updateState(
             newConfig = cfg,
             newSensor = cachedSensor,
+            newShortcuts = cachedShortcuts,
             locked = locked,
             newCards = visibleCards,
+            focusCardId = focusId,
         )
 
         val shouldHideTopIsland = cfg.enabled && cfg.hideTopIsland && locked && visibleCards.isNotEmpty()
@@ -768,5 +1182,33 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val nw = (src.width * ratio).toInt().coerceAtLeast(1)
         val nh = (src.height * ratio).toInt().coerceAtLeast(1)
         return Bitmap.createScaledBitmap(src, nw, nh, true)
+    }
+
+    /** 轻量采样专辑封面 / 应用图标的饱和主色，用于 One UI 氛围微光。 */
+    private fun extractDominantColor(bmp: Bitmap): Int {
+        return runCatching {
+            val small = Bitmap.createScaledBitmap(bmp, 8, 8, true)
+            val hsv = FloatArray(3)
+            var bestColor = Color.parseColor("#60A5FA")
+            var bestScore = -1f
+            for (y in 1 until 7) {
+                for (x in 1 until 7) {
+                    val px = small.getPixel(x, y)
+                    if (Color.alpha(px) < 160) continue
+                    Color.colorToHSV(px, hsv)
+                    val sat = hsv[1]
+                    val value = hsv[2]
+                    val score = sat * 1.4f + (1f - kotlin.math.abs(value - 0.65f)) * 0.6f
+                    if (score > bestScore && sat > 0.15f) {
+                        bestScore = score
+                        hsv[1] = sat.coerceIn(0.45f, 0.85f)
+                        hsv[2] = value.coerceIn(0.55f, 0.92f)
+                        bestColor = Color.HSVToColor(hsv)
+                    }
+                }
+            }
+            if (small !== bmp) small.recycle()
+            bestColor
+        }.getOrDefault(Color.parseColor("#60A5FA"))
     }
 }

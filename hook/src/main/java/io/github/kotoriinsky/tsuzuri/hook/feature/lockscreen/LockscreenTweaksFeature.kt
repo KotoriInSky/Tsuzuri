@@ -211,14 +211,23 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
     }
 
     private fun applyFodVisual(iconView: View, hide: Boolean) {
-        val dozing = LockscreenCompat.getBooleanField(iconView, "mDozing", false)
-        val animWrapper = LockscreenCompat.getField(iconView, "mMiuiGxzwAnimView")
-        val internalView = LockscreenCompat.getField(animWrapper, "mMiuiGxzwAnimView") as? View
-        if (internalView != null) {
-            val targetAlpha = if (hide && !dozing) 0f else 1f
-            if (internalView.alpha != targetAlpha) {
-                internalView.alpha = targetAlpha
+        val apply = {
+            runCatching {
+                val dozing = LockscreenCompat.getBooleanField(iconView, "mDozing", false)
+                val animWrapper = LockscreenCompat.getField(iconView, "mMiuiGxzwAnimView")
+                val internalView = LockscreenCompat.getField(animWrapper, "mMiuiGxzwAnimView") as? View
+                if (internalView != null) {
+                    val targetAlpha = if (hide && !dozing) 0f else 1f
+                    if (internalView.alpha != targetAlpha) {
+                        internalView.alpha = targetAlpha
+                    }
+                }
             }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply()
+        } else {
+            main.post { apply() }
         }
     }
 
