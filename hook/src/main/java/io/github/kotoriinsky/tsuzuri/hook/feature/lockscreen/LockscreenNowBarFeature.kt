@@ -270,21 +270,22 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             onLayoutBoundsChanged = { avoidBottomPx ->
                 LockscreenTweaksFeature.activeNowBarAvoidBottomPx = avoidBottomPx
             },
-        )
+        ).apply {
+            // 必须分配唯一 View ID：KeyguardRootView 为 ConstraintLayout，
+            // NotificationNumStateViewBinder 会对其执行 ConstraintSet.clone()，任何 NO_ID 子视图都会直接崩溃。
+            id = View.generateViewId()
+        }
         view.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
 
-        val lp = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        )
+        val parentLp = LockscreenCompat.createMatchParentLayoutParams(parentHost)
         val mountedIntoParent = runCatching {
             parentHost.clipChildren = false
             parentHost.clipToPadding = false
             val bottomIdx = parentHost.indexOfChild(bottomArea)
             if (parentHost !== bottomArea && bottomIdx >= 0) {
-                parentHost.addView(view, bottomIdx + 1, lp)
+                parentHost.addView(view, bottomIdx + 1, parentLp)
             } else {
-                parentHost.addView(view, lp)
+                parentHost.addView(view, parentLp)
             }
             true
         }.getOrDefault(false)
@@ -295,7 +296,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             runCatching {
                 bottomArea.clipChildren = false
                 bottomArea.clipToPadding = false
-                bottomArea.addView(view, lp)
+                bottomArea.addView(view, LockscreenCompat.createMatchParentLayoutParams(bottomArea))
                 bottomArea
             }.getOrNull() ?: return
         }

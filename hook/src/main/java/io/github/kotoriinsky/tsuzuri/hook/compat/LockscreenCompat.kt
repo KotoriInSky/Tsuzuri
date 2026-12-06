@@ -259,6 +259,52 @@ internal object LockscreenCompat {
         return if (id != 0) bottomContainer.findViewById(id) else null
     }
 
+    /**
+     * 为挂载到宿主容器（特别是 `KeyguardRootView` 等 `ConstraintLayout`）的铺满覆层构造匹配的 `LayoutParams`。
+     *
+     * 当宿主为 `ConstraintLayout` 时，使用宿主自身类加载器构造 `ConstraintLayout.LayoutParams` 并四边约束到
+     * `PARENT_ID (0)`，避免 SystemUI 后续调用 `ConstraintSet.clone / applyTo` 时丢失位置或尺寸。
+     */
+    fun createMatchParentLayoutParams(parent: ViewGroup): ViewGroup.LayoutParams {
+        val cl = parent.javaClass.classLoader
+        val isConstraintLayout = runCatching {
+            var c: Class<*>? = parent.javaClass
+            var hit = false
+            while (c != null) {
+                if (c.name == "androidx.constraintlayout.widget.ConstraintLayout") {
+                    hit = true
+                    break
+                }
+                c = c.superclass
+            }
+            hit
+        }.getOrDefault(false)
+
+        if (isConstraintLayout && cl != null) {
+            val lp = runCatching {
+                val lpCls = Class.forName(
+                    "androidx.constraintlayout.widget.ConstraintLayout\$LayoutParams",
+                    false,
+                    cl,
+                )
+                val ctor = lpCls.getConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                val instance = ctor.newInstance(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ) as ViewGroup.LayoutParams
+                for (fieldName in arrayOf("startToStart", "endToEnd", "topToTop", "bottomToBottom", "leftToLeft", "rightToRight")) {
+                    runCatching { lpCls.getField(fieldName).setInt(instance, 0) }
+                }
+                instance
+            }.getOrNull()
+            if (lp != null) return lp
+        }
+        return ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+    }
+
     fun isSystemNightMode(context: Context?): Boolean {
         if (context == null) return true
         return runCatching {
