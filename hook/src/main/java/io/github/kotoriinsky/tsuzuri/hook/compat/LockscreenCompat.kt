@@ -1,6 +1,7 @@
 package io.github.kotoriinsky.tsuzuri.hook.compat
 
 import android.app.KeyguardManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
@@ -17,6 +18,8 @@ import io.github.kotoriinsky.tsuzuri.core.geometry.LockscreenNowBarGeometry
 import io.github.kotoriinsky.tsuzuri.core.geometry.ShortcutMetrics
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Proxy
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -45,8 +48,18 @@ internal object LockscreenCompat {
         "com.android.systemui.statusbar.StatusBarStateControllerImpl"
     const val CLS_NOTIFI_FULL_AOD =
         "com.android.systemui.statusbar.notification.fullaod.NotifiFullAodController"
+    const val CLS_NOTIFI_FULL_AOD_INTERFACE =
+        "com.android.systemui.statusbar.notification.fullaod.INotifiFullAodListener"
     const val CLS_NOTIFI_FULL_AOD_LISTENER =
         "com.android.systemui.statusbar.notification.fullaod.NotifiFullAodController\$FullAodTransitionListener"
+    const val CLS_KG_NOTIF_VISIBILITY =
+        "com.android.systemui.statusbar.notification.interruption.KeyguardNotificationVisibilityProviderImpl"
+    const val CLS_DEPENDENCY =
+        "com.android.systemui.Dependency"
+    const val CLS_ACTIVITY_STARTER =
+        "com.android.systemui.plugins.ActivityStarter"
+    const val CLS_MIUI_BLUR_UTILS =
+        "miuix.core.util.MiuiBlurUtils"
     const val CLS_INDICATION_ROTATE =
         "com.android.systemui.keyguard.KeyguardIndicationRotateTextViewController"
     const val CLS_GXZW_ICON_VIEW =
@@ -330,6 +343,31 @@ internal object LockscreenCompat {
         out
     }.getOrDefault(emptyList())
 
+    /**
+     * 在当前 SystemUI 进程已挂载的窗口视图树中查找 `KeyguardBottomAreaView`。
+     * 用于 `autoHotReload` 热重载后无需重启 SystemUI 即可立刻重挂 `NowBarOverlayView`。
+     */
+    fun findAttachedKeyguardBottomView(): ViewGroup? = runCatching {
+        val g = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
+        val views = g.javaClass.getDeclaredField("mViews").apply { isAccessible = true }.get(g) as List<*>
+        for (v in views) {
+            val vg = v as? ViewGroup ?: continue
+            val hit = findViewByClassName(vg, CLS_KEYGUARD_BOTTOM_VIEW)
+            if (hit != null) return@runCatching hit
+        }
+        null
+    }.getOrNull()
+
+    private fun findViewByClassName(root: ViewGroup, className: String): ViewGroup? {
+        if (root.javaClass.name == className) return root
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i) as? ViewGroup ?: continue
+            val hit = findViewByClassName(child, className)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
     /** 触发系统息屏（SystemUI 拥有 `DEVICE_POWER` 权限）。 */
     fun goToSleep(context: Context): Boolean = runCatching {
         val pm = context.getSystemService(PowerManager::class.java) ?: return false
@@ -338,7 +376,7 @@ internal object LockscreenCompat {
         true
     }.getOrDefault(false)
 
-    // ── HyperOS 4 MiuiX 原生硬件背景模糊 / 元素混色 / 液态玻璃 / 阴影 ────────
+    // ── HyperOS 4 MiuiX 原生双层硬件模糊 / 元素混色 / 液态玻璃 / 阴影 ────────
 
     private val mSetBgBlurMode: Method? by lazy {
         runCatching { View::class.java.getMethod("setMiBackgroundBlurMode", Int::class.javaPrimitiveType) }.getOrNull()
@@ -351,6 +389,9 @@ internal object LockscreenCompat {
     }
     private val mSetViewBlurMode: Method? by lazy {
         runCatching { View::class.java.getMethod("setMiViewBlurMode", Int::class.javaPrimitiveType) }.getOrNull()
+    }
+    private val mSetMiBlurWinType: Method? by lazy {
+        runCatching { View::class.java.getMethod("setMiBlurWinType", Int::class.javaPrimitiveType) }.getOrNull()
     }
     private val mClearBlendColor: Method? by lazy {
         runCatching { View::class.java.getMethod("clearMiBackgroundBlendColor") }.getOrNull()
@@ -404,7 +445,8 @@ internal object LockscreenCompat {
     /** 缓存 SystemUI 锁屏混色、液态玻璃与 MiuiX 卡片尺寸资源，避免每帧重复查询 Resources。 */
     internal data class MiuiMaterialTokens(
         val blurRadiusPx: Int,
-        val glassBlurRadiusPx: Int,
+        val glassSmallBlurRadiusPx: Int,
+        val glassBigBlurRadiusPx: Int,
         val cardRadiusPx: Float,
         val sidePaddingPx: Float,
         val solidLightBg: Int,
@@ -471,14 +513,18 @@ internal object LockscreenCompat {
         // notification_side_paddings=14dp，mode1=107，mode2=106，solid=#F3FAFAFA/#F7171717
         val blurRadius = readDimenPx("notification_container_blur_radius", (100f * density).roundToInt())
             .coerceIn((24f * density).roundToInt(), (140f * density).roundToInt())
-        val glassBlurRadius = readDimenPx("notification_glass_blur_radius", (36f * density).roundToInt())
-            .coerceIn((16f * density).roundToInt(), (100f * density).roundToInt())
+        val fallbackGlass = readDimenPx("notification_glass_blur_radius", (36f * density).roundToInt())
+        val glassSmallMax = readDimenPx("notification_glass_small_blur_max_radius", fallbackGlass)
+            .coerceIn((12f * density).roundToInt(), (100f * density).roundToInt())
+        val glassBigMax = readDimenPx("notification_glass_big_blur_max_radius", fallbackGlass)
+            .coerceIn((16f * density).roundToInt(), (120f * density).roundToInt())
         val cardRadius = readDimenFloat("notification_item_bg_radius", 24f * density)
         val sidePad = readDimenFloat("notification_side_paddings", 14f * density)
 
         val tokens = MiuiMaterialTokens(
             blurRadiusPx = blurRadius,
-            glassBlurRadiusPx = glassBlurRadius,
+            glassSmallBlurRadiusPx = glassSmallMax,
+            glassBigBlurRadiusPx = glassBigMax,
             cardRadiusPx = cardRadius,
             sidePaddingPx = sidePad,
             solidLightBg = readColor(lightCtx, "notification_bg_color", 0xF3FAFAFA.toInt()),
@@ -499,88 +545,183 @@ internal object LockscreenCompat {
     }
 
     /**
-     * 对锁屏卡片视图应用 HyperOS 4 原生 MiuiX 硬件背景模糊 / 元素混色 / 液态玻璃材质。
+     * 第一层（父容器）：按 HyperOS 4 `NotificationUtil.applyContainerViewBlur` 契约为模糊宿主开启背景模糊采样。
      *
-     * 严格对齐 `NotifiFullAodController` 行为：浅色/深色与全屏息屏直接按 `lightColor -> darkColor`
-     * 插值传给 `addMiBackgroundBlendColor`（不篡改 mode 106/107 的通道编码），液态玻璃按
-     * `notification_glass_params_on_keyguard -> notification_glass_params_full_aod` 同帧线性插值。
-     *
-     * @return `true` 表示硬件材质已成功生效（调用方无需再铺不透明底色，让真实背景模糊透出）；
-     *         `false` 表示当前为纯色模式或设备不支持，调用方走 MiuiX 原生底色降级。
+     * 关键约束：父容器只开 `setMiBackgroundBlurMode(1)` 且必须保持 `setMiViewBlurMode(0)`，
+     * 严禁与子元素混色/液态玻璃写在同一 View 上，否则 HWUI 混色通道会断层跳变。
      */
-    fun applyMiuiSurfaceMaterial(
-        view: View,
+    fun configureBlurHost(blurHost: View, enabled: Boolean): Boolean {
+        if (!enabled) {
+            clearBlurHost(blurHost)
+            return false
+        }
+        val bgBlurMode = mSetBgBlurMode ?: return false
+        val bgBlurRadius = mSetBgBlurRadius ?: return false
+        val tokens = resolveMaterialTokens(blurHost.context)
+        return runCatching {
+            bgBlurRadius.invoke(blurHost, tokens.blurRadiusPx)
+            mSetGlassBlurRadius?.invoke(blurHost, tokens.glassSmallBlurRadiusPx, tokens.glassBigBlurRadiusPx)
+            mSetViewBlurMode?.invoke(blurHost, 0)
+            bgBlurMode.invoke(blurHost, 1)
+            mSetPassWindowBlur?.invoke(blurHost, true)
+            mSetMiBlurWinType?.invoke(blurHost, 1)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun clearBlurHost(blurHost: View) {
+        runCatching { mSetBgBlurMode?.invoke(blurHost, 0) }
+        runCatching { mSetViewBlurMode?.invoke(blurHost, 0) }
+        runCatching { mSetPassWindowBlur?.invoke(blurHost, false) }
+    }
+
+    /**
+     * 第二层（子背景视图）：按 HyperOS 4 `NotificationUtil.applyElementViewBlend` + `MiGlassCompat`
+     * 契约对卡片独立背景层应用元素混色与液态玻璃材质。
+     *
+     * 关键约束：子视图必须保持 `setMiBackgroundBlurMode(0)`、`setMiViewBlurMode(1)`，直接采样父容器
+     * 的 100dp 硬件模糊缓冲区；文字与图标绘制在子背景层之上，不受混色污染。
+     */
+    fun applyElementSurface(
+        backdropView: View,
         material: String,
         darkProgress: Float,
         dozeAmount: Float,
+        shadowHost: View = backdropView,
         shadowAlphaScale: Float = 1f,
+        nativeColor1: Int? = null,
+        nativeMode1: Int? = null,
+        nativeColor2: Int? = null,
+        nativeMode2: Int? = null,
+        nativeGlassParams: FloatArray? = null,
     ): Boolean {
         val dark = darkProgress.coerceIn(0f, 1f)
         val aod = dozeAmount.coerceIn(0f, 1f)
-        val density = view.resources.displayMetrics.density
+        val density = backdropView.resources.displayMetrics.density
 
         if (material == LockscreenNowBar.MATERIAL_SOLID) {
-            clearMiuiSurfaceMaterial(view)
+            clearElementSurface(backdropView, shadowHost)
             applyMiuiShadow(
-                view,
-                alpha = ((1f - aod) * 72f * shadowAlphaScale).roundToInt(),
+                shadowHost,
+                alpha = ((1f - aod) * 70f * shadowAlphaScale).roundToInt(),
                 offsetY = 6f * density,
                 radius = 22f * density,
             )
             return false
         }
 
-        val bgBlurMode = mSetBgBlurMode ?: return false
-        val bgBlurRadius = mSetBgBlurRadius ?: return false
         val viewBlurMode = mSetViewBlurMode ?: return false
         val clearBlend = mClearBlendColor ?: return false
         val addBlend = mAddBlendColor ?: return false
 
-        val tokens = resolveMaterialTokens(view.context)
+        val tokens = resolveMaterialTokens(backdropView.context)
         val effDark = (dark + (1f - dark) * aod).coerceIn(0f, 1f)
-        val finalC1 = lerpArgb(tokens.lightColor1, tokens.darkColor1, effDark)
-        val finalC2 = lerpArgb(tokens.lightColor2, tokens.darkColor2, effDark)
+        val c1 = nativeColor1 ?: lerpArgb(tokens.lightColor1, tokens.darkColor1, effDark)
+        val m1 = nativeMode1 ?: tokens.mode1
+        val c2 = nativeColor2 ?: lerpArgb(tokens.lightColor2, tokens.darkColor2, effDark)
+        val m2 = nativeMode2 ?: tokens.mode2
 
         return runCatching {
             val isGlass = material == LockscreenNowBar.MATERIAL_GLASS
-            bgBlurRadius.invoke(view, tokens.blurRadiusPx)
-            bgBlurMode.invoke(view, 1)
-            mSetPassWindowBlur?.invoke(view, true)
-
-            viewBlurMode.invoke(view, 1)
-            clearBlend.invoke(view)
-            addBlend.invoke(view, finalC1, tokens.mode1)
-            addBlend.invoke(view, finalC2, tokens.mode2)
+            mSetBgBlurMode?.invoke(backdropView, 0)
+            viewBlurMode.invoke(backdropView, 1)
+            clearBlend.invoke(backdropView)
+            addBlend.invoke(backdropView, c1, m1)
+            addBlend.invoke(backdropView, c2, m2)
 
             if (isGlass && mSetMaterialType != null) {
-                mSetGlassBlurRadius?.invoke(view, tokens.glassBlurRadiusPx, tokens.glassBlurRadiusPx)
-                if (view.width > 0 && view.height > 0) {
-                    mSetGlassSdfMaxSize?.invoke(view, view.width.toFloat(), view.height.toFloat())
+                if (backdropView.width > 0 && backdropView.height > 0) {
+                    mSetGlassSdfMaxSize?.invoke(backdropView, backdropView.width.toFloat(), backdropView.height.toFloat())
                 }
-                mSetMaterialType?.invoke(view, 1)
-                val awakeParams = tokens.glassAwakeParams
-                val aodParams = tokens.glassFullAodParams
-                if (awakeParams != null && mSetGlassParams != null) {
-                    val interpolated = if (aodParams != null && aodParams.size == awakeParams.size && aod > 0.005f) {
-                        FloatArray(awakeParams.size) { i ->
-                            awakeParams[i] * (1f - aod) + aodParams[i] * aod
-                        }
-                    } else {
-                        awakeParams
-                    }
-                    mSetGlassParams?.invoke(view, interpolated)
-                }
+                applyInterpolatedGlassParams(backdropView, tokens, aod, overrideParams = nativeGlassParams)
+                mSetMaterialType?.invoke(backdropView, 1)
             } else {
-                mSetMaterialType?.invoke(view, 0)
+                mSetMaterialType?.invoke(backdropView, 0)
             }
 
-            val shadowAlpha = ((1f - aod) * (if (isGlass) 58f else 76f) * shadowAlphaScale).roundToInt()
-            applyMiuiShadow(view, alpha = shadowAlpha, offsetY = 6f * density, radius = 24f * density)
+            val shadowAlpha = ((1f - aod) * (if (isGlass) 54f else 74f) * shadowAlphaScale).roundToInt()
+            applyMiuiShadow(shadowHost, alpha = shadowAlpha, offsetY = 6f * density, radius = 24f * density)
             true
         }.getOrDefault(false)
     }
 
-    /** 液态玻璃 SDF 尺寸必须随视图缩放/展开实时更新（对标 `MiGlassCompat.setMiGlassSdfMaxSizeCompat`）。 */
+    /**
+     * 120Hz 动画逐帧轻量更新（对标 `ExpandableNotificationRowInjector.MiuiRowFullAodListener`）：
+     * 仅刷新 `backdropView` 的元素混色与液态玻璃数组，绝不重设容器模糊模式或重建材质管线。
+     */
+    fun updateElementBlendFrame(
+        backdropView: View,
+        material: String,
+        darkProgress: Float,
+        dozeAmount: Float,
+        shadowHost: View = backdropView,
+        shadowAlphaScale: Float = 1f,
+        nativeColor1: Int? = null,
+        nativeMode1: Int? = null,
+        nativeColor2: Int? = null,
+        nativeMode2: Int? = null,
+        nativeGlassParams: FloatArray? = null,
+    ) {
+        val dark = darkProgress.coerceIn(0f, 1f)
+        val aod = dozeAmount.coerceIn(0f, 1f)
+        val density = backdropView.resources.displayMetrics.density
+        val isGlass = material == LockscreenNowBar.MATERIAL_GLASS
+
+        if (material == LockscreenNowBar.MATERIAL_SOLID) {
+            applyMiuiShadow(
+                shadowHost,
+                alpha = ((1f - aod) * 70f * shadowAlphaScale).roundToInt(),
+                offsetY = 6f * density,
+                radius = 22f * density,
+            )
+            return
+        }
+
+        val clearBlend = mClearBlendColor ?: return
+        val addBlend = mAddBlendColor ?: return
+        val tokens = resolveMaterialTokens(backdropView.context)
+        val effDark = (dark + (1f - dark) * aod).coerceIn(0f, 1f)
+        val c1 = nativeColor1 ?: lerpArgb(tokens.lightColor1, tokens.darkColor1, effDark)
+        val m1 = nativeMode1 ?: tokens.mode1
+        val c2 = nativeColor2 ?: lerpArgb(tokens.lightColor2, tokens.darkColor2, effDark)
+        val m2 = nativeMode2 ?: tokens.mode2
+
+        runCatching {
+            clearBlend.invoke(backdropView)
+            addBlend.invoke(backdropView, c1, m1)
+            addBlend.invoke(backdropView, c2, m2)
+            if (isGlass && mSetGlassParams != null) {
+                applyInterpolatedGlassParams(backdropView, tokens, aod, overrideParams = nativeGlassParams)
+            }
+            val shadowAlpha = ((1f - aod) * (if (isGlass) 54f else 74f) * shadowAlphaScale).roundToInt()
+            applyMiuiShadow(shadowHost, alpha = shadowAlpha, offsetY = 6f * density, radius = 24f * density)
+        }
+    }
+
+    private fun applyInterpolatedGlassParams(
+        view: View,
+        tokens: MiuiMaterialTokens,
+        aod: Float,
+        overrideParams: FloatArray?,
+    ) {
+        val mGlass = mSetGlassParams ?: return
+        if (overrideParams != null && overrideParams.isNotEmpty()) {
+            mGlass.invoke(view, overrideParams)
+            return
+        }
+        val awakeParams = tokens.glassAwakeParams ?: return
+        val aodParams = tokens.glassFullAodParams
+        val params = if (aodParams != null && aodParams.size == awakeParams.size && aod > 0.002f) {
+            FloatArray(awakeParams.size) { i ->
+                awakeParams[i] * (1f - aod) + aodParams[i] * aod
+            }
+        } else {
+            awakeParams
+        }
+        mGlass.invoke(view, params)
+    }
+
+    /** 液态玻璃 SDF 尺寸随视图布局变化实时同步。 */
     fun updateMiuiGlassSdfSize(view: View, width: Float, height: Float) {
         if (width <= 0f || height <= 0f) return
         runCatching { mSetGlassSdfMaxSize?.invoke(view, width, height) }
@@ -598,14 +739,195 @@ internal object LockscreenCompat {
         }
     }
 
-    fun clearMiuiSurfaceMaterial(view: View) {
-        runCatching { mSetMaterialType?.invoke(view, 0) }
-        runCatching { mSetBgBlurMode?.invoke(view, 0) }
-        runCatching { mSetViewBlurMode?.invoke(view, 0) }
-        runCatching { mClearBlendColor?.invoke(view) }
-        runCatching { mSetPassWindowBlur?.invoke(view, false) }
-        applyMiuiShadow(view, 0, 0f, 0f)
+    fun clearElementSurface(backdropView: View, shadowHost: View = backdropView) {
+        runCatching { mSetMaterialType?.invoke(backdropView, 0) }
+        runCatching { mSetBgBlurMode?.invoke(backdropView, 0) }
+        runCatching { mSetViewBlurMode?.invoke(backdropView, 0) }
+        runCatching { mClearBlendColor?.invoke(backdropView) }
+        runCatching { mSetPassWindowBlur?.invoke(backdropView, false) }
+        applyMiuiShadow(shadowHost, 0, 0f, 0f)
     }
+
+    fun clearMiuiSurfaceMaterial(view: View) {
+        clearElementSurface(view, view)
+    }
+
+    // ── NotifiFullAodController 120Hz 原生回调代理 ──────────────────────────
+
+    internal data class FullAodCallbackHandle(
+        val controller: Any,
+        val proxy: Any,
+    )
+
+    internal data class FullAodFrame(
+        val color1: Int,
+        val mode1: Int,
+        val color2: Int,
+        val mode2: Int,
+        val glassParams: FloatArray?,
+        val isGlassMode: Boolean,
+        val transitionAlpha: Float,
+    )
+
+    /**
+     * 通过动态代理向 HyperOS 4 `NotifiFullAodController` 直接注册 `INotifiFullAodListener`，
+     * 接收系统 Folme 驱动的 120Hz 逐帧混色与液态玻璃参数，与原生锁屏通知严格同频。
+     */
+    fun registerFullAodCallback(
+        controller: Any,
+        classLoader: ClassLoader,
+        onUpdateFrame: (FullAodFrame) -> Unit,
+        onFullAodChange: (darkMode: Boolean, isGlassMode: Boolean) -> Unit,
+        onComplete: () -> Unit,
+    ): FullAodCallbackHandle? {
+        val iface = loadClassOrNull(classLoader, CLS_NOTIFI_FULL_AOD_INTERFACE) ?: return null
+        val addMethod = findMethodInHierarchy(controller.javaClass, "addCallback", iface) ?: return null
+        return runCatching {
+            val proxy = Proxy.newProxyInstance(classLoader, arrayOf(iface)) { proxyObj, method, args ->
+                when (method.name) {
+                    "updateFullAodAnimState" -> {
+                        if (args != null && args.size >= 14) {
+                            val frame = FullAodFrame(
+                                color1 = (args[0] as? Int) ?: 0,
+                                mode1 = (args[1] as? Int) ?: 107,
+                                color2 = (args[2] as? Int) ?: 0,
+                                mode2 = (args[3] as? Int) ?: 106,
+                                glassParams = args[10] as? FloatArray,
+                                isGlassMode = (args[12] as? Boolean) ?: false,
+                                transitionAlpha = (args[13] as? Float) ?: 1f,
+                            )
+                            onUpdateFrame(frame)
+                        }
+                        null
+                    }
+                    "onFullAodChange" -> {
+                        val dark = (args?.getOrNull(0) as? Boolean) ?: false
+                        val glass = (args?.getOrNull(1) as? Boolean) ?: false
+                        onFullAodChange(dark, glass)
+                        null
+                    }
+                    "completeFullAodAnim" -> {
+                        onComplete()
+                        null
+                    }
+                    "equals" -> proxyObj === args?.firstOrNull()
+                    "hashCode" -> System.identityHashCode(proxyObj)
+                    "toString" -> "TsuzuriFullAodListener"
+                    else -> null
+                }
+            }
+            addMethod.invoke(controller, proxy)
+            FullAodCallbackHandle(controller, proxy)
+        }.getOrNull()
+    }
+
+    fun unregisterFullAodCallback(handle: FullAodCallbackHandle?) {
+        handle ?: return
+        runCatching {
+            val listeners = getField(handle.controller, "mListeners") as? MutableList<*>
+            listeners?.remove(handle.proxy)
+        }
+    }
+
+    /**
+     * 读取 `NotifiFullAodController` 当前连续息屏深度（`0f` = 亮屏，`1f` = 全屏息屏）。
+     */
+    fun readFullAodState(controller: Any?, glassParams: FloatArray? = null): Triple<Boolean, Boolean, Float>? {
+        controller ?: return null
+        return runCatching {
+            val cls = controller.javaClass
+            val enableFullAod = cls.getDeclaredField("mEnableFullAod").apply { isAccessible = true }.getBoolean(null)
+            val darkMode = cls.getDeclaredField("mDarkMode").apply { isAccessible = true }.getBoolean(null)
+            val animating = cls.getDeclaredField("mIsAnimating").apply { isAccessible = true }.getBoolean(null)
+            val fraction = ((getField(controller, "mCurrentFraction") as? Float) ?: 0f).coerceIn(0f, 1f)
+            val aodDepth = when {
+                animating && fraction > 0f -> if (enableFullAod) fraction else (1f - fraction)
+                glassParams != null -> estimateAodDepthFromGlass(controller, glassParams)
+                    ?: if (enableFullAod) 1f else 0f
+                else -> if (enableFullAod) 1f else 0f
+            }.coerceIn(0f, 1f)
+            Triple(darkMode, enableFullAod, aodDepth)
+        }.getOrNull()
+    }
+
+    private fun estimateAodDepthFromGlass(controller: Any, current: FloatArray): Float? {
+        val awake = getField(controller, "mGlassParamsOnKeyguard") as? FloatArray ?: return null
+        val fullAod = getField(controller, "mGlassParamsFullAod") as? FloatArray ?: return null
+        if (awake.size != fullAod.size || current.size != awake.size) return null
+        var bestIdx = -1
+        var maxSpan = 0.05f
+        for (i in awake.indices) {
+            val span = abs(fullAod[i] - awake[i])
+            if (span > maxSpan) {
+                maxSpan = span
+                bestIdx = i
+            }
+        }
+        if (bestIdx < 0) return null
+        return ((current[bestIdx] - awake[bestIdx]) / (fullAod[bestIdx] - awake[bestIdx])).coerceIn(0f, 1f)
+    }
+
+    // ── 锁屏原生通知显隐刷新 & 锁屏点击解锁启动 ────────────────────────────
+
+    /** 主动通知 `KeyguardNotificationVisibilityProviderImpl` 刷新锁屏原生通知列表显隐。 */
+    fun invalidateKeyguardNotificationVisibility(provider: Any?, reason: String) {
+        provider ?: return
+        runCatching {
+            val method = provider.javaClass.declaredMethods.firstOrNull {
+                it.name == "access\$notifyStateChanged" && it.parameterTypes.size == 2
+            }
+            if (method != null) {
+                method.isAccessible = true
+                method.invoke(null, provider, reason)
+                return
+            }
+            val listenerSet = getField(provider, "onStateChangedListeners") ?: return
+            val listeners = getField(listenerSet, "listeners") as? Iterable<*> ?: return
+            for (item in listeners) {
+                val accept = item?.javaClass?.getMethod("accept", Any::class.java)
+                accept?.invoke(item, reason)
+            }
+        }
+    }
+
+    /**
+     * 在锁屏态通过 SystemUI 原生 `ActivityStarter.postStartActivityDismissingKeyguard(PendingIntent)`
+     * 触发平滑解锁并打开目标应用；找不到单例时回退直接 `PendingIntent.send()`。
+     */
+    fun startPendingIntentDismissingKeyguard(classLoader: ClassLoader, pendingIntent: PendingIntent): Boolean {
+        val launched = runCatching {
+            val starter = resolveActivityStarter(classLoader) ?: return@runCatching false
+            val m = findMethodInHierarchy(
+                starter.javaClass,
+                "postStartActivityDismissingKeyguard",
+                PendingIntent::class.java,
+            ) ?: findMethodInHierarchy(
+                starter.javaClass,
+                "startPendingIntentDismissingKeyguard",
+                PendingIntent::class.java,
+            ) ?: return@runCatching false
+            m.invoke(starter, pendingIntent)
+            true
+        }.getOrDefault(false)
+        if (launched) return true
+        return runCatching {
+            pendingIntent.send()
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun resolveActivityStarter(classLoader: ClassLoader): Any? = runCatching {
+        val depCls = loadClassOrNull(classLoader, CLS_DEPENDENCY) ?: return@runCatching null
+        val sDep = depCls.getDeclaredField("sDependency").apply { isAccessible = true }.get(null) ?: return@runCatching null
+        val legacy = getField(sDep, "mMiuiLegacyDependency")
+        val lazyStarter = getField(legacy, "mActivityStarter")
+        val fromLegacy = callNoArg(lazyStarter, "get")
+        if (fromLegacy != null) return@runCatching fromLegacy
+
+        val starterIface = loadClassOrNull(classLoader, CLS_ACTIVITY_STARTER) ?: return@runCatching null
+        val getDep = findMethodInHierarchy(depCls, "getDependencyInner", Any::class.java) ?: return@runCatching null
+        getDep.invoke(sDep, starterIface)
+    }.getOrNull()
 
     private fun lerpArgb(from: Int, to: Int, t: Float): Int {
         val k = t.coerceIn(0f, 1f)

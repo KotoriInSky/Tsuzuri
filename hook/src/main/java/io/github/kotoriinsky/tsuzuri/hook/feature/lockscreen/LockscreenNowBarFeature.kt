@@ -1,6 +1,7 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.lockscreen
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -62,6 +63,22 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     private const val CHARGING_REFRESH_MS = 8_000L
     private const val MAX_NORMAL_NOTIFICATION_CARDS = 6
 
+    /** 系统后台常驻/调试/互联噪声包黑名单（不作为普通通知展示在锁屏实时窗）。 */
+    private val SYSTEM_NOISE_PACKAGES = setOf(
+        "android",
+        "com.android.shell",
+        "com.android.systemui",
+        "com.miui.securitycenter",
+        "com.miui.powerkeeper",
+        "com.miui.daemon",
+        "com.miui.notification",
+        "com.xiaomi.mirror",
+        "com.milink.service",
+        "com.xiaomi.mi_connect_service",
+        "com.xiaomi.aicr",
+        "com.android.providers.downloads",
+    )
+
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile private var hookCtx: HookContext? = null
@@ -76,11 +93,15 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     @Volatile private var preDrawListener: ViewTreeObserver.OnPreDrawListener? = null
     @Volatile private var overlayView: NowBarOverlayView? = null
     @Volatile private var notifListenerRef: WeakReference<NotificationListenerService>? = null
+    @Volatile private var kgNotifVisibilityProviderRef: WeakReference<Any>? = null
+    @Volatile private var fullAodControllerRef: WeakReference<Any>? = null
+    @Volatile private var fullAodCallbackHandle: LockscreenCompat.FullAodCallbackHandle? = null
     @Volatile private var activeNotificationsSeeded = false
 
     // ── 小米原生深浅色与全屏息屏过渡状态 ───────────────────────────────────
     @Volatile private var systemDarkMode: Boolean = true
     @Volatile private var fullAodActive: Boolean = false
+    @Volatile private var fullAodAnimating: Boolean = false
     @Volatile private var isDozing: Boolean = false
     @Volatile private var dozeAmount: Float = 0f
 
@@ -90,6 +111,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     @Volatile private var pendingFocusCardId: String? = null
     private val notifCards = ConcurrentHashMap<String, NowBarCard>()
     private val dismissedIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    /** 解锁时已见过的普通通知时间戳（`cardId -> updatedAt`），不取消系统通知，下次锁屏自动隐去旧通知，新消息到来立即重现。 */
+    private val seenOnUnlockPostTimes = ConcurrentHashMap<String, Long>()
     private val hiddenIslandViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
     // 充电采样缓存
@@ -129,6 +152,10 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             main.post {
                 refreshChargingCard(forcePulse = false)
                 syncToView()
+                LockscreenCompat.invalidateKeyguardNotificationVisibility(
+                    kgNotifVisibilityProviderRef?.get(),
+                    "tsuzuri_nowbar_pref_changed",
+                )
             }
         }
     }
@@ -151,11 +178,13 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val missing = ArrayList<String>()
         hookKeyguardBottomArea(ctx, missing)
         hookNotificationListener(ctx, missing)
+        hookNativeLockscreenNotificationHide(ctx, missing)
         hookNativeThemeAndFullAod(ctx, missing)
 
         main.post {
             registerSystemReceiver(host)
             registerMediaObserver(host)
+            LockscreenCompat.findAttachedKeyguardBottomView()?.let { attachForBottomArea(it) }
             syncToView()
         }
 
@@ -170,8 +199,16 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         main.post {
             unregisterSystemReceiver()
             unregisterMediaObserver()
+            LockscreenCompat.unregisterFullAodCallback(fullAodCallbackHandle)
+            fullAodCallbackHandle = null
+            fullAodControllerRef = null
             detachOverlayView()
             restoreTopDynamicIslands()
+            LockscreenCompat.invalidateKeyguardNotificationVisibility(
+                kgNotifVisibilityProviderRef?.get(),
+                "tsuzuri_nowbar_uninstall",
+            )
+            kgNotifVisibilityProviderRef = null
             LockscreenTweaksFeature.activeNowBarAvoidBottomPx = 0f
             LockscreenTweaksFeature.nowBarTouchGuard = null
         }
@@ -181,10 +218,12 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         pendingFocusCardId = null
         notifCards.clear()
         dismissedIds.clear()
+        seenOnUnlockPostTimes.clear()
         notifListenerRef = null
         activeNotificationsSeeded = false
         cachedShortcuts = null
         fullAodActive = false
+        fullAodAnimating = false
         isDozing = false
         dozeAmount = 0f
         hookCtx = null
@@ -311,6 +350,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         LockscreenTweaksFeature.nowBarTouchGuard = { x, y ->
             overlayView?.containsRawPoint(x, y) == true
         }
+        hookCtx?.log(Log.INFO, "[$TAG] 实时窗视图已挂载：host=${finalHost.javaClass.simpleName}")
         syncToView()
     }
 
@@ -383,13 +423,124 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         LockscreenTweaksFeature.activeNowBarAvoidBottomPx = 0f
     }
 
-    // ── 2. 小米原生深浅色与全屏息屏同步（NotifiFullAodController + Doze） ──
+    // ── 2. 锁屏原生通知默认同步隐藏（仅纯锁屏/息屏态生效，解锁/下拉通知栏完整保留） ──
+
+    private fun hookNativeLockscreenNotificationHide(ctx: HookContext, missing: MutableList<String>) {
+        val providerCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_KG_NOTIF_VISIBILITY)
+        val shouldHide = providerCls?.declaredMethods?.firstOrNull {
+            it.name == "shouldHideNotification" &&
+                it.parameterTypes.size == 2 &&
+                it.parameterTypes[1] == Boolean::class.javaPrimitiveType
+        }
+        if (shouldHide == null) {
+            missing += "${LockscreenCompat.CLS_KG_NOTIF_VISIBILITY}#shouldHideNotification(NotificationEntry,boolean)"
+            return
+        }
+        track(ctx.module.hook(shouldHide).intercept { chain ->
+            val provider = chain.thisObject
+            if (provider != null && kgNotifVisibilityProviderRef?.get() !== provider) {
+                kgNotifVisibilityProviderRef = WeakReference(provider)
+            }
+            val isLockedArg = (chain.getArg(1) as? Boolean) == true
+            if (isLockedArg) {
+                val cfg = currentConfig()
+                if (cfg.enabled && cfg.normalNotifications) {
+                    val stateCtrl = LockscreenCompat.getField(provider, "statusBarStateController")
+                    val barState = (LockscreenCompat.callNoArg(stateCtrl, "getState") as? Int) ?: -1
+                    // StatusBarState: SHADE = 0, KEYGUARD = 1, SHADE_LOCKED = 2
+                    // 仅在纯锁屏/息屏态（KEYGUARD == 1）隐藏系统原生锁屏通知列表，
+                    // 解锁后或锁屏下拉通知中心（SHADE_LOCKED == 2）一律正常展示全部通知。
+                    if (barState == 1) {
+                        return@intercept true
+                    }
+                }
+            }
+            chain.proceed()
+        })
+    }
+
+    // ── 3. 小米原生深浅色与 120Hz 全屏息屏连续过渡（INotifiFullAodListener Proxy + Doze） ──
 
     private fun hookNativeThemeAndFullAod(ctx: HookContext, missing: MutableList<String>) {
-        // 2.1 小米原生 NotifiFullAodController（全屏息屏/亮屏同帧过渡与深浅切换）
         val fullAodCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_NOTIFI_FULL_AOD)
         val listenerCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_NOTIFI_FULL_AOD_LISTENER)
 
+        fun runOnMainSync(action: () -> Unit) {
+            if (Looper.myLooper() === Looper.getMainLooper()) {
+                action()
+            } else {
+                main.post(action)
+            }
+        }
+
+        fun readStaticBool(cls: Class<*>, name: String, fallback: Boolean): Boolean = runCatching {
+            cls.getDeclaredField(name).apply { isAccessible = true }.getBoolean(null)
+        }.getOrDefault(fallback)
+
+        fun ensureFullAodProxy(controller: Any?) {
+            controller ?: return
+            if (fullAodControllerRef?.get() === controller && fullAodCallbackHandle != null) return
+            LockscreenCompat.unregisterFullAodCallback(fullAodCallbackHandle)
+            fullAodControllerRef = WeakReference(controller)
+            fullAodCallbackHandle = LockscreenCompat.registerFullAodCallback(
+                controller = controller,
+                classLoader = ctx.classLoader,
+                onUpdateFrame = { frame ->
+                    val state = LockscreenCompat.readFullAodState(controller, frame.glassParams)
+                    val dark = state?.first ?: systemDarkMode
+                    val enabled = state?.second ?: fullAodActive
+                    val aodDepth = state?.third ?: dozeAmount
+                    fullAodActive = enabled
+                    fullAodAnimating = true
+                    systemDarkMode = dark
+                    dozeAmount = aodDepth
+                    runOnMainSync {
+                        overlayView?.applyFullAodFrame(
+                            isSystemDark = systemDarkMode,
+                            aodDepth = dozeAmount,
+                            color1 = frame.color1.takeIf { it != 0 },
+                            mode1 = frame.mode1.takeIf { it > 0 },
+                            color2 = frame.color2.takeIf { it != 0 },
+                            mode2 = frame.mode2.takeIf { it > 0 },
+                            glassParams = frame.glassParams,
+                        )
+                    }
+                },
+                onFullAodChange = { dark, _ ->
+                    // onFullAodChange 在动画中段被触发用于切换原生行样式，不硬跳 dozeAmount
+                    systemDarkMode = dark
+                },
+                onComplete = {
+                    val state = LockscreenCompat.readFullAodState(controller, null)
+                    val dark = state?.first ?: systemDarkMode
+                    val enabled = state?.second ?: fullAodActive
+                    fullAodActive = enabled
+                    fullAodAnimating = false
+                    systemDarkMode = dark
+                    dozeAmount = if (enabled) 1f else 0f
+                    runOnMainSync {
+                        overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
+                    }
+                },
+            )
+        }
+
+        // 3.1 通过 NotifiFullAodController.addCallback 捕获宿主控制器并挂入我们的 INotifiFullAodListener 代理
+        val addCallback = fullAodCls?.declaredMethods?.firstOrNull {
+            it.name == "addCallback" && it.parameterTypes.size == 1
+        }
+        if (addCallback != null) {
+            track(ctx.module.hook(addCallback).intercept { chain ->
+                val res = chain.proceed()
+                val controller = chain.thisObject
+                if (controller != null && fullAodCallbackHandle == null) {
+                    main.post { ensureFullAodProxy(controller) }
+                }
+                res
+            })
+        }
+
+        // 3.2 兼顾热重载后未再次调用 addCallback 以及深色非玻璃模式跳过 mListeners 的兜底同帧同步
         val onUpdate = listenerCls?.declaredMethods?.firstOrNull {
             it.name == "onUpdate" && it.parameterTypes.size == 2
         }
@@ -397,17 +548,42 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             track(ctx.module.hook(onUpdate).intercept { chain ->
                 val res = chain.proceed()
                 val outer = LockscreenCompat.getField(chain.thisObject, "this\$0")
-                val enabled = runCatching {
-                    fullAodCls.getDeclaredField("mEnableFullAod").apply { isAccessible = true }.getBoolean(null)
-                }.getOrDefault(fullAodActive)
-                val fraction = ((LockscreenCompat.getField(outer, "mCurrentFraction") as? Float) ?: 0f).coerceIn(0f, 1f)
-                fullAodActive = enabled
-                val targetDoze = if (enabled) fraction else (1f - fraction)
-                dozeAmount = targetDoze.coerceIn(0f, 1f)
-                main.post {
-                    if (enabled) overlayView?.collapseIfExpanded()
-                    overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
+                if (outer != null && fullAodCallbackHandle == null) {
+                    ensureFullAodProxy(outer)
                 }
+                val dark = readStaticBool(fullAodCls, "mDarkMode", systemDarkMode)
+                val isGlass = LockscreenCompat.getBooleanField(outer, "mIsGlassMode", false)
+                // 当代理未就绪，或处于深色非玻璃模式（HyperOS 会跳过 mListeners 分发）时，直接同帧推进
+                if (fullAodCallbackHandle == null || (dark && !isGlass)) {
+                    val enabled = readStaticBool(fullAodCls, "mEnableFullAod", fullAodActive)
+                    val fraction = ((LockscreenCompat.getField(outer, "mCurrentFraction") as? Float) ?: 0f).coerceIn(0f, 1f)
+                    fullAodActive = enabled
+                    fullAodAnimating = readStaticBool(fullAodCls, "mIsAnimating", true)
+                    systemDarkMode = dark
+                    dozeAmount = (if (enabled) fraction else (1f - fraction)).coerceIn(0f, 1f)
+                    runOnMainSync {
+                        overlayView?.applyFullAodFrame(
+                            isSystemDark = systemDarkMode,
+                            aodDepth = dozeAmount,
+                            color1 = null,
+                            mode1 = null,
+                            color2 = null,
+                            mode2 = null,
+                            glassParams = null,
+                        )
+                    }
+                }
+                res
+            })
+        }
+
+        val onCancel = listenerCls?.declaredMethods?.firstOrNull {
+            it.name == "onCancel" && it.parameterTypes.size == 1
+        }
+        if (onCancel != null) {
+            track(ctx.module.hook(onCancel).intercept { chain ->
+                val res = chain.proceed()
+                fullAodAnimating = false
                 res
             })
         }
@@ -418,40 +594,22 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         if (resetFullAod != null) {
             track(ctx.module.hook(resetFullAod).intercept { chain ->
                 val res = chain.proceed()
+                val controller = chain.thisObject
+                if (controller != null && fullAodCallbackHandle == null) {
+                    main.post { ensureFullAodProxy(controller) }
+                }
                 fullAodActive = false
+                fullAodAnimating = false
                 dozeAmount = 0f
                 systemDarkMode = LockscreenCompat.isSystemNightMode(hostContext)
-                main.post {
+                runOnMainSync {
                     overlayView?.setSurfaceTone(systemDarkMode, 0f, animateTheme = false)
                 }
                 res
             })
         }
 
-        val updateStyle = fullAodCls?.declaredMethods?.firstOrNull {
-            it.name == "updateNotificationStyle" && it.parameterTypes.isEmpty()
-        }
-        if (updateStyle != null) {
-            track(ctx.module.hook(updateStyle).intercept { chain ->
-                val res = chain.proceed()
-                val enabled = runCatching {
-                    fullAodCls.getDeclaredField("mEnableFullAod").apply { isAccessible = true }.getBoolean(null)
-                }.getOrDefault(fullAodActive)
-                val dark = runCatching {
-                    fullAodCls.getDeclaredField("mDarkMode").apply { isAccessible = true }.getBoolean(null)
-                }.getOrDefault(LockscreenCompat.isSystemNightMode(hostContext))
-                fullAodActive = enabled
-                systemDarkMode = dark
-                dozeAmount = if (enabled) 1f else 0f
-                main.post {
-                    if (enabled) overlayView?.collapseIfExpanded()
-                    overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = true)
-                }
-                res
-            })
-        }
-
-        // 2.2 AOSP StatusBarStateControllerImpl 息屏量兜底
+        // 3.3 AOSP StatusBarStateControllerImpl 息屏量兜底（仅在非小米全屏息屏期生效，绝不与 Folme 曲线互抢）
         val stateCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_STATUS_BAR_STATE_CTRL)
         if (stateCls == null) {
             missing += LockscreenCompat.CLS_STATUS_BAR_STATE_CTRL
@@ -466,10 +624,10 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             track(ctx.module.hook(setDozeAmount).intercept { chain ->
                 val res = chain.proceed()
                 val amount = (chain.getArg(0) as? Float)?.coerceIn(0f, 1f)
-                if (amount != null && amount != dozeAmount) {
+                val miuiAnimating = fullAodCls?.let { readStaticBool(it, "mIsAnimating", fullAodAnimating) } ?: fullAodAnimating
+                if (amount != null && !miuiAnimating && !fullAodActive && kotlin.math.abs(amount - dozeAmount) > 0.002f) {
                     dozeAmount = amount
-                    main.post {
-                        if (amount > 0.6f) overlayView?.collapseIfExpanded()
+                    runOnMainSync {
                         overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
                     }
                 }
@@ -488,14 +646,15 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                 val dozing = chain.getArg(0) as? Boolean
                 if (dozing != null) {
                     isDozing = dozing
-                    if (dozing && dozeAmount < 0.01f) dozeAmount = 1f
-                    if (!dozing) {
+                    val miuiAnimating = fullAodCls?.let { readStaticBool(it, "mIsAnimating", fullAodAnimating) } ?: fullAodAnimating
+                    if (!dozing && !miuiAnimating) {
                         fullAodActive = false
-                        if (dozeAmount > 0.99f) dozeAmount = 0f
-                    }
-                    main.post {
-                        if (dozing) overlayView?.collapseIfExpanded()
-                        overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
+                        if (dozeAmount > 0.99f) {
+                            dozeAmount = 0f
+                            runOnMainSync {
+                                overlayView?.setSurfaceTone(systemDarkMode, 0f, animateTheme = false)
+                            }
+                        }
                     }
                 }
                 res
@@ -633,7 +792,9 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             playbackSpeed = speed,
             positionUpdateTimeMs = updateTime,
             actions = actions,
-            onContentTap = { runCatching { controller.sessionActivity?.send() } },
+            onContentTap = controller.sessionActivity?.let { pi ->
+                { launchPendingIntentFromLockscreen(pi) }
+            },
         )
         syncToView()
     }
@@ -679,14 +840,21 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                         }
                     }
                     Intent.ACTION_SCREEN_OFF -> {
-                        overlayView?.collapseIfExpanded()
+                        overlayView?.closeDrawerIfOpen()
                         dismissedIds.clear()
                         syncToView()
                     }
                     Intent.ACTION_USER_PRESENT -> {
-                        overlayView?.collapseIfExpanded()
+                        overlayView?.closeDrawerIfOpen()
+                        // 解锁即记录当前已见普通通知的时间戳，不取消通知栏条目；下次锁屏不再重复打扰旧通知
+                        for (c in notifCards.values) {
+                            if (c.kind == LockscreenNowBar.CardKind.NOTIFICATION) {
+                                seenOnUnlockPostTimes[c.id] = c.updatedAt
+                            }
+                        }
                         dismissedIds.clear()
                         fullAodActive = false
+                        fullAodAnimating = false
                         isDozing = false
                         dozeAmount = 0f
                         overlayView?.setSurfaceTone(systemDarkMode, 0f, animateTheme = false)
@@ -696,10 +864,10 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                     Intent.ACTION_SCREEN_ON -> {
                         if (lastPlugged) refreshChargingCard(forcePulse = false)
                         systemDarkMode = LockscreenCompat.isSystemNightMode(hostContext ?: ctx)
-                        if (!fullAodActive && !isDozing && dozeAmount > 0.5f) {
+                        if (!fullAodAnimating && !fullAodActive && !isDozing && dozeAmount > 0.5f) {
                             dozeAmount = 0f
+                            overlayView?.setSurfaceTone(systemDarkMode, 0f, animateTheme = false)
                         }
-                        overlayView?.setSurfaceTone(systemDarkMode, dozeAmount, animateTheme = false)
                         syncToView()
                     }
                 }
@@ -867,7 +1035,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                         main.post { seedActiveNotifications(svc) }
                     }
                 }
-                runCatching { onNotificationPosted(chain.getArg(0) as? StatusBarNotification, isNewEvent = true) }
+                val rankingMap = chain.args.getOrNull(1) as? NotificationListenerService.RankingMap
+                runCatching { onNotificationPosted(chain.getArg(0) as? StatusBarNotification, rankingMap, isNewEvent = true) }
                 chain.proceed()
             })
         }
@@ -917,13 +1086,18 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
 
     private fun seedActiveNotifications(service: NotificationListenerService) {
         val active = runCatching { service.activeNotifications }.getOrNull() ?: return
+        val rankingMap = runCatching { service.currentRanking }.getOrNull()
         for (sbn in active) {
-            runCatching { onNotificationPosted(sbn, isNewEvent = false) }
+            runCatching { onNotificationPosted(sbn, rankingMap, isNewEvent = false) }
         }
         syncToView()
     }
 
-    private fun onNotificationPosted(sbn: StatusBarNotification?, isNewEvent: Boolean) {
+    private fun onNotificationPosted(
+        sbn: StatusBarNotification?,
+        rankingMap: NotificationListenerService.RankingMap?,
+        isNewEvent: Boolean,
+    ) {
         sbn ?: return
         val n = sbn.notification ?: return
         val extras = n.extras ?: Bundle.EMPTY
@@ -943,7 +1117,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val kind = when {
             isTimerRec -> LockscreenNowBar.CardKind.TIMER_RECORDER
             isFocusIsland || isPromoted || isTsuzuriIsland -> LockscreenNowBar.CardKind.LIVE_ISLAND
-            isEligibleNormalNotification(sbn, n, extras) -> LockscreenNowBar.CardKind.NOTIFICATION
+            isEligibleNormalNotification(sbn, n, extras, rankingMap) -> LockscreenNowBar.CardKind.NOTIFICATION
             else -> {
                 if (notifCards.remove(cardId) != null) main.post { syncToView() }
                 return
@@ -956,12 +1130,11 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
             ?: appLabel
         val body = extractNotificationBody(extras)
+        val fullBody = extractFullNotificationBody(extras, fallback = body)
 
-        val sensitive = n.visibility == Notification.VISIBILITY_PRIVATE ||
-            n.visibility == Notification.VISIBILITY_SECRET ||
-            n.channelId?.contains("otp", ignoreCase = true) == true ||
-            title.contains("验证码") ||
-            body.contains("验证码")
+        // Android 普通应用默认 visibility == VISIBILITY_PRIVATE(0)，不能一刀切脱敏；
+        // 仅对显式 VISIBILITY_SECRET 或包含验证码/动态密码/OTP 的通知做隐私脱敏。
+        val sensitive = isSensitiveNotification(n, title, fullBody)
 
         val usesChrono = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
         val chronoDown = extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false)
@@ -998,6 +1171,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             kind = kind,
             title = title,
             subtitle = body,
+            fullBody = fullBody,
             sourceAppName = appLabel,
             badgeText = extras.getCharSequence("android.shortCriticalText")?.toString()?.take(8),
             accentColor = accent,
@@ -1007,12 +1181,16 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             chronometerBase = chronoBase,
             chronometerCountDown = chronoDown,
             actions = actions,
-            onContentTap = contentIntent?.let { pi -> { runCatching { pi.send() } } },
+            onContentTap = contentIntent?.let { pi -> { launchPendingIntentFromLockscreen(pi) } },
             updatedAt = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis(),
         )
         if (isNewEvent) {
             dismissedIds.remove(cardId)
-            pendingFocusCardId = cardId
+            val seenAt = seenOnUnlockPostTimes[cardId] ?: 0L
+            if (card.updatedAt > seenAt) {
+                seenOnUnlockPostTimes.remove(cardId)
+                pendingFocusCardId = cardId
+            }
         }
         notifCards[cardId] = card
         main.post { syncToView() }
@@ -1044,18 +1222,76 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         return extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
     }
 
+    /**
+     * 提取展开全部通知抽屉使用的完整正文（保留 `MessagingStyle` 多条聊天记录、`BigText` 完整长文与 `InboxStyle` 多行汇总）。
+     */
+    private fun extractFullNotificationBody(extras: Bundle, fallback: String): String {
+        @Suppress("DEPRECATION")
+        val msgs = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        if (msgs != null && msgs.isNotEmpty()) {
+            val lines = msgs.takeLast(5).mapNotNull { item ->
+                val b = item as? Bundle ?: return@mapNotNull null
+                val msgText = b.getCharSequence("text")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                val sender = b.getCharSequence("sender")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                if (sender != null) "$sender：$msgText" else msgText
+            }
+            if (lines.isNotEmpty()) return lines.joinToString("\n")
+        }
+
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+        if (!bigText.isNullOrEmpty()) return bigText
+
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.takeLast(5)
+        if (!lines.isNullOrEmpty()) return lines.joinToString("\n")
+
+        return fallback
+    }
+
+    private fun isSensitiveNotification(n: Notification, title: String, body: String): Boolean {
+        if (n.visibility == Notification.VISIBILITY_SECRET) return true
+        val ch = n.channelId.orEmpty()
+        if (ch.contains("otp", ignoreCase = true) || ch.contains("verify", ignoreCase = true)) return true
+        val combined = "$title $body"
+        return combined.contains("验证码") ||
+            combined.contains("动态密码") ||
+            combined.contains("校验码") ||
+            combined.contains("安全码") ||
+            Regex("\\bOTP\\b", RegexOption.IGNORE_CASE).containsMatchIn(combined)
+    }
+
     private fun isEligibleNormalNotification(
         sbn: StatusBarNotification,
         n: Notification,
         extras: Bundle,
+        rankingMap: NotificationListenerService.RankingMap?,
     ): Boolean {
         val pkg = sbn.packageName.orEmpty()
-        if (pkg.isBlank() || pkg == "android" || pkg == PasscodeIsland.SYSTEM_UI_PACKAGE) return false
+        if (pkg.isBlank() || pkg in SYSTEM_NOISE_PACKAGES) return false
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return false
         if ((n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0) return false
         if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return false
         if (n.visibility == Notification.VISIBILITY_SECRET) return false
         if (extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return false
+
+        val category = n.category
+        if (category == Notification.CATEGORY_SERVICE ||
+            category == Notification.CATEGORY_TRANSPORT ||
+            category == Notification.CATEGORY_SYSTEM ||
+            category == Notification.CATEGORY_STATUS
+        ) {
+            return false
+        }
+
+        // 过滤静默/低优先级后台通知（仅保留 IMPORTANCE_DEFAULT 及以上的有效用户通知）
+        if (rankingMap != null) {
+            val ranking = NotificationListenerService.Ranking()
+            if (rankingMap.getRanking(sbn.key, ranking)) {
+                if (ranking.importance < NotificationManager.IMPORTANCE_DEFAULT) return false
+            }
+        }
 
         val hasTitle = !extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().isNullOrEmpty()
         val hasBody = extractNotificationBody(extras).isNotEmpty()
@@ -1065,9 +1301,19 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     private fun onNotificationRemoved(sbn: StatusBarNotification?) {
         sbn ?: return
         val cardId = "notif:${sbn.key}"
+        seenOnUnlockPostTimes.remove(cardId)
         if (notifCards.remove(cardId) != null) {
             dismissedIds.remove(cardId)
             main.post { syncToView() }
+        }
+    }
+
+    private fun launchPendingIntentFromLockscreen(pi: PendingIntent) {
+        val cl = hookCtx?.classLoader
+        if (cl != null) {
+            LockscreenCompat.startPendingIntentDismissingKeyguard(cl, pi)
+        } else {
+            runCatching { pi.send() }
         }
     }
 
@@ -1083,7 +1329,11 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         } else {
             val normalNotifs = if (cfg.normalNotifications) {
                 notifCards.values
-                    .filter { it.kind == LockscreenNowBar.CardKind.NOTIFICATION && it.id !in dismissedIds }
+                    .filter { card ->
+                        card.kind == LockscreenNowBar.CardKind.NOTIFICATION &&
+                            card.id !in dismissedIds &&
+                            card.updatedAt > (seenOnUnlockPostTimes[card.id] ?: 0L)
+                    }
                     .sortedByDescending { it.updatedAt }
                     .take(MAX_NORMAL_NOTIFICATION_CARDS)
             } else {
