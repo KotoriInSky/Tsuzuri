@@ -66,6 +66,10 @@ internal object LockscreenCompat {
         "com.android.systemui.statusbar.KeyguardIndicationController"
     const val CLS_INDICATION_INJECTOR =
         "com.android.keyguard.injector.KeyguardIndicationInjector"
+    const val CLS_NOTIF_NUM_STATE_VIEW =
+        "com.miui.systemui.notification.view.NotificationNumStateView"
+    const val CLS_NUM_STATE_ANIMATE_EXT =
+        "com.miui.systemui.notification.ext.NumStateViewAnimateExt"
     const val CLS_GXZW_ICON_VIEW =
         "com.miui.keyguard.biometrics.fod.MiuiGxzwIconView"
     const val CLS_GXZW_UTILS =
@@ -371,6 +375,25 @@ internal object LockscreenCompat {
         }
         return null
     }
+
+    /** 在当前进程已挂载的所有窗口树中查找指定类名的视图（用于热重载后立即捕获已有宿主视图）。 */
+    fun findAttachedViewsByClassName(className: String): List<View> = runCatching {
+        val g = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
+        val views = g.javaClass.getDeclaredField("mViews").apply { isAccessible = true }.get(g) as List<*>
+        val out = ArrayList<View>(2)
+        fun walk(v: View) {
+            if (v.javaClass.name == className) out += v
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    v.getChildAt(i)?.let { walk(it) }
+                }
+            }
+        }
+        for (v in views) {
+            if (v is View) walk(v)
+        }
+        out
+    }.getOrDefault(emptyList())
 
     /** 触发系统息屏（SystemUI 拥有 `DEVICE_POWER` 权限）。 */
     fun goToSleep(context: Context): Boolean = runCatching {

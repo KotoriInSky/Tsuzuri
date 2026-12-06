@@ -42,6 +42,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
     private val indicationControllers = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     private val bottomIndicationTextViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val customLockscreenButtons = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val numStateViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val gxzwIconViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val faceUnlockViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val statusBarViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
@@ -91,6 +92,9 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
                 collectBottomTextViews(it)
                 attachDoubleTapDetector(it, ctx.classLoader)
             }
+            for (v in LockscreenCompat.findAttachedViewsByClassName(LockscreenCompat.CLS_NOTIF_NUM_STATE_VIEW)) {
+                numStateViews.add(v)
+            }
             applyAllVisualStates()
         }
         return InstallReport(installedHooks, missing = missing)
@@ -105,6 +109,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
         indicationControllers.clear()
         bottomIndicationTextViews.clear()
         customLockscreenButtons.clear()
+        numStateViews.clear()
         gxzwIconViews.clear()
         faceUnlockViews.clear()
         statusBarViews.clear()
@@ -282,6 +287,112 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
                 res
             })
         }
+
+        // 拦截 HyperOS 4 底部「勿扰模式 | N 条通知」独立组件（NotificationNumStateView + NumStateViewAnimateExt）
+        val numStateCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_NOTIF_NUM_STATE_VIEW)
+        if (numStateCls != null) {
+            for (m in numStateCls.declaredMethods) {
+                when {
+                    m.name == "onFinishInflate" || m.name == "updateZenViewText" || m.name == "updateNotificationCountView" -> {
+                        track(ctx.module.hook(m).intercept { chain ->
+                            val res = chain.proceed()
+                            val v = chain.thisObject as? View
+                            if (v != null) {
+                                numStateViews.add(v)
+                                if (currentConfig().effectiveHideBottomText()) {
+                                    applyNumStateViewHidden(v, hide = true)
+                                }
+                            }
+                            res
+                        })
+                    }
+                    (m.name == "setAlpha" || m.name == "setNumStateAlpha") &&
+                        m.parameterTypes.size == 1 &&
+                        m.parameterTypes[0] == Float::class.javaPrimitiveType -> {
+                        track(ctx.module.hook(m).intercept { chain ->
+                            val v = chain.thisObject as? View
+                            if (v != null) numStateViews.add(v)
+                            if (currentConfig().effectiveHideBottomText()) {
+                                return@intercept chain.proceed(arrayOf<Any?>(0f))
+                            }
+                            chain.proceed()
+                        })
+                    }
+                }
+            }
+        }
+
+        val numStateAnimCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_NUM_STATE_ANIMATE_EXT)
+        if (numStateAnimCls != null) {
+            for (m in numStateAnimCls.declaredMethods) {
+                if (m.name == "animateUpdateViewVisibility" && m.parameterTypes.isNotEmpty()) {
+                    track(ctx.module.hook(m).intercept { chain ->
+                        val targetView = chain.getArg(0) as? View
+                        val parent = targetView?.parent as? View
+                        if (parent != null && parent.javaClass.name == LockscreenCompat.CLS_NOTIF_NUM_STATE_VIEW) {
+                            numStateViews.add(parent)
+                        }
+                        if (currentConfig().effectiveHideBottomText()) {
+                            targetView?.let { tv ->
+                                val hideAction = {
+                                    tv.alpha = 0f
+                                    tv.visibility = View.INVISIBLE
+                                }
+                                if (Looper.myLooper() === Looper.getMainLooper()) hideAction() else main.post(hideAction)
+                            }
+                            if (parent != null && parent.javaClass.name == LockscreenCompat.CLS_NOTIF_NUM_STATE_VIEW) {
+                                applyNumStateViewHidden(parent, hide = true)
+                            }
+                            return@intercept null
+                        }
+                        chain.proceed()
+                    })
+                }
+            }
+        }
+    }
+
+    private fun applyNumStateViewHidden(numStateView: View, hide: Boolean) {
+        val run = {
+            runCatching {
+                val zenView = LockscreenCompat.getField(numStateView, "zenView") as? View
+                val dividingLine = LockscreenCompat.getField(numStateView, "dividingLine") as? View
+                val notifCountView = LockscreenCompat.getField(numStateView, "notificationCountView") as? View
+                if (hide) {
+                    numStateView.alpha = 0f
+                    numStateView.visibility = View.INVISIBLE
+                    zenView?.let { it.alpha = 0f; it.visibility = View.INVISIBLE }
+                    dividingLine?.let { it.alpha = 0f; it.visibility = View.INVISIBLE }
+                    notifCountView?.let { it.alpha = 0f; it.visibility = View.INVISIBLE }
+                } else {
+                    val zenOn = LockscreenCompat.getBooleanField(numStateView, "isZenModeEnabled", false)
+                    val countOn = LockscreenCompat.getBooleanField(numStateView, "isNotificationCountViewVisible", false)
+                    numStateView.visibility = View.VISIBLE
+                    numStateView.alpha = 1f
+                    LockscreenCompat.findMethodInHierarchy(
+                        numStateView.javaClass,
+                        "setNumStateAlpha",
+                        Float::class.javaPrimitiveType!!,
+                    )?.invoke(numStateView, 1f)
+                    zenView?.let {
+                        it.alpha = if (zenOn) 1f else 0f
+                        it.visibility = if (zenOn) View.VISIBLE else View.INVISIBLE
+                    }
+                    notifCountView?.let {
+                        it.alpha = if (countOn) 1f else 0f
+                        it.visibility = if (countOn) View.VISIBLE else View.INVISIBLE
+                    }
+                    dividingLine?.let {
+                        val showDiv = zenOn && countOn
+                        it.alpha = if (showDiv) 1f else 0f
+                        it.visibility = if (showDiv) View.VISIBLE else View.INVISIBLE
+                    }
+                    LockscreenCompat.callNoArg(numStateView, "updateZenViewText")
+                    LockscreenCompat.callNoArg(numStateView, "updateNotificationCountView")
+                }
+            }
+        }
+        if (Looper.myLooper() === Looper.getMainLooper()) run() else main.post { run() }
     }
 
     private fun collectBottomTextViews(bottomView: View) {
@@ -317,7 +428,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
                 view.visibility = View.VISIBLE
             }
         }
-        if (Looper.myLooper() === Looper.getMainLooper()) run() else main.post(run)
+        if (Looper.myLooper() === Looper.getMainLooper()) run() else main.post { run() }
     }
 
     private fun applyBottomTextVisualState(hide: Boolean) {
@@ -333,6 +444,9 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
                     btn.alpha = 1f
                 }
             }
+        }
+        for (nsv in numStateViews.toList()) {
+            runCatching { applyNumStateViewHidden(nsv, hide) }
         }
     }
 
