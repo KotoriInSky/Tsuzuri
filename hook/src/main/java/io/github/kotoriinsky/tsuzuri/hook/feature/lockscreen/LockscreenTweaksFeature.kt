@@ -1,0 +1,528 @@
+package io.github.kotoriinsky.tsuzuri.hook.feature.lockscreen
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.View
+import android.widget.Toast
+import io.github.kotoriinsky.tsuzuri.core.Catalog
+import io.github.kotoriinsky.tsuzuri.core.LockscreenTweaks
+import io.github.kotoriinsky.tsuzuri.core.PasscodeIsland
+import io.github.kotoriinsky.tsuzuri.hook.Feature
+import io.github.kotoriinsky.tsuzuri.hook.HookContext
+import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
+import io.github.kotoriinsky.tsuzuri.hook.InstallReport
+import io.github.kotoriinsky.tsuzuri.hook.compat.LockscreenCompat
+import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.SystemUiEnv
+import java.util.Collections
+import java.util.WeakHashMap
+
+/**
+ * 锁屏增强（SystemUI 侧，[Catalog.LOCKSCREEN_TWEAKS]）。
+ *
+ * 所有子项均支持热开关，关闭总开关或卸载时立刻恢复被调整视图的可见性与透明度，
+ * 做到关态与未安装模块完全一致。
+ */
+internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSCREEN_TWEAKS)) {
+
+    private const val TAG = "FP-LockTweaks"
+    private val main = Handler(Looper.getMainLooper())
+
+    @Volatile private var hookCtx: HookContext? = null
+    @Volatile private var hostContext: Context? = null
+    @Volatile private var bleUnlockMsgResId: Int = 0
+    @Volatile private var notifBottomOverridePx: Float = 0f
+
+    private val mediaControllers = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
+    private val mediaHeaderViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val gxzwIconViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val faceUnlockViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val statusBarViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val suppressedToasts = Collections.newSetFromMap(WeakHashMap<Toast, Boolean>())
+    private val doubleTapAttachedViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+
+    /** 供 [LockscreenNowBarFeature] 同步通知避让底边界与点击热区。 */
+    @Volatile var activeNowBarAvoidBottomPx: Float = 0f
+    @Volatile var nowBarTouchGuard: ((Float, Float) -> Boolean)? = null
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+        if (k != null && (k.startsWith("${Catalog.LOCKSCREEN_TWEAKS}.") || k == "f.${Catalog.LOCKSCREEN_TWEAKS}")) {
+            main.post { applyAllVisualStates() }
+        }
+    }
+
+    override fun supportsProcess(processName: String, isSystemServer: Boolean): Boolean =
+        !isSystemServer && processName == PasscodeIsland.SYSTEM_UI_PACKAGE
+
+    private fun currentConfig(): LockscreenTweaks.Config =
+        LockscreenTweaks.from(HookRegistry.prefs())
+
+    override fun install(ctx: HookContext): InstallReport {
+        val host = SystemUiEnv.context() ?: return InstallReport(0, notes = listOf("系统界面尚未就绪"))
+        hookCtx = ctx
+        hostContext = host
+        bleUnlockMsgResId = runCatching {
+            host.resources.getIdentifier("miui_keyguard_ble_unlock_succeed_msg", "string", host.packageName)
+        }.getOrDefault(0)
+
+        ctx.store?.registerOnSharedPreferenceChangeListener(prefListener)
+
+        val missing = ArrayList<String>()
+        hookMediaCard(ctx, missing)
+        hookBottomIndication(ctx, missing)
+        hookFodIcon(ctx, missing)
+        hookFaceIcon(ctx, missing)
+        hookKeyguardStatusBar(ctx, missing)
+        hookBleUnlockToast(ctx, missing)
+        hookKeepNotifications(ctx, missing)
+        hookBlockControlCenter(ctx, missing)
+        hookNotificationPosition(ctx, missing)
+        hookDoubleTapSleep(ctx, missing)
+
+        main.post { applyAllVisualStates() }
+        return InstallReport(installedHooks, missing = missing)
+    }
+
+    override fun uninstall() {
+        hookCtx?.store?.unregisterOnSharedPreferenceChangeListener(prefListener)
+        main.post { restoreAllVisualStates() }
+        super.uninstall()
+        mediaControllers.clear()
+        mediaHeaderViews.clear()
+        gxzwIconViews.clear()
+        faceUnlockViews.clear()
+        statusBarViews.clear()
+        suppressedToasts.clear()
+        doubleTapAttachedViews.clear()
+        hookCtx = null
+    }
+
+    // ── 1. 屏蔽 HyperOS 自带锁屏媒体卡（保留通知栏媒体） ──────────────────────
+
+    private fun hookMediaCard(ctx: HookContext, missing: MutableList<String>) {
+        val ctrlCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_MEDIA_CONTROLLER)
+        val setVis = ctrlCls?.declaredMethods?.firstOrNull {
+            it.name == "setVisibility" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Boolean::class.javaPrimitiveType
+        }
+        if (setVis == null) {
+            missing += "${LockscreenCompat.CLS_MEDIA_CONTROLLER}#setVisibility"
+        } else {
+            track(ctx.module.hook(setVis).intercept { chain ->
+                val ctrl = chain.thisObject
+                if (ctrl != null) mediaControllers.add(ctrl)
+                val cfg = currentConfig()
+                if (cfg.effectiveHideMediaCard() && isControllerOnKeyguard(ctrl)) {
+                    // 仅锁屏态强制隐藏，解锁或通知栏展开后走原生可见性
+                    return@intercept chain.proceed(arrayOf<Any?>(false))
+                }
+                chain.proceed()
+            })
+        }
+
+        val headerCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_MEDIA_HEADER)
+        val setSuperVis = headerCls?.declaredMethods?.firstOrNull {
+            it.name == "setSuperVisibility" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType
+        }
+        if (setSuperVis == null) {
+            missing += "${LockscreenCompat.CLS_MEDIA_HEADER}#setSuperVisibility"
+        } else {
+            track(ctx.module.hook(setSuperVis).intercept { chain ->
+                val view = chain.thisObject as? View
+                if (view != null) mediaHeaderViews.add(view)
+                val vis = (chain.getArg(0) as? Int) ?: View.GONE
+                val ctrl = LockscreenCompat.getField(view, "mediaNotificationController")
+                if (vis == View.VISIBLE && currentConfig().effectiveHideMediaCard() && isControllerOnKeyguard(ctrl)) {
+                    return@intercept chain.proceed(arrayOf<Any?>(View.GONE))
+                }
+                chain.proceed()
+            })
+        }
+    }
+
+    private fun isControllerOnKeyguard(ctrl: Any?): Boolean {
+        val monitor = LockscreenCompat.getField(ctrl, "keyguardUpdateMonitorInjector")
+        if (monitor != null) {
+            return LockscreenCompat.getBooleanField(monitor, "mKeyguardShowing", false)
+        }
+        return LockscreenCompat.isKeyguardLocked(hostContext)
+    }
+
+    // ── 2. 隐藏锁屏底部静态提示（保留指纹/密码报错） ───────────────────────────
+
+    private fun hookBottomIndication(ctx: HookContext, missing: MutableList<String>) {
+        val cls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_INDICATION_ROTATE)
+        val updateMethod = cls?.declaredMethods?.firstOrNull {
+            it.name == "updateIndication" &&
+                it.parameterTypes.size == 3 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType
+        }
+        if (updateMethod == null) {
+            missing += "${LockscreenCompat.CLS_INDICATION_ROTATE}#updateIndication"
+            return
+        }
+        val hideMethod = cls.declaredMethods.firstOrNull {
+            it.name == "hideIndication" &&
+                it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType
+        }
+        track(ctx.module.hook(updateMethod).intercept { chain ->
+            val type = (chain.getArg(0) as? Int) ?: -1
+            if (currentConfig().effectiveHideBottomText() && LockscreenTweaks.shouldSuppressIndicationType(type)) {
+                runCatching { hideMethod?.invoke(chain.thisObject, type) }
+                return@intercept null
+            }
+            chain.proceed()
+        })
+    }
+
+    // ── 3. 仅锁屏亮屏隐藏屏下指纹图标（保留传感与解锁） ────────────────────────
+
+    private fun hookFodIcon(ctx: HookContext, missing: MutableList<String>) {
+        val cls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_GXZW_ICON_VIEW)
+        if (cls == null) {
+            missing += LockscreenCompat.CLS_GXZW_ICON_VIEW
+            return
+        }
+        val targets = listOfNotNull(
+            cls.declaredMethods.firstOrNull { it.name == "setGxzwIconOpaque" && it.parameterTypes.isEmpty() },
+            cls.declaredMethods.firstOrNull {
+                it.name == "show" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Boolean::class.javaPrimitiveType
+            },
+        )
+        if (targets.isEmpty()) {
+            missing += "${LockscreenCompat.CLS_GXZW_ICON_VIEW}#setGxzwIconOpaque/show"
+            return
+        }
+        for (m in targets) {
+            track(ctx.module.hook(m).intercept { chain ->
+                val res = chain.proceed()
+                val iconView = chain.thisObject as? View
+                if (iconView != null) {
+                    gxzwIconViews.add(iconView)
+                    applyFodVisual(iconView, currentConfig().effectiveHideFodIcon())
+                }
+                res
+            })
+        }
+    }
+
+    private fun applyFodVisual(iconView: View, hide: Boolean) {
+        val dozing = LockscreenCompat.getBooleanField(iconView, "mDozing", false)
+        val animWrapper = LockscreenCompat.getField(iconView, "mMiuiGxzwAnimView")
+        val internalView = LockscreenCompat.getField(animWrapper, "mMiuiGxzwAnimView") as? View
+        if (internalView != null) {
+            val targetAlpha = if (hide && !dozing) 0f else 1f
+            if (internalView.alpha != targetAlpha) {
+                internalView.alpha = targetAlpha
+            }
+        }
+    }
+
+    // ── 4. 隐藏锁屏人脸解锁图标 ──────────────────────────────────────────────
+
+    private fun hookFaceIcon(ctx: HookContext, missing: MutableList<String>) {
+        val cls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_FACE_UNLOCK_VIEW)
+        val update = cls?.declaredMethods?.firstOrNull {
+            it.name == "updateFaceUnlockIconStatus" && it.parameterTypes.isEmpty()
+        }
+        if (update == null) {
+            missing += "${LockscreenCompat.CLS_FACE_UNLOCK_VIEW}#updateFaceUnlockIconStatus"
+            return
+        }
+        track(ctx.module.hook(update).intercept { chain ->
+            val res = chain.proceed()
+            val v = chain.thisObject as? View
+            if (v != null) {
+                faceUnlockViews.add(v)
+                if (currentConfig().effectiveHideFaceIcon()) {
+                    v.alpha = 0f
+                    v.visibility = View.INVISIBLE
+                }
+            }
+            res
+        })
+    }
+
+    // ── 5. 隐藏锁屏状态栏 ───────────────────────────────────────────────────
+
+    private fun hookKeyguardStatusBar(ctx: HookContext, missing: MutableList<String>) {
+        val cls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_KEYGUARD_STATUSBAR)
+        if (cls == null) {
+            missing += LockscreenCompat.CLS_KEYGUARD_STATUSBAR
+            return
+        }
+        val setAlpha = runCatching {
+            View::class.java.getDeclaredMethod("setAlpha", Float::class.javaPrimitiveType)
+        }.getOrNull()
+        val setVis = runCatching {
+            View::class.java.getDeclaredMethod("setVisibility", Int::class.javaPrimitiveType)
+        }.getOrNull()
+        val hookedAny = listOfNotNull(setAlpha, setVis)
+        if (hookedAny.isEmpty()) {
+            missing += "${LockscreenCompat.CLS_KEYGUARD_STATUSBAR}#setAlpha/setVisibility"
+            return
+        }
+        setAlpha?.let { m ->
+            track(ctx.module.hook(m).intercept { chain ->
+                val v = chain.thisObject as? View
+                if (v != null && cls.isInstance(v)) {
+                    statusBarViews.add(v)
+                    if (currentConfig().effectiveHideStatusBar() && LockscreenCompat.isKeyguardLocked(v.context)) {
+                        return@intercept chain.proceed(arrayOf<Any?>(0f))
+                    }
+                }
+                chain.proceed()
+            })
+        }
+        setVis?.let { m ->
+            track(ctx.module.hook(m).intercept { chain ->
+                val v = chain.thisObject as? View
+                if (v != null && cls.isInstance(v)) {
+                    statusBarViews.add(v)
+                    val vis = (chain.getArg(0) as? Int) ?: View.VISIBLE
+                    if (vis == View.VISIBLE && currentConfig().effectiveHideStatusBar() && LockscreenCompat.isKeyguardLocked(v.context)) {
+                        v.alpha = 0f
+                    }
+                }
+                chain.proceed()
+            })
+        }
+    }
+
+    // ── 6. 屏蔽蓝牙设备解锁 Toast ────────────────────────────────────────────
+
+    private fun hookBleUnlockToast(ctx: HookContext, missing: MutableList<String>) {
+        val makeText = runCatching {
+            Toast::class.java.getDeclaredMethod(
+                "makeText",
+                Context::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+            )
+        }.getOrNull()
+        val show = runCatching { Toast::class.java.getDeclaredMethod("show") }.getOrNull()
+        if (makeText == null || show == null) {
+            missing += "android.widget.Toast#makeText/show"
+            return
+        }
+        track(ctx.module.hook(makeText).intercept { chain ->
+            val res = chain.proceed()
+            val resId = (chain.getArg(1) as? Int) ?: 0
+            if (bleUnlockMsgResId != 0 && resId == bleUnlockMsgResId && currentConfig().effectiveHideBleToast()) {
+                (res as? Toast)?.let { suppressedToasts.add(it) }
+            }
+            res
+        })
+        track(ctx.module.hook(show).intercept { chain ->
+            val toast = chain.thisObject as? Toast
+            if (toast != null && suppressedToasts.remove(toast)) {
+                return@intercept null
+            }
+            chain.proceed()
+        })
+    }
+
+    // ── 7. 解锁后保留锁屏通知 ───────────────────────────────────────────────
+
+    private fun hookKeepNotifications(ctx: HookContext, missing: MutableList<String>) {
+        val cls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_NOTIF_FILTER)
+        val method = cls?.declaredMethods?.firstOrNull {
+            it.name == "forceHideOnKeyguard" && it.parameterTypes.size == 1
+        }
+        if (method == null) {
+            missing += "${LockscreenCompat.CLS_NOTIF_FILTER}#forceHideOnKeyguard"
+            return
+        }
+        track(ctx.module.hook(method).intercept { chain ->
+            if (!currentConfig().effectiveKeepNotifications()) {
+                return@intercept chain.proceed()
+            }
+            val entry = chain.getArg(0)
+            val sbn = LockscreenCompat.getField(entry, "mSbn")
+            val canShow = (LockscreenCompat.callNoArg(sbn, "canShowOnKeyguard") as? Boolean) ?: true
+            if (canShow) {
+                return@intercept false
+            }
+            chain.proceed()
+        })
+    }
+
+    // ── 8. 锁屏禁拉控制中心 ─────────────────────────────────────────────────
+
+    private fun hookBlockControlCenter(ctx: HookContext, missing: MutableList<String>) {
+        val cls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_CC_EVENT_HANDLER)
+        val method = cls?.declaredMethods?.firstOrNull {
+            it.name == "handleExpandEvent" && it.parameterTypes.size == 2
+        }
+        if (method == null) {
+            missing += "${LockscreenCompat.CLS_CC_EVENT_HANDLER}#handleExpandEvent"
+            return
+        }
+        track(ctx.module.hook(method).intercept { chain ->
+            if (currentConfig().effectiveBlockControlCenter() && LockscreenCompat.isKeyguardLocked(hostContext)) {
+                return@intercept false
+            }
+            chain.proceed()
+        })
+    }
+
+    // ── 9. 通知下沉 + Now Bar 通知底边界避让 ────────────────────────────────
+
+    private fun hookNotificationPosition(ctx: HookContext, missing: MutableList<String>) {
+        val listCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_NOTIF_LIST_STRATEGY)
+        val calcTarget = listCls?.declaredMethods?.firstOrNull {
+            it.name == "calculateTargetYPosition" && it.parameterTypes.size == 2
+        }
+        if (calcTarget == null) {
+            missing += "${LockscreenCompat.CLS_NOTIF_LIST_STRATEGY}#calculateTargetYPosition"
+        } else {
+            track(ctx.module.hook(calcTarget).intercept { chain ->
+                val result = (chain.proceed() as? Float) ?: return@intercept null
+                val sinkDp = currentConfig().effectiveNotifSinkDp()
+                val avoidBottom = activeNowBarAvoidBottomPx
+                val host = hostContext ?: return@intercept result
+                var adjusted = result
+                if (sinkDp > 0f) {
+                    val sinkPx = sinkDp * host.resources.displayMetrics.density
+                    val info = chain.getArg(1)
+                    val bottom = (LockscreenCompat.getField(info, "notificationBottomOnKeyguard") as? Float)
+                        ?: (host.resources.displayMetrics.heightPixels * 0.78f)
+                    val maxTop = (bottom - 96f * host.resources.displayMetrics.density).coerceAtLeast(result)
+                    adjusted = (result + sinkPx).coerceAtMost(maxTop)
+                }
+                if (avoidBottom > 0f) {
+                    val info = chain.getArg(1)
+                    val notifsHeight = (LockscreenCompat.getField(info, "notifsHeight") as? Float) ?: 0f
+                    val minClock = (LockscreenCompat.getField(info, "keyguardClockMinHeight") as? Float) ?: 0f
+                    if (adjusted + notifsHeight > avoidBottom) {
+                        adjusted = (avoidBottom - notifsHeight).coerceAtLeast(minClock)
+                    }
+                }
+                adjusted
+            })
+        }
+
+        val repoLambda = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_KEYGUARD_REPO_BOTTOM_LAMBDA)
+        val invokeSuspend = repoLambda?.declaredMethods?.firstOrNull {
+            it.name == "invokeSuspend" && it.parameterTypes.size == 1
+        }
+        if (invokeSuspend != null) {
+            track(ctx.module.hook(invokeSuspend).intercept { chain ->
+                val res = chain.proceed()
+                val avoidBottom = activeNowBarAvoidBottomPx
+                if (avoidBottom > 0f && res is Int && res > 0) {
+                    val clamped = res.coerceAtMost(avoidBottom.toInt())
+                    notifBottomOverridePx = clamped.toFloat()
+                    return@intercept clamped
+                }
+                res
+            })
+        }
+    }
+
+    // ── 10. 锁屏空白处双击息屏 ──────────────────────────────────────────────
+
+    private fun hookDoubleTapSleep(ctx: HookContext, missing: MutableList<String>) {
+        val injectorCls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_KEYGUARD_BOTTOM_INJECTOR)
+        val setView = injectorCls?.declaredMethods?.firstOrNull {
+            it.name == "setView" && it.parameterTypes.size == 1
+        }
+        if (setView == null) {
+            missing += "${LockscreenCompat.CLS_KEYGUARD_BOTTOM_INJECTOR}#setView"
+            return
+        }
+        track(ctx.module.hook(setView).intercept { chain ->
+            val res = chain.proceed()
+            val bottomView = chain.getArg(0) as? View
+            if (bottomView != null) {
+                main.post { attachDoubleTapDetector(bottomView, ctx.classLoader) }
+            }
+            res
+        })
+    }
+
+    private fun attachDoubleTapDetector(bottomView: View, classLoader: ClassLoader) {
+        if (!doubleTapAttachedViews.add(bottomView)) return
+        val context = bottomView.context
+        val detector = GestureDetector(
+            context,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    if (!currentConfig().effectiveDoubleTapSleep()) return false
+                    if (!LockscreenCompat.isKeyguardLocked(context)) return false
+                    val x = e.rawX
+                    val y = e.rawY
+                    if (nowBarTouchGuard?.invoke(x, y) == true) return false
+                    val sensor = LockscreenCompat.readFingerSensor(context, classLoader)
+                    val dx = x - sensor.centerX
+                    val dy = y - sensor.centerY
+                    if (dx * dx + dy * dy <= (sensor.radius * 1.4f) * (sensor.radius * 1.4f)) {
+                        return false
+                    }
+                    return LockscreenCompat.goToSleep(context)
+                }
+            },
+        )
+        bottomView.setOnTouchListener { _, ev ->
+            if (currentConfig().effectiveDoubleTapSleep()) {
+                detector.onTouchEvent(ev)
+            }
+            false
+        }
+    }
+
+    // ── 热刷新 / 卸载恢复 ───────────────────────────────────────────────────
+
+    private fun applyAllVisualStates() {
+        val cfg = currentConfig()
+        val hideFod = cfg.effectiveHideFodIcon()
+        for (v in gxzwIconViews.toList()) runCatching { applyFodVisual(v, hideFod) }
+        val hideFace = cfg.effectiveHideFaceIcon()
+        for (v in faceUnlockViews.toList()) {
+            runCatching {
+                if (hideFace) {
+                    v.alpha = 0f
+                    v.visibility = View.INVISIBLE
+                } else {
+                    v.alpha = 1f
+                    LockscreenCompat.callNoArg(v, "updateFaceUnlockIconStatus")
+                }
+            }
+        }
+        val hideSb = cfg.effectiveHideStatusBar()
+        for (v in statusBarViews.toList()) {
+            runCatching {
+                v.alpha = if (hideSb && LockscreenCompat.isKeyguardLocked(v.context)) 0f else 1f
+            }
+        }
+        refreshMediaControllers()
+    }
+
+    private fun restoreAllVisualStates() {
+        for (v in gxzwIconViews.toList()) runCatching { applyFodVisual(v, false) }
+        for (v in faceUnlockViews.toList()) {
+            runCatching {
+                v.alpha = 1f
+                LockscreenCompat.callNoArg(v, "updateFaceUnlockIconStatus")
+            }
+        }
+        for (v in statusBarViews.toList()) runCatching { v.alpha = 1f }
+        refreshMediaControllers()
+    }
+
+    private fun refreshMediaControllers() {
+        for (ctrl in mediaControllers.toList()) {
+            runCatching {
+                val m = ctrl.javaClass.declaredMethods.firstOrNull {
+                    it.name == "setVisibility" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Boolean::class.javaPrimitiveType
+                }
+                m?.isAccessible = true
+                m?.invoke(ctrl, true)
+            }
+        }
+    }
+}
