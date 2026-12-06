@@ -752,6 +752,30 @@ internal object LockscreenCompat {
         clearElementSurface(view, view)
     }
 
+    /**
+     * 全屏展开背景磨砂幕层：复用同一 `blurHost` 的 100dp 硬件模糊缓冲，
+     * 随展开弹簧进度平滑混入浅色/深色半透明面纱，收起后立即释放硬件模糊。
+     */
+    fun updateFullscreenBlurBackdrop(backdrop: View, enabled: Boolean, effDark: Float, progress: Float) {
+        val p = progress.coerceIn(0f, 1f)
+        if (!enabled || p <= 0.01f) {
+            runCatching { mSetViewBlurMode?.invoke(backdrop, 0) }
+            runCatching { mClearBlendColor?.invoke(backdrop) }
+            backdrop.setBackgroundColor(Color.TRANSPARENT)
+            return
+        }
+        val dark = effDark.coerceIn(0f, 1f)
+        val hasBlur = runCatching {
+            mSetBgBlurMode?.invoke(backdrop, 0)
+            mSetViewBlurMode?.invoke(backdrop, 1)
+            mClearBlendColor?.invoke(backdrop)
+            true
+        }.getOrDefault(false)
+        val lightVeil = Color.argb(((if (hasBlur) 142f else 224f) * p).roundToInt(), 242, 245, 250)
+        val darkVeil = Color.argb(((if (hasBlur) 156f else 228f) * p).roundToInt(), 10, 12, 18)
+        backdrop.setBackgroundColor(lerpArgb(lightVeil, darkVeil, dark))
+    }
+
     // ── NotifiFullAodController 120Hz 原生回调代理 ──────────────────────────
 
     internal data class FullAodCallbackHandle(

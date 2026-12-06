@@ -111,8 +111,6 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     @Volatile private var pendingFocusCardId: String? = null
     private val notifCards = ConcurrentHashMap<String, NowBarCard>()
     private val dismissedIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
-    /** 解锁时已见过的普通通知时间戳（`cardId -> updatedAt`），不取消系统通知，下次锁屏自动隐去旧通知，新消息到来立即重现。 */
-    private val seenOnUnlockPostTimes = ConcurrentHashMap<String, Long>()
     private val hiddenIslandViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
     // 充电采样缓存
@@ -218,7 +216,6 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         pendingFocusCardId = null
         notifCards.clear()
         dismissedIds.clear()
-        seenOnUnlockPostTimes.clear()
         notifListenerRef = null
         activeNotificationsSeeded = false
         cachedShortcuts = null
@@ -306,6 +303,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                 dismissedIds.add(cardId)
                 syncToView()
             },
+            onDismissAllNotifications = {
+                for (c in notifCards.values) {
+                    if (c.kind == LockscreenNowBar.CardKind.NOTIFICATION || c.kind == LockscreenNowBar.CardKind.LIVE_ISLAND) {
+                        dismissedIds.add(c.id)
+                    }
+                }
+                syncToView()
+            },
             onLayoutBoundsChanged = { avoidBottomPx ->
                 LockscreenTweaksFeature.activeNowBarAvoidBottomPx = avoidBottomPx
             },
@@ -376,6 +381,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             val hasCards = currentConfig().enabled && overlay.visibility == View.VISIBLE
             if (hasCards) {
                 if (!locked) {
+                    overlay.closeFullscreenImmediate()
                     overlay.alpha = 0f
                 } else if (fullAodActive || isDozing || dozeAmount > 0.01f) {
                     // 息屏（含全屏息屏与普通 AOD 过渡期）强制保持可见，避免原生底部快捷方式淡出把实时窗一并隐藏
@@ -840,19 +846,13 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                         }
                     }
                     Intent.ACTION_SCREEN_OFF -> {
-                        overlayView?.closeDrawerIfOpen()
-                        dismissedIds.clear()
+                        overlayView?.closeFullscreenImmediate()
                         syncToView()
                     }
                     Intent.ACTION_USER_PRESENT -> {
-                        overlayView?.closeDrawerIfOpen()
-                        // 解锁即记录当前已见普通通知的时间戳，不取消通知栏条目；下次锁屏不再重复打扰旧通知
-                        for (c in notifCards.values) {
-                            if (c.kind == LockscreenNowBar.CardKind.NOTIFICATION) {
-                                seenOnUnlockPostTimes[c.id] = c.updatedAt
-                            }
-                        }
-                        dismissedIds.clear()
+                        // 解锁退出时必须强制收起全屏面板并恢复底部胶囊状态，
+                        // 且不静默抹掉系统仍活跃的通知（只有用户主动清除或应用打开消掉后才消失）。
+                        overlayView?.closeFullscreenImmediate()
                         fullAodActive = false
                         fullAodAnimating = false
                         isDozing = false
@@ -862,6 +862,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                         syncToView()
                     }
                     Intent.ACTION_SCREEN_ON -> {
+                        overlayView?.closeFullscreenImmediate()
                         if (lastPlugged) refreshChargingCard(forcePulse = false)
                         systemDarkMode = LockscreenCompat.isSystemNightMode(hostContext ?: ctx)
                         if (!fullAodAnimating && !fullAodActive && !isDozing && dozeAmount > 0.5f) {
@@ -1186,11 +1187,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         )
         if (isNewEvent) {
             dismissedIds.remove(cardId)
-            val seenAt = seenOnUnlockPostTimes[cardId] ?: 0L
-            if (card.updatedAt > seenAt) {
-                seenOnUnlockPostTimes.remove(cardId)
-                pendingFocusCardId = cardId
-            }
+            pendingFocusCardId = cardId
         }
         notifCards[cardId] = card
         main.post { syncToView() }
@@ -1301,7 +1298,6 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     private fun onNotificationRemoved(sbn: StatusBarNotification?) {
         sbn ?: return
         val cardId = "notif:${sbn.key}"
-        seenOnUnlockPostTimes.remove(cardId)
         if (notifCards.remove(cardId) != null) {
             dismissedIds.remove(cardId)
             main.post { syncToView() }
@@ -1331,8 +1327,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                 notifCards.values
                     .filter { card ->
                         card.kind == LockscreenNowBar.CardKind.NOTIFICATION &&
-                            card.id !in dismissedIds &&
-                            card.updatedAt > (seenOnUnlockPostTimes[card.id] ?: 0L)
+                            card.id !in dismissedIds
                     }
                     .sortedByDescending { it.updatedAt }
                     .take(MAX_NORMAL_NOTIFICATION_CARDS)

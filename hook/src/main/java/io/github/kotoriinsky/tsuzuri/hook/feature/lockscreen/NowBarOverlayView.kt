@@ -18,14 +18,15 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import io.github.kotoriinsky.tsuzuri.core.LockscreenNowBar
 import io.github.kotoriinsky.tsuzuri.core.geometry.FingerSensor
@@ -79,17 +80,17 @@ internal data class NowBarCard(
 )
 
 /**
- * 锁屏实时窗（锁屏直读形态 + HyperOS 4 原生双层 MiuiX 硬件材质 + 120Hz 全屏息屏连续过渡）。
+ * 锁屏实时窗（HyperOS 4 双层 MiuiX 硬件材质 + 120Hz MiuiX 物理弹簧 + 全屏一致展开）。
  *
- * - 无冗余展开大框与全屏遮罩：直接在底部快捷方式之间展示可读的实时通知、媒体、充电、计时与实况；
- * - 严格遵循 HyperOS 4 双层硬件模糊契约：父容器 `blurHost` 负责 `100dp` 容器模糊，
- *   子卡片独立 `backdropView` 负责元素混色（mode 107/106）与液态玻璃（42 参数），文字图标完全不受混色污染；
- * - 直接交互：点按卡片解锁并跳转目标应用、媒体卡片右侧直接点击播放/暂停、
- *   多卡支持上下/左右滑动或点按顶部露边/计数角标切卡，单卡横滑可临时划掉。
+ * - 底部直读胶囊：与底部左右快捷方式齐平，媒体自带上一首/播放暂停/下一首三键，普通通知直读；
+ * - 全屏一致展开：点按通知胶囊、角标或上滑胶囊后，以 MiuiX 物理弹簧平滑展开为全屏磨砂通知中心，
+ *   全屏页眉与每张卡片严格复用底部胶囊的圆角、图标、混色/液态玻璃及浅深色自适应体系，完整展示长文本与多条消息；
+ * - 退出自愈：任意方式退出（锁屏、息屏、解锁、下拉关闭、未点收起）均无条件重置全屏弹簧并恢复底部胶囊显隐与透明度，绝不消失。
  */
 internal class NowBarOverlayView(
     context: Context,
     private val onDismissCard: (String) -> Unit,
+    private val onDismissAllNotifications: () -> Unit,
     private val onLayoutBoundsChanged: (avoidBottomPx: Float) -> Unit,
 ) : FrameLayout(context) {
 
@@ -97,7 +98,6 @@ internal class NowBarOverlayView(
     private val miuiTokens = LockscreenCompat.resolveMaterialTokens(context)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val main = Handler(Looper.getMainLooper())
-    private val springEase = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
 
     private var config: LockscreenNowBar.Config = LockscreenNowBar.Config(
         enabled = false,
@@ -135,34 +135,31 @@ internal class NowBarOverlayView(
     private var nativeGlassParams: FloatArray? = null
     private var blurHostConfiguredForMaterial: String? = null
 
-    // ── 展开全部通知抽屉状态 ──────────────────────────────────────────────
-    private var drawerOpen: Boolean = false
-    private var drawerFraction: Float = 0f
-    private var drawerAnimator: ValueAnimator? = null
-    private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val drawerBounds = RectF()
-    private val drawerShells = ArrayList<MiuiCardShellView>()
+    // ── 全屏展开状态与 120Hz MiuiX 物理弹簧组 ──────────────────────────────
+    private var fullscreenOpen: Boolean = false
+    private val fullscreenShells = ArrayList<MiuiCardShellView>()
+    private val fullscreenCardItems = ArrayList<View>()
+    private var fullscreenPulling: Boolean = false
+    private var pullDownStartY: Float = 0f
+
+    private val expandSpring: MiuiSpring
+    private val pillOffsetXSpring: MiuiSpring
+    private val pillOffsetYSpring: MiuiSpring
+    private val pillScaleSpring: MiuiSpring
 
     private var layoutSolved: LockscreenNowBarLayout? = null
     private val activeCardRect = RectF()
     private val stack1Rect = RectF()
     private val stack2Rect = RectF()
 
-    // ── 双层硬件模糊层级：blurHost(容器模糊) -> cards(backdropView 元素混色 + 内容) ─
+    // ── 双层硬件模糊层级：blurHost(100dp容器模糊) -> 全屏幕层 / 底部胶囊 / 全屏面板 ─
     private val blurHost: FrameLayout
+    private val fullscreenBackdropView: View
     private val stackCard2: MiuiCardShellView
     private val stackCard1: MiuiCardShellView
     private val cardShell: MiuiCardShellView
 
-    // ── MiuiX 全部通知列表抽屉（复用同一 blurHost，零单层模糊冲突） ────────
-    private val drawerRoot: LinearLayout
-    private val drawerHeaderRow: LinearLayout
-    private val drawerHeaderTitle: TextView
-    private val drawerCloseBtn: TextView
-    private val drawerScrollView: android.widget.ScrollView
-    private val drawerListContainer: LinearLayout
-
-    // ── 主胶囊直读内容行 ──────────────────────────────────────────────────
+    // ── 底部直读胶囊内容行 ────────────────────────────────────────────────
     private val contentRow: LinearLayout
     private val iconHost: FrameLayout
     private val iconView: ImageView
@@ -177,12 +174,24 @@ internal class NowBarOverlayView(
     private val rightValueText: TextView
     private val stackCountPill: TextView
 
+    // ── 全屏一致 MiuiX 通知面板 ───────────────────────────────────────────
+    private val fullscreenSheet: LinearLayout
+    private val grabHandleView: View
+    private val fullscreenHeaderRow: LinearLayout
+    private val fullscreenTitleText: TextView
+    private val fullscreenSubText: TextView
+    private val fullscreenClearBtn: TextView
+    private val fullscreenCloseBtn: TextView
+    private val fullscreenScrollView: ScrollView
+    private val fullscreenListContainer: LinearLayout
+
     // ── 手势追踪 ──────────────────────────────────────────────────────────
     private var downRawX = 0f
     private var downRawY = 0f
     private var draggingAxis = 0 // 0=none, 1=horizontal, 2=vertical
     private var gestureStartedInCard = false
     private var gestureStartedInStackPeek = false
+    private var velocityTracker: VelocityTracker? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -198,8 +207,53 @@ internal class NowBarOverlayView(
     init {
         clipChildren = false
         clipToPadding = false
-        setWillNotDraw(false)
         visibility = View.GONE
+
+        expandSpring = MiuiSpring(
+            initialValue = 0f,
+            valueThreshold = 0.001f,
+            velocityThreshold = 0.015f,
+            onUpdate = { applyExpandProgress(it) },
+            onEnd = { v ->
+                if (!fullscreenOpen && v <= 0.01f) {
+                    clearFullscreenCards()
+                    ensurePillRestored()
+                }
+            },
+        )
+        pillOffsetXSpring = MiuiSpring(
+            initialValue = 0f,
+            valueThreshold = 0.25f,
+            velocityThreshold = 2f,
+            onUpdate = { x ->
+                if (expandSpring.value < 0.05f) {
+                    cardShell.translationX = x
+                    val w = max(1f, activeCardRect.width())
+                    cardShell.rotation = if (cards.size > 1) (x / w) * 3.6f else 0f
+                }
+            },
+        )
+        pillOffsetYSpring = MiuiSpring(
+            initialValue = 0f,
+            valueThreshold = 0.25f,
+            velocityThreshold = 2f,
+            onUpdate = { y ->
+                if (expandSpring.value < 0.05f) {
+                    cardShell.translationY = y
+                }
+            },
+        )
+        pillScaleSpring = MiuiSpring(
+            initialValue = 1f,
+            valueThreshold = 0.001f,
+            velocityThreshold = 0.01f,
+            onUpdate = { s ->
+                if (expandSpring.value < 0.05f) {
+                    cardShell.scaleX = s
+                    cardShell.scaleY = s
+                }
+            },
+        )
 
         blurHost = FrameLayout(context).apply {
             clipChildren = false
@@ -207,6 +261,16 @@ internal class NowBarOverlayView(
         }
         addView(blurHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
+        // 0. 全屏展开磨砂背景幕层（点按空白区平滑收起）
+        fullscreenBackdropView = View(context).apply {
+            visibility = View.GONE
+            setOnClickListener {
+                if (fullscreenOpen) setFullscreenOpen(false, animate = true)
+            }
+        }
+        blurHost.addView(fullscreenBackdropView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        // 1. 底部胶囊与多卡堆叠叠边
         stackCard2 = MiuiCardShellView(context, isStackPeek = true).apply {
             visibility = View.GONE
         }
@@ -319,7 +383,7 @@ internal class NowBarOverlayView(
             visibility = View.GONE
             setOnClickListener {
                 if (dozeAmount <= 0.65f) {
-                    setDrawerOpen(true, animate = true)
+                    setFullscreenOpen(true, animate = true)
                 }
             }
         }
@@ -343,55 +407,121 @@ internal class NowBarOverlayView(
                 marginStart = dpInt(6f)
             },
         )
-
         cardShell.addView(contentRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        // ── MiuiX 全部通知列表抽屉 ────────────────────────────────────────
-        drawerRoot = LinearLayout(context).apply {
+        // 2. 全屏一致 MiuiX 通知面板（MATCH_PARENT × MATCH_PARENT）
+        val statusBarH = resolveSystemBarHeight("status_bar_height", dpInt(38f))
+        val navBarH = resolveSystemBarHeight("navigation_bar_height", dpInt(24f))
+        val sidePad = miuiTokens.sidePaddingPx.roundToInt().coerceIn(dpInt(12f), dpInt(18f))
+
+        fullscreenSheet = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
+            setPadding(sidePad, statusBarH + dpInt(10f), sidePad, navBarH + dpInt(18f))
             visibility = View.GONE
             alpha = 0f
         }
-        drawerHeaderRow = LinearLayout(context).apply {
+
+        // 顶部下拉提示条
+        grabHandleView = View(context)
+        fullscreenSheet.addView(
+            grabHandleView,
+            LinearLayout.LayoutParams(dpInt(38f), dpInt(4f)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dpInt(16f)
+            },
+        )
+
+        // 自适应浅/深色 MiuiX 全屏标题栏
+        fullscreenHeaderRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpInt(4f), dpInt(0f), dpInt(4f), dpInt(8f))
+            setPadding(dpInt(4f), 0, dpInt(4f), dpInt(14f))
         }
-        drawerHeaderTitle = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        val headerTitleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        fullscreenTitleText = TextView(context).apply {
+            text = "锁屏通知"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 25f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             includeFontPadding = false
         }
-        drawerCloseBtn = TextView(context).apply {
-            text = "收起"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        fullscreenSubText = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             includeFontPadding = false
-            setPadding(dpInt(12f), dpInt(5f), dpInt(12f), dpInt(5f))
-            setOnClickListener { setDrawerOpen(false, animate = true) }
         }
-        drawerHeaderRow.addView(drawerHeaderTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        drawerHeaderRow.addView(drawerCloseBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        drawerRoot.addView(drawerHeaderRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        headerTitleCol.addView(fullscreenTitleText)
+        headerTitleCol.addView(
+            fullscreenSubText,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dpInt(4f)
+            },
+        )
+        fullscreenHeaderRow.addView(headerTitleCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
-        drawerListContainer = LinearLayout(context).apply {
+        fullscreenClearBtn = TextView(context).apply {
+            text = "清除"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            includeFontPadding = false
+            setPadding(dpInt(13f), dpInt(7f), dpInt(13f), dpInt(7f))
+            setOnClickListener {
+                onDismissAllNotifications()
+                if (cards.isEmpty()) setFullscreenOpen(false, animate = true)
+            }
+        }
+        fullscreenCloseBtn = TextView(context).apply {
+            text = "收起"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            includeFontPadding = false
+            setPadding(dpInt(14f), dpInt(7f), dpInt(14f), dpInt(7f))
+            setOnClickListener { setFullscreenOpen(false, animate = true) }
+        }
+        fullscreenHeaderRow.addView(
+            fullscreenClearBtn,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dpInt(8f)
+            },
+        )
+        fullscreenHeaderRow.addView(
+            fullscreenCloseBtn,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+        )
+        fullscreenSheet.addView(
+            fullscreenHeaderRow,
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+
+        fullscreenListContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
+            setPadding(0, dpInt(2f), 0, dpInt(28f))
+            // 点按列表下方空白处即可收起全屏面板
+            setOnClickListener {
+                if (fullscreenOpen) setFullscreenOpen(false, animate = true)
+            }
         }
-        drawerScrollView = android.widget.ScrollView(context).apply {
+        fullscreenScrollView = ScrollView(context).apply {
+            isFillViewport = true
             isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            clipChildren = false
             clipToPadding = false
             addView(
-                drawerListContainer,
+                fullscreenListContainer,
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
             )
         }
-        drawerRoot.addView(drawerScrollView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        blurHost.addView(drawerRoot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        fullscreenSheet.addView(
+            fullscreenScrollView,
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+        blurHost.addView(fullscreenSheet, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         applySurfaceAndForeground(fullSurfaceReset = true)
     }
@@ -414,7 +544,7 @@ internal class NowBarOverlayView(
         cards = newCards
 
         if (!config.enabled || cards.isEmpty()) {
-            setDrawerOpen(false, animate = false)
+            closeFullscreenImmediate()
             main.removeCallbacks(ticker)
             stackCard1.visibility = View.GONE
             stackCard2.visibility = View.GONE
@@ -438,23 +568,22 @@ internal class NowBarOverlayView(
         visibility = View.VISIBLE
         ensureBlurHostMaterial(force = !wasVisible || materialChanged)
         bindCurrentCard()
-        if (drawerOpen) {
-            rebuildDrawerCards()
+        if (fullscreenOpen) {
+            rebuildFullscreenCards()
+        } else if (!expandSpring.isRunning) {
+            // 自愈守卫：未展开且无展开弹簧运行时，强制确保底部胶囊完全可见，绝不卡死在 INVISIBLE
+            ensurePillRestored()
         }
         recomputeLayout(forceRequest = true)
         if (!wasVisible || materialChanged) {
             applySurfaceAndForeground(fullSurfaceReset = true)
         }
 
-        if (switchedByNewEvent && dozeAmount < 0.5f) {
-            cardShell.translationY = dp(8f)
-            cardShell.alpha = 0.80f
-            cardShell.animate()
-                .translationY(0f)
-                .alpha(1f)
-                .setDuration(200L)
-                .setInterpolator(springEase)
-                .start()
+        if (switchedByNewEvent && !fullscreenOpen && dozeAmount < 0.5f) {
+            pillOffsetYSpring.snapTo(dp(12f), notifyEnd = false)
+            pillScaleSpring.snapTo(0.95f, notifyEnd = false)
+            pillOffsetYSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
+            pillScaleSpring.animateTo(1f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
         }
     }
 
@@ -479,8 +608,8 @@ internal class NowBarOverlayView(
         nativeBlendMode2 = null
         nativeGlassParams = null
 
-        if (clampedDoze > 0.35f && drawerOpen) {
-            setDrawerOpen(false, animate = false)
+        if (clampedDoze > 0.25f) {
+            closeFullscreenImmediate()
         }
 
         if (systemDarkMode != isSystemDark) {
@@ -531,19 +660,70 @@ internal class NowBarOverlayView(
         nativeBlendMode2 = mode2
         nativeGlassParams = glassParams
 
-        if (dozeAmount > 0.35f && drawerOpen) {
-            setDrawerOpen(false, animate = false)
+        if (dozeAmount > 0.25f) {
+            closeFullscreenImmediate()
         }
         applySurfaceAndForeground(fullSurfaceReset = false)
     }
 
-    fun closeDrawerIfOpen() {
-        if (drawerOpen) setDrawerOpen(false, animate = false)
+    /**
+     * 无条件立即收起全屏面板并完整恢复底部胶囊（修复「展开一次后未点收起直接退出导致胶囊消失」）。
+     */
+    fun closeFullscreenImmediate() {
+        val hadFullscreen = fullscreenOpen ||
+            expandSpring.value > 0.001f ||
+            expandSpring.isRunning ||
+            fullscreenSheet.visibility == View.VISIBLE ||
+            fullscreenBackdropView.visibility == View.VISIBLE
+        fullscreenOpen = false
+        fullscreenPulling = false
+        expandSpring.cancel()
+        pillOffsetXSpring.cancel()
+        pillOffsetYSpring.cancel()
+        pillScaleSpring.cancel()
+        if (hadFullscreen) {
+            expandSpring.snapTo(0f, notifyEnd = false)
+            clearFullscreenCards()
+        }
+        ensurePillRestored()
+    }
+
+    private fun ensurePillRestored() {
+        fullscreenSheet.visibility = View.GONE
+        fullscreenSheet.alpha = 0f
+        fullscreenSheet.translationY = 0f
+        fullscreenBackdropView.visibility = View.GONE
+        LockscreenCompat.updateFullscreenBlurBackdrop(fullscreenBackdropView, false, 1f, 0f)
+
+        cardShell.visibility = View.VISIBLE
+        cardShell.alpha = 1f
+        cardShell.translationX = 0f
+        cardShell.translationY = 0f
+        cardShell.rotation = 0f
+        cardShell.scaleX = 1f
+        cardShell.scaleY = 1f
+
+        if (cards.size > 1) {
+            stackCard1.visibility = View.VISIBLE
+            stackCard1.alpha = lerp(0.84f, 0.52f, dozeAmount)
+            stackCard1.translationY = 0f
+            stackCard1.scaleX = 1f
+        } else {
+            stackCard1.visibility = View.GONE
+        }
+        if (cards.size >= 3) {
+            stackCard2.visibility = View.VISIBLE
+            stackCard2.alpha = lerp(0.56f, 0.30f, dozeAmount)
+            stackCard2.translationY = 0f
+            stackCard2.scaleX = 1f
+        } else {
+            stackCard2.visibility = View.GONE
+        }
     }
 
     fun containsRawPoint(rawX: Float, rawY: Float): Boolean {
         if (visibility != View.VISIBLE || cards.isEmpty()) return false
-        if (drawerOpen) return true
+        if (fullscreenOpen || expandSpring.value > 0.05f) return true
         val loc = IntArray(2)
         getLocationOnScreen(loc)
         val localX = rawX - loc[0]
@@ -551,14 +731,6 @@ internal class NowBarOverlayView(
         if (isInsideRect(activeCardRect, localX, localY, dp(6f))) return true
         if (cards.size > 1 && isInsideRect(stack1Rect, localX, localY, dp(4f))) return true
         return false
-    }
-
-    override fun dispatchDraw(canvas: Canvas) {
-        if (visibility == View.VISIBLE && drawerFraction > 0.01f) {
-            scrimPaint.color = Color.argb((72 * drawerFraction).roundToInt(), 0, 0, 0)
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
-        }
-        super.dispatchDraw(canvas)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -570,21 +742,47 @@ internal class NowBarOverlayView(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        drawerAnimator?.cancel()
+        expandSpring.cancel()
+        pillOffsetXSpring.cancel()
+        pillOffsetYSpring.cancel()
+        pillScaleSpring.cancel()
         toneAnimator?.cancel()
+        recycleVelocityTracker()
         main.removeCallbacks(ticker)
         clearAllHardwareMaterials()
     }
 
+    // ── 手势：底部直读手势 + 全屏下拉跟手回弹关闭 ─────────────────────────
+
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         if (visibility != View.VISIBLE || cards.isEmpty() || dozeAmount > 0.65f) return false
-        if (drawerOpen) {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN && !isInsideRect(drawerBounds, ev.x, ev.y, dp(6f))) {
-                setDrawerOpen(false, animate = true)
-                return true
+        if (fullscreenOpen || expandSpring.value > 0.1f) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    pullDownStartY = ev.rawY
+                    fullscreenPulling = false
+                    obtainVelocityTracker(ev)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    velocityTracker?.addMovement(ev)
+                    val dy = ev.rawY - downRawY
+                    val dx = ev.rawX - downRawX
+                    if (dy > touchSlop && dy > abs(dx) * 1.2f && fullscreenScrollView.scrollY <= 0) {
+                        fullscreenPulling = true
+                        pullDownStartY = ev.rawY
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    recycleVelocityTracker()
+                }
             }
             return false
         }
+
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downRawX = ev.rawX
@@ -594,10 +792,15 @@ internal class NowBarOverlayView(
                 gestureStartedInStackPeek = !gestureStartedInCard &&
                     cards.size > 1 &&
                     isInsideRect(stack1Rect, ev.x, ev.y, dp(6f))
+                if (gestureStartedInCard) {
+                    obtainVelocityTracker(ev)
+                    pillScaleSpring.animateTo(0.965f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
+                }
                 return false
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!gestureStartedInCard) return false
+                velocityTracker?.addMovement(ev)
                 val dx = ev.rawX - downRawX
                 val dy = ev.rawY - downRawY
                 if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
@@ -608,19 +811,60 @@ internal class NowBarOverlayView(
                     }
                 }
             }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (gestureStartedInCard) {
+                    pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
+                }
+                recycleVelocityTracker()
+            }
         }
         return false
     }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
         if (visibility != View.VISIBLE || cards.isEmpty() || dozeAmount > 0.65f) return false
-        if (drawerOpen) {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN && !isInsideRect(drawerBounds, ev.x, ev.y, dp(6f))) {
-                setDrawerOpen(false, animate = true)
-                return true
+
+        // 全屏展开态：支持顶部下拉实时跟手缩回底部胶囊（松手带速度接管 MiuiX 弹簧）
+        if (fullscreenOpen || expandSpring.value > 0.1f) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pullDownStartY = ev.rawY
+                    obtainVelocityTracker(ev)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    velocityTracker?.addMovement(ev)
+                    if (fullscreenPulling) {
+                        val dy = (ev.rawY - pullDownStartY).coerceAtLeast(0f)
+                        val span = max(dp(260f), height * 0.42f)
+                        val liveP = (1f - dy / span).coerceIn(0.12f, 1f)
+                        expandSpring.snapTo(liveP, notifyEnd = false)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    velocityTracker?.computeCurrentVelocity(1000)
+                    val vy = velocityTracker?.yVelocity ?: 0f
+                    recycleVelocityTracker()
+                    val dy = (ev.rawY - pullDownStartY).coerceAtLeast(0f)
+                    val shouldClose = ev.actionMasked != MotionEvent.ACTION_CANCEL &&
+                        fullscreenPulling &&
+                        (dy > dp(88f) || vy > 750f)
+                    fullscreenPulling = false
+                    if (shouldClose) {
+                        val span = max(dp(260f), height * 0.42f)
+                        setFullscreenOpen(false, animate = true, initialVelocity = -(vy / span).coerceIn(0f, 6f))
+                    } else if (fullscreenOpen) {
+                        expandSpring.animateTo(1f, MiuiSpring.OPEN_DAMPING, MiuiSpring.OPEN_RESPONSE)
+                    }
+                    return true
+                }
             }
             return true
         }
+
+        // 底部胶囊直读态手势
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downRawX = ev.rawX
@@ -630,10 +874,15 @@ internal class NowBarOverlayView(
                 gestureStartedInStackPeek = !gestureStartedInCard &&
                     cards.size > 1 &&
                     isInsideRect(stack1Rect, ev.x, ev.y, dp(6f))
+                if (gestureStartedInCard) {
+                    obtainVelocityTracker(ev)
+                    pillScaleSpring.animateTo(0.965f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
+                }
                 return gestureStartedInCard || gestureStartedInStackPeek
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!gestureStartedInCard) return gestureStartedInStackPeek
+                velocityTracker?.addMovement(ev)
                 val dx = ev.rawX - downRawX
                 val dy = ev.rawY - downRawY
                 if (draggingAxis == 0 && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
@@ -641,17 +890,18 @@ internal class NowBarOverlayView(
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 if (draggingAxis == 1) {
-                    cardShell.translationX = dx * (if (cards.size > 1) 0.58f else 0.72f)
+                    val tx = dx * (if (cards.size > 1) 0.58f else 0.72f)
+                    pillOffsetXSpring.snapTo(tx, notifyEnd = false)
                     val frac = (abs(dx) / max(1f, activeCardRect.width() * 0.65f)).coerceIn(0f, 1f)
                     if (cards.size > 1) {
-                        cardShell.rotation = (dx / max(1f, activeCardRect.width())) * 3.8f
-                        cardShell.alpha = 1f - frac * 0.22f
+                        cardShell.alpha = 1f - frac * 0.20f
                         updateStackDeckDragProgress(frac)
                     } else {
                         cardShell.alpha = 1f - frac * 0.55f
                     }
                 } else if (draggingAxis == 2) {
-                    cardShell.translationY = (dy * 0.30f).coerceIn(-dp(24f), dp(20f))
+                    val ty = (dy * 0.32f).coerceIn(-dp(30f), dp(20f))
+                    pillOffsetYSpring.snapTo(ty, notifyEnd = false)
                     if (cards.size > 1) {
                         val frac = (abs(dy) / dp(44f)).coerceIn(0f, 1f)
                         updateStackDeckDragProgress(frac)
@@ -664,10 +914,15 @@ internal class NowBarOverlayView(
                 val dy = ev.rawY - downRawY
                 val cancelled = ev.actionMasked == MotionEvent.ACTION_CANCEL
                 parent?.requestDisallowInterceptTouchEvent(false)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vx = velocityTracker?.xVelocity ?: 0f
+                val vy = velocityTracker?.yVelocity ?: 0f
+                recycleVelocityTracker()
+                pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
 
                 if (gestureStartedInStackPeek) {
                     if (!cancelled && abs(dx) <= touchSlop * 2f && abs(dy) <= touchSlop * 2f && cards.size > 1) {
-                        setDrawerOpen(true, animate = true)
+                        setFullscreenOpen(true, animate = true)
                     }
                     gestureStartedInStackPeek = false
                     draggingAxis = 0
@@ -680,22 +935,22 @@ internal class NowBarOverlayView(
                     if (card?.kind == LockscreenNowBar.CardKind.MEDIA) {
                         card.onContentTap?.invoke()
                     } else {
-                        // 点按通知/实况/状态胶囊展开全部通知完整正文抽屉
-                        setDrawerOpen(true, animate = true)
+                        setFullscreenOpen(true, animate = true)
                     }
-                } else if (!cancelled && draggingAxis == 1 && cards.size > 1 && abs(dx) > dp(34f)) {
+                } else if (!cancelled && draggingAxis == 1 && cards.size > 1 && (abs(dx) > dp(34f) || abs(vx) > 650f)) {
                     cycleCard(if (dx < 0f) 1 else -1, vertical = false)
                 } else if (!cancelled && draggingAxis == 1 && cards.size == 1 && abs(dx) > activeCardRect.width() * 0.28f) {
                     val dismissed = currentCard()
-                    animateResetShell()
+                    springResetPill(vx, vy)
                     if (dismissed != null) onDismissCard(dismissed.id)
-                } else if (!cancelled && draggingAxis == 2 && dy < -dp(26f)) {
-                    animateResetShell()
-                    setDrawerOpen(true, animate = true)
+                } else if (!cancelled && draggingAxis == 2 && (dy < -dp(26f) || vy < -650f)) {
+                    springResetPill(0f, 0f)
+                    val openVel = (-vy / max(dp(260f), height * 0.42f)).coerceIn(0f, 5f)
+                    setFullscreenOpen(true, animate = true, initialVelocity = openVel)
                 } else if (!cancelled && draggingAxis == 2 && dy > dp(20f) && cards.size > 1) {
                     cycleCard(-1, vertical = true)
                 } else {
-                    animateResetShell()
+                    springResetPill(vx, vy)
                 }
                 gestureStartedInCard = false
                 gestureStartedInStackPeek = false
@@ -704,6 +959,16 @@ internal class NowBarOverlayView(
             }
         }
         return false
+    }
+
+    private fun obtainVelocityTracker(ev: MotionEvent) {
+        velocityTracker?.recycle()
+        velocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
+    }
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
     }
 
     private fun updateStackDeckDragProgress(frac: Float) {
@@ -717,19 +982,14 @@ internal class NowBarOverlayView(
         }
     }
 
-    private fun animateResetShell() {
-        cardShell.animate()
-            .translationX(0f)
-            .translationY(0f)
-            .rotation(0f)
-            .alpha(1f)
-            .setDuration(190L)
-            .setInterpolator(springEase)
-            .start()
+    private fun springResetPill(vx: Float, vy: Float) {
+        cardShell.alpha = 1f
+        pillOffsetXSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE, initialVelocity = vx * 0.25f)
+        pillOffsetYSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE, initialVelocity = vy * 0.25f)
         if (cards.size > 1) {
-            stackCard1.animate().scaleX(1f).translationY(0f).setDuration(190L).start()
+            stackCard1.animate().scaleX(1f).translationY(0f).setDuration(180L).start()
             if (cards.size >= 3) {
-                stackCard2.animate().scaleX(1f).translationY(0f).setDuration(190L).start()
+                stackCard2.animate().scaleX(1f).translationY(0f).setDuration(180L).start()
             }
         }
     }
@@ -739,28 +999,503 @@ internal class NowBarOverlayView(
         activeIndex = (activeIndex + delta + cards.size) % cards.size
         bindCurrentCard()
         recomputeLayout(forceRequest = true)
-        cardShell.rotation = 0f
-        cardShell.translationX = if (!vertical) (if (delta > 0) dp(28f) else -dp(28f)) else 0f
-        cardShell.translationY = if (vertical) (if (delta > 0) -dp(14f) else dp(14f)) else 0f
-        cardShell.scaleX = 0.96f
-        cardShell.scaleY = 0.96f
-        cardShell.alpha = 0.74f
-        cardShell.animate()
-            .translationX(0f)
-            .translationY(0f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .alpha(1f)
-            .setDuration(220L)
-            .setInterpolator(springEase)
-            .start()
+        cardShell.alpha = 1f
+        if (!vertical) {
+            pillOffsetXSpring.snapTo(if (delta > 0) dp(34f) else -dp(34f), notifyEnd = false)
+            pillOffsetXSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
+            pillOffsetYSpring.snapTo(0f, notifyEnd = false)
+        } else {
+            pillOffsetYSpring.snapTo(if (delta > 0) -dp(18f) else dp(18f), notifyEnd = false)
+            pillOffsetYSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
+            pillOffsetXSpring.snapTo(0f, notifyEnd = false)
+        }
+        pillScaleSpring.snapTo(0.95f, notifyEnd = false)
+        pillScaleSpring.animateTo(1f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
         stackCard1.animate().scaleX(1f).translationY(0f).setDuration(180L).start()
         if (cards.size >= 3) {
             stackCard2.animate().scaleX(1f).translationY(0f).setDuration(180L).start()
         }
     }
 
-    // ── 数据绑定（锁屏直读形态） ──────────────────────────────────────────
+    // ── 全屏一致 MiuiX 展开/收起物理弹簧驱动 ───────────────────────────────
+
+    private fun setFullscreenOpen(open: Boolean, animate: Boolean, initialVelocity: Float? = null) {
+        val targetOpen = open && cards.isNotEmpty() && dozeAmount <= 0.35f
+        fullscreenOpen = targetOpen
+        if (targetOpen) {
+            rebuildFullscreenCards()
+            fullscreenBackdropView.visibility = View.VISIBLE
+            fullscreenSheet.visibility = View.VISIBLE
+            fullscreenScrollView.scrollTo(0, 0)
+            recomputeLayout(forceRequest = true)
+        }
+        val targetVal = if (targetOpen) 1f else 0f
+        if (!animate) {
+            expandSpring.snapTo(targetVal, notifyEnd = true)
+            if (!targetOpen) {
+                clearFullscreenCards()
+                ensurePillRestored()
+            }
+            return
+        }
+        if (targetOpen) {
+            expandSpring.animateTo(
+                newTarget = 1f,
+                damping = MiuiSpring.OPEN_DAMPING,
+                response = MiuiSpring.OPEN_RESPONSE,
+                initialVelocity = initialVelocity,
+            )
+        } else {
+            expandSpring.animateTo(
+                newTarget = 0f,
+                damping = MiuiSpring.CLOSE_DAMPING,
+                response = MiuiSpring.CLOSE_RESPONSE,
+                initialVelocity = initialVelocity,
+            )
+        }
+    }
+
+    private fun applyExpandProgress(rawProgress: Float) {
+        val p = rawProgress.coerceIn(0f, 1.12f)
+        val clamped = p.coerceIn(0f, 1f)
+        val effDark = (systemDarkProgress + (1f - systemDarkProgress) * dozeAmount).coerceIn(0f, 1f)
+
+        // 1. 全屏背景磨砂面纱随弹簧平滑淡入/淡出
+        if (clamped > 0.01f) {
+            if (fullscreenBackdropView.visibility != View.VISIBLE) {
+                fullscreenBackdropView.visibility = View.VISIBLE
+            }
+            LockscreenCompat.updateFullscreenBlurBackdrop(
+                backdrop = fullscreenBackdropView,
+                enabled = true,
+                effDark = effDark,
+                progress = clamped,
+            )
+        } else {
+            LockscreenCompat.updateFullscreenBlurBackdrop(fullscreenBackdropView, false, effDark, 0f)
+            fullscreenBackdropView.visibility = View.GONE
+        }
+
+        // 2. 底部胶囊上浮变形并让位于全屏通知面板
+        val pillAlpha = (1f - clamped * 2.1f).coerceIn(0f, 1f)
+        val pillVisible = pillAlpha > 0.02f
+        cardShell.visibility = if (pillVisible) View.VISIBLE else View.INVISIBLE
+        cardShell.alpha = pillAlpha
+        cardShell.translationY = -dp(26f) * clamped
+        val pillScale = 1f + 0.06f * clamped
+        cardShell.scaleX = pillScale
+        cardShell.scaleY = pillScale
+
+        if (cards.size > 1) {
+            stackCard1.visibility = if (pillVisible) View.VISIBLE else View.INVISIBLE
+            stackCard1.alpha = lerp(0.84f, 0.52f, dozeAmount) * pillAlpha
+            stackCard1.translationY = -dp(18f) * clamped
+        }
+        if (cards.size >= 3) {
+            stackCard2.visibility = if (pillVisible) View.VISIBLE else View.INVISIBLE
+            stackCard2.alpha = lerp(0.56f, 0.30f, dozeAmount) * pillAlpha
+            stackCard2.translationY = -dp(12f) * clamped
+        }
+
+        // 3. 全屏面板 + 标题栏 + 逐张卡片 MiuiX 错峰波浪弹簧入场
+        if (clamped > 0.01f) {
+            if (fullscreenSheet.visibility != View.VISIBLE) {
+                fullscreenSheet.visibility = View.VISIBLE
+            }
+            fullscreenSheet.alpha = (clamped * 1.35f).coerceIn(0f, 1f)
+            fullscreenHeaderRow.translationY = dp(24f) * (1f - p)
+            grabHandleView.alpha = clamped
+
+            for (i in fullscreenCardItems.indices) {
+                val item = fullscreenCardItems[i]
+                val delay = min(i * 0.055f, 0.28f)
+                val localRaw = ((p - delay) / (1f - delay)).coerceIn(0f, 1.12f)
+                val localAlpha = localRaw.coerceIn(0f, 1f)
+                item.alpha = localAlpha
+                item.translationY = dp(48f + i * 14f) * (1f - localRaw)
+                val s = 0.93f + 0.07f * localRaw
+                item.scaleX = s
+                item.scaleY = s
+            }
+        } else {
+            fullscreenSheet.visibility = View.GONE
+            fullscreenSheet.alpha = 0f
+        }
+    }
+
+    private fun clearFullscreenCards() {
+        for (shell in fullscreenShells) {
+            shell.clearHardwareMaterial()
+        }
+        fullscreenShells.clear()
+        fullscreenCardItems.clear()
+        fullscreenListContainer.removeAllViews()
+        fullscreenSheet.visibility = View.GONE
+        fullscreenBackdropView.visibility = View.GONE
+        LockscreenCompat.updateFullscreenBlurBackdrop(fullscreenBackdropView, false, 1f, 0f)
+    }
+
+    private fun rebuildFullscreenCards() {
+        for (shell in fullscreenShells) {
+            shell.clearHardwareMaterial()
+        }
+        fullscreenShells.clear()
+        fullscreenCardItems.clear()
+        fullscreenListContainer.removeAllViews()
+
+        val effDark = (systemDarkProgress + (1f - systemDarkProgress) * dozeAmount).coerceIn(0f, 1f)
+        val primaryFg = lerpColor(0xFF121417.toInt(), 0xFFF8FAFC.toInt(), effDark)
+        val secondaryFg = lerpColor(0xB8121417.toInt(), 0xBDFFFFFF.toInt(), effDark)
+        val tertiaryFg = lerpColor(0x88121417.toInt(), 0x8AFFFFFF.toInt(), effDark)
+        val chipBg = lerpColor(0x18000000, 0x24FFFFFF, effDark)
+        val headerBtnBg = lerpColor(0x1C000000, 0x28FFFFFF, effDark)
+
+        // 顶部提示条与全屏标题栏严格随浅/深色一致
+        grabHandleView.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(2f)
+            setColor(lerpColor(0x36000000, 0x48FFFFFF, effDark))
+        }
+        fullscreenTitleText.setTextColor(primaryFg)
+        fullscreenSubText.text = "${cards.size} 条实时内容"
+        fullscreenSubText.setTextColor(secondaryFg)
+
+        val hasDismissible = cards.any {
+            it.kind == LockscreenNowBar.CardKind.NOTIFICATION || it.kind == LockscreenNowBar.CardKind.LIVE_ISLAND
+        }
+        fullscreenClearBtn.visibility = if (hasDismissible) View.VISIBLE else View.GONE
+        fullscreenClearBtn.setTextColor(primaryFg)
+        fullscreenClearBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(16f)
+            setColor(headerBtnBg)
+        }
+        fullscreenCloseBtn.setTextColor(primaryFg)
+        fullscreenCloseBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(16f)
+            setColor(headerBtnBg)
+        }
+
+        val cardRadius = miuiTokens.cardRadiusPx.coerceIn(dp(18f), dp(26f))
+        val targetCardW = (width - fullscreenSheet.paddingLeft - fullscreenSheet.paddingRight).coerceAtLeast(dpInt(240f))
+
+        for ((idx, card) in cards.withIndex()) {
+            val redacted = config.privacyRedact && card.sensitive && deviceLocked
+            val shell = MiuiCardShellView(context, isStackPeek = false).apply {
+                setCornerRadius(cardRadius)
+                elevation = dp(6f)
+            }
+            fullscreenShells += shell
+            fullscreenCardItems += shell
+
+            // 与底部胶囊一致的卡片内构：左侧 34dp 统一圆角图标 + 右侧完整信息与操作
+            val rootRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+                setPadding(dpInt(14f), dpInt(14f), dpInt(14f), dpInt(14f))
+                setOnClickListener {
+                    val tap = card.onContentTap
+                    if (tap != null) {
+                        closeFullscreenImmediate()
+                        tap.invoke()
+                    }
+                }
+            }
+
+            // 左侧统一圆角图标（与底部胶囊一致：10dp 圆角）
+            val iconSize = if (card.kind == LockscreenNowBar.CardKind.MEDIA) dpInt(44f) else dpInt(36f)
+            val cardIconHost = FrameLayout(context)
+            if (card.icon != null) {
+                val iv = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setImageBitmap(card.icon)
+                    outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, dp(11f))
+                        }
+                    }
+                    clipToOutline = true
+                }
+                cardIconHost.addView(iv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            } else {
+                val dot = AccentGlyphView(context).apply { setStyle(card.kind, card.accentColor) }
+                cardIconHost.addView(dot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            }
+            rootRow.addView(
+                cardIconHost,
+                LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                    marginEnd = dpInt(12f)
+                    topMargin = dpInt(2f)
+                },
+            )
+
+            val rightCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+
+            // 第一行：标题 + 右侧数值/时间 + 关闭钮
+            val topLine = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val titleText = if (redacted) {
+                card.sourceAppName.takeIf { it.isNotBlank() } ?: "敏感通知"
+            } else {
+                card.title.ifBlank { card.sourceAppName.ifBlank { "实时活动" } }
+            }
+            val titleTv = TextView(context).apply {
+                text = titleText
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.8f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(primaryFg)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                includeFontPadding = false
+            }
+            topLine.addView(titleTv, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+
+            val metaLabel = when (card.kind) {
+                LockscreenNowBar.CardKind.CHARGING,
+                LockscreenNowBar.CardKind.CHARGING_PULSE -> card.badgeText.orEmpty()
+                LockscreenNowBar.CardKind.TIMER_RECORDER -> if (card.chronometerBase > 0L) {
+                    val elapsed = SystemClock.elapsedRealtime()
+                    val ms = if (card.chronometerCountDown) {
+                        (card.chronometerBase - elapsed).coerceAtLeast(0L)
+                    } else {
+                        (elapsed - card.chronometerBase).coerceAtLeast(0L)
+                    }
+                    formatDuration(ms)
+                } else {
+                    card.badgeText.orEmpty()
+                }
+                else -> card.badgeText?.takeIf { it.isNotBlank() } ?: formatRelativeTime(card.updatedAt)
+            }
+            if (metaLabel.isNotBlank()) {
+                val metaTv = TextView(context).apply {
+                    text = metaLabel
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, if (card.kind == LockscreenNowBar.CardKind.CHARGING || card.kind == LockscreenNowBar.CardKind.CHARGING_PULSE) 14f else 11.5f)
+                    typeface = Typeface.create("sans-serif-medium", if (card.kind == LockscreenNowBar.CardKind.CHARGING || card.kind == LockscreenNowBar.CardKind.CHARGING_PULSE) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(
+                        when (card.kind) {
+                            LockscreenNowBar.CardKind.CHARGING,
+                            LockscreenNowBar.CardKind.CHARGING_PULSE -> lerpColor(0xFF16A34A.toInt(), 0xFF4ADE80.toInt(), effDark)
+                            LockscreenNowBar.CardKind.TIMER_RECORDER -> lerpColor(0xFFD97706.toInt(), 0xFFFBBF24.toInt(), effDark)
+                            else -> tertiaryFg
+                        },
+                    )
+                    includeFontPadding = false
+                }
+                topLine.addView(
+                    metaTv,
+                    LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                        marginStart = dpInt(8f)
+                    },
+                )
+            }
+
+            if (card.kind == LockscreenNowBar.CardKind.NOTIFICATION || card.kind == LockscreenNowBar.CardKind.LIVE_ISLAND) {
+                val dismissBtn = TextView(context).apply {
+                    text = "×"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    setTextColor(tertiaryFg)
+                    gravity = Gravity.CENTER
+                    setPadding(dpInt(8f), 0, dpInt(2f), 0)
+                    setOnClickListener { onDismissCard(card.id) }
+                }
+                topLine.addView(
+                    dismissBtn,
+                    LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                        marginStart = dpInt(4f)
+                    },
+                )
+            }
+            rightCol.addView(topLine, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+            // 应用来源副标（当标题与来源应用名不同时轻展示，保持与系统通知一致的层级）
+            if (!redacted && card.sourceAppName.isNotBlank() && card.sourceAppName != titleText && card.kind == LockscreenNowBar.CardKind.NOTIFICATION) {
+                val appSubTv = TextView(context).apply {
+                    text = card.sourceAppName
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTextColor(tertiaryFg)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    includeFontPadding = false
+                }
+                rightCol.addView(
+                    appSubTv,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dpInt(2f)
+                    },
+                )
+            }
+
+            // 完整多行正文（最多 10 行，完整显示长文本与多条聊天记录）
+            val bodyText = when {
+                redacted -> "包含验证码等敏感信息，解锁后查看"
+                card.fullBody.isNotBlank() -> card.fullBody
+                else -> card.subtitle
+            }
+            if (bodyText.isNotBlank()) {
+                val bodyTv = TextView(context).apply {
+                    text = bodyText
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                    setTextColor(secondaryFg)
+                    setLineSpacing(dp(3f), 1f)
+                    maxLines = 10
+                    ellipsize = TextUtils.TruncateAt.END
+                    includeFontPadding = false
+                }
+                rightCol.addView(
+                    bodyTv,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dpInt(5f)
+                    },
+                )
+            }
+
+            // 充电状态信息胶囊 / 媒体进度条与三键控播 / 普通通知原生快捷操作
+            if (card.kind == LockscreenNowBar.CardKind.MEDIA && card.actions.isNotEmpty()) {
+                if (card.progress != null) {
+                    val progBar = ProgressBarStripView(context).apply {
+                        setProgress(card.progress, card.accentColor, lerpColor(0x1E000000, 0x26FFFFFF, effDark))
+                    }
+                    rightCol.addView(
+                        progBar,
+                        LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dpInt(4f)).apply {
+                            topMargin = dpInt(10f)
+                        },
+                    )
+                }
+                val ctrlRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val prevAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.PREV }
+                val toggleAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.PLAY || it.iconKind == NowBarIconKind.PAUSE }
+                val nextAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.NEXT }
+                val pBtn = MediaControlButtonView(context, NowBarIconKind.PREV, showCircleBg = false).apply {
+                    setColors(Color.TRANSPARENT, primaryFg)
+                    setOnClickListener { prevAct?.onClick?.invoke() }
+                }
+                val tBtn = MediaControlButtonView(
+                    context,
+                    if (card.isPlaying) NowBarIconKind.PAUSE else NowBarIconKind.PLAY,
+                    showCircleBg = true,
+                ).apply {
+                    setColors(chipBg, primaryFg)
+                    setOnClickListener { toggleAct?.onClick?.invoke() }
+                }
+                val nBtn = MediaControlButtonView(context, NowBarIconKind.NEXT, showCircleBg = false).apply {
+                    setColors(Color.TRANSPARENT, primaryFg)
+                    setOnClickListener { nextAct?.onClick?.invoke() }
+                }
+                ctrlRow.addView(pBtn, LinearLayout.LayoutParams(dpInt(36f), dpInt(36f)))
+                ctrlRow.addView(
+                    tBtn,
+                    LinearLayout.LayoutParams(dpInt(38f), dpInt(38f)).apply {
+                        marginStart = dpInt(10f)
+                        marginEnd = dpInt(10f)
+                    },
+                )
+                ctrlRow.addView(nBtn, LinearLayout.LayoutParams(dpInt(36f), dpInt(36f)))
+                rightCol.addView(
+                    ctrlRow,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dpInt(10f)
+                    },
+                )
+            } else if (card.detailChips.isNotEmpty()) {
+                val chipRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+                for ((cIdx, chip) in card.detailChips.take(2).withIndex()) {
+                    val chipTv = TextView(context).apply {
+                        text = chip
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(secondaryFg)
+                        setPadding(dpInt(10f), dpInt(4f), dpInt(10f), dpInt(4f))
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(10f)
+                            setColor(chipBg)
+                        }
+                    }
+                    chipRow.addView(
+                        chipTv,
+                        LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                            if (cIdx > 0) marginStart = dpInt(6f)
+                        },
+                    )
+                }
+                rightCol.addView(
+                    chipRow,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dpInt(8f)
+                    },
+                )
+            } else if (!redacted && card.actions.isNotEmpty()) {
+                val actRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                }
+                for ((aIdx, act) in card.actions.take(2).withIndex()) {
+                    val actBtn = TextView(context).apply {
+                        text = act.label
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(primaryFg)
+                        setPadding(dpInt(13f), dpInt(6f), dpInt(13f), dpInt(6f))
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(12f)
+                            setColor(chipBg)
+                        }
+                        setOnClickListener { act.onClick.invoke() }
+                    }
+                    actRow.addView(
+                        actBtn,
+                        LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                            if (aIdx > 0) marginStart = dpInt(8f)
+                        },
+                    )
+                }
+                rightCol.addView(
+                    actRow,
+                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dpInt(10f)
+                    },
+                )
+            }
+
+            rootRow.addView(rightCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            shell.addView(rootRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            shell.updateSurface(
+                material = config.material,
+                darkProgress = systemDarkProgress,
+                doze = dozeAmount,
+                fullReset = true,
+                shadowAlphaScale = 0.85f,
+                nativeColor1 = nativeBlendColor1,
+                nativeMode1 = nativeBlendMode1,
+                nativeColor2 = nativeBlendColor2,
+                nativeMode2 = nativeBlendMode2,
+                nativeGlassParams = nativeGlassParams,
+            )
+            shell.updateSdfSize(targetCardW.toFloat(), dp(96f))
+
+            fullscreenListContainer.addView(
+                shell,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    if (idx > 0) topMargin = dpInt(10f)
+                },
+            )
+        }
+    }
+
+    // ── 数据绑定（底部直读胶囊） ──────────────────────────────────────────
 
     private fun currentCard(): NowBarCard? = cards.getOrNull(activeIndex)
 
@@ -769,18 +1504,17 @@ internal class NowBarOverlayView(
         val redacted = config.privacyRedact && card.sensitive && deviceLocked
 
         val titleText = if (redacted) {
-            card.sourceAppName.takeIf { it.isNotBlank() } ?: "新通知"
+            card.sourceAppName.takeIf { it.isNotBlank() } ?: "敏感通知"
         } else {
             card.title.ifBlank { card.sourceAppName.ifBlank { "实时活动" } }
         }
         val subtitleText = when {
-            redacted -> "解锁后查看通知内容"
+            redacted -> "包含敏感信息，解锁后查看"
             card.subtitle.isNotBlank() -> card.subtitle
             card.sourceAppName.isNotBlank() && card.sourceAppName != titleText -> card.sourceAppName
             else -> ""
         }
 
-        // 胶囊高度 ≥ 52dp 时允许通知正文展示 2 行，提升锁屏直读体验；媒体/充电保持紧凑 1 行
         val allowTwoLineBody = card.kind == LockscreenNowBar.CardKind.NOTIFICATION &&
             !redacted &&
             subtitleText.isNotEmpty() &&
@@ -801,7 +1535,6 @@ internal class NowBarOverlayView(
             badgeDot.visibility = View.VISIBLE
         }
 
-        // 右侧区按卡片类型精准排布
         rightValueText.visibility = View.GONE
         mediaControlsRow.visibility = View.GONE
 
@@ -834,7 +1567,6 @@ internal class NowBarOverlayView(
             }
         }
 
-        // 媒体卡右侧已放三键，多卡计数仅在非媒体卡展示（背后叠边同样提示多卡可切换）
         if (cards.size > 1 && card.kind != LockscreenNowBar.CardKind.MEDIA) {
             stackCountPill.text = "${activeIndex + 1}/${cards.size}"
             stackCountPill.visibility = View.VISIBLE
@@ -874,368 +1606,6 @@ internal class NowBarOverlayView(
         rightValueText.text = formatDuration(ms)
     }
 
-    // ── MiuiX 全部通知列表抽屉（展开查看全部通知 + 长文本完整正文） ───────
-
-    private fun setDrawerOpen(open: Boolean, animate: Boolean) {
-        val targetOpen = open && cards.isNotEmpty() && dozeAmount <= 0.5f
-        if (drawerOpen == targetOpen && !animate) {
-            applyDrawerFraction(if (targetOpen) 1f else 0f)
-            return
-        }
-        drawerOpen = targetOpen
-        drawerAnimator?.cancel()
-        if (targetOpen) {
-            rebuildDrawerCards()
-            recomputeLayout(forceRequest = true)
-            drawerRoot.visibility = View.VISIBLE
-            drawerScrollView.scrollTo(0, 0)
-        }
-        val targetFrac = if (targetOpen) 1f else 0f
-        if (!animate) {
-            applyDrawerFraction(targetFrac)
-            if (!targetOpen) clearDrawerCards()
-            return
-        }
-        drawerAnimator = ValueAnimator.ofFloat(drawerFraction, targetFrac).apply {
-            duration = if (targetOpen) 240L else 190L
-            interpolator = springEase
-            addUpdateListener { anim ->
-                applyDrawerFraction(anim.animatedValue as Float)
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (!drawerOpen) {
-                        clearDrawerCards()
-                    }
-                }
-            })
-            start()
-        }
-    }
-
-    private fun applyDrawerFraction(frac: Float) {
-        drawerFraction = frac.coerceIn(0f, 1f)
-        val pillAlpha = (1f - drawerFraction * 1.4f).coerceIn(0f, 1f)
-        cardShell.alpha = pillAlpha
-        cardShell.visibility = if (pillAlpha > 0.02f) View.VISIBLE else View.INVISIBLE
-        if (cards.size > 1) {
-            stackCard1.alpha = lerp(0.84f, 0.52f, dozeAmount) * pillAlpha
-            stackCard1.visibility = if (pillAlpha > 0.02f) View.VISIBLE else View.INVISIBLE
-        }
-        if (cards.size >= 3) {
-            stackCard2.alpha = lerp(0.56f, 0.30f, dozeAmount) * pillAlpha
-            stackCard2.visibility = if (pillAlpha > 0.02f) View.VISIBLE else View.INVISIBLE
-        }
-        if (drawerFraction > 0.01f) {
-            drawerRoot.visibility = View.VISIBLE
-            drawerRoot.alpha = drawerFraction
-            drawerRoot.translationY = dp(20f) * (1f - drawerFraction)
-        } else {
-            drawerRoot.visibility = View.GONE
-            drawerRoot.alpha = 0f
-            drawerRoot.translationY = 0f
-        }
-        invalidate()
-    }
-
-    private fun clearDrawerCards() {
-        for (shell in drawerShells) {
-            shell.clearHardwareMaterial()
-        }
-        drawerShells.clear()
-        drawerListContainer.removeAllViews()
-        drawerRoot.visibility = View.GONE
-    }
-
-    private fun rebuildDrawerCards() {
-        for (shell in drawerShells) {
-            shell.clearHardwareMaterial()
-        }
-        drawerShells.clear()
-        drawerListContainer.removeAllViews()
-
-        val effDark = (systemDarkProgress + (1f - systemDarkProgress) * dozeAmount).coerceIn(0f, 1f)
-        val primaryFg = lerpColor(0xFF121417.toInt(), 0xFFF8FAFC.toInt(), effDark)
-        val secondaryFg = lerpColor(0xB8121417.toInt(), 0xBDFFFFFF.toInt(), effDark)
-        val tertiaryFg = lerpColor(0x88121417.toInt(), 0x8AFFFFFF.toInt(), effDark)
-        val chipBg = lerpColor(0x16000000, 0x22FFFFFF, effDark)
-
-        drawerHeaderTitle.text = "锁屏通知 · ${cards.size}"
-        drawerHeaderTitle.setTextColor(0xF0FFFFFF.toInt())
-        drawerCloseBtn.setTextColor(0xF0FFFFFF.toInt())
-        drawerCloseBtn.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14f)
-            setColor(0x38FFFFFF)
-        }
-
-        val cardRadius = miuiTokens.cardRadiusPx.coerceIn(dp(18f), dp(26f))
-
-        for ((idx, card) in cards.withIndex()) {
-            val redacted = config.privacyRedact && card.sensitive && deviceLocked
-            val shell = MiuiCardShellView(context, isStackPeek = false).apply {
-                setCornerRadius(cardRadius)
-                elevation = dp(6f)
-            }
-            drawerShells += shell
-
-            val bodyCol = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dpInt(14f), dpInt(12f), dpInt(14f), dpInt(12f))
-                setOnClickListener {
-                    val tap = card.onContentTap
-                    if (tap != null) {
-                        setDrawerOpen(false, animate = false)
-                        tap.invoke()
-                    }
-                }
-            }
-
-            // 顶行：应用图标 + 应用名 + 右侧时间/数值 + 关闭钮
-            val headerRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val miniIconHost = FrameLayout(context)
-            if (card.icon != null) {
-                val iv = ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(card.icon)
-                    outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(view: View, outline: Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, dp(7f))
-                        }
-                    }
-                    clipToOutline = true
-                }
-                miniIconHost.addView(iv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-            } else {
-                val dot = AccentGlyphView(context).apply { setStyle(card.kind, card.accentColor) }
-                miniIconHost.addView(dot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-            }
-            headerRow.addView(
-                miniIconHost,
-                LinearLayout.LayoutParams(dpInt(22f), dpInt(22f)).apply { marginEnd = dpInt(8f) },
-            )
-
-            val appNameTv = TextView(context).apply {
-                text = card.sourceAppName.ifBlank {
-                    when (card.kind) {
-                        LockscreenNowBar.CardKind.CHARGING,
-                        LockscreenNowBar.CardKind.CHARGING_PULSE -> "充电状态"
-                        LockscreenNowBar.CardKind.TIMER_RECORDER -> "计时与录音"
-                        else -> "实时通知"
-                    }
-                }
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(secondaryFg)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                includeFontPadding = false
-            }
-            headerRow.addView(appNameTv, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-
-            val metaLabel = when (card.kind) {
-                LockscreenNowBar.CardKind.CHARGING,
-                LockscreenNowBar.CardKind.CHARGING_PULSE -> card.badgeText.orEmpty()
-                LockscreenNowBar.CardKind.TIMER_RECORDER -> if (card.chronometerBase > 0L) {
-                    val elapsed = SystemClock.elapsedRealtime()
-                    val ms = if (card.chronometerCountDown) {
-                        (card.chronometerBase - elapsed).coerceAtLeast(0L)
-                    } else {
-                        (elapsed - card.chronometerBase).coerceAtLeast(0L)
-                    }
-                    formatDuration(ms)
-                } else {
-                    card.badgeText.orEmpty()
-                }
-                else -> card.badgeText?.takeIf { it.isNotBlank() } ?: formatRelativeTime(card.updatedAt)
-            }
-            if (metaLabel.isNotBlank()) {
-                val metaTv = TextView(context).apply {
-                    text = metaLabel
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(
-                        if (card.kind == LockscreenNowBar.CardKind.CHARGING || card.kind == LockscreenNowBar.CardKind.CHARGING_PULSE) {
-                            lerpColor(0xFF16A34A.toInt(), 0xFF4ADE80.toInt(), effDark)
-                        } else {
-                            tertiaryFg
-                        },
-                    )
-                    includeFontPadding = false
-                }
-                headerRow.addView(
-                    metaTv,
-                    LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                        marginStart = dpInt(8f)
-                    },
-                )
-            }
-
-            if (card.kind == LockscreenNowBar.CardKind.NOTIFICATION || card.kind == LockscreenNowBar.CardKind.LIVE_ISLAND) {
-                val dismissBtn = TextView(context).apply {
-                    text = "×"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                    setTextColor(tertiaryFg)
-                    gravity = Gravity.CENTER
-                    setPadding(dpInt(8f), dpInt(0f), dpInt(2f), dpInt(0f))
-                    setOnClickListener { onDismissCard(card.id) }
-                }
-                headerRow.addView(
-                    dismissBtn,
-                    LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                        marginStart = dpInt(4f)
-                    },
-                )
-            }
-            bodyCol.addView(headerRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-
-            // 标题行
-            val titleText = if (redacted) {
-                card.sourceAppName.takeIf { it.isNotBlank() } ?: "敏感通知"
-            } else {
-                card.title.ifBlank { card.sourceAppName }
-            }
-            val titleTv = TextView(context).apply {
-                text = titleText
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(primaryFg)
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                includeFontPadding = false
-            }
-            bodyCol.addView(
-                titleTv,
-                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dpInt(6f)
-                },
-            )
-
-            // 完整多行正文（不截断长文本）
-            val bodyText = when {
-                redacted -> "包含验证码等敏感信息，解锁后查看"
-                card.fullBody.isNotBlank() -> card.fullBody
-                else -> card.subtitle
-            }
-            if (bodyText.isNotBlank()) {
-                val bodyTv = TextView(context).apply {
-                    text = bodyText
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.2f)
-                    typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-                    setTextColor(secondaryFg)
-                    setLineSpacing(dp(2.5f), 1f)
-                    maxLines = 8
-                    ellipsize = TextUtils.TruncateAt.END
-                    includeFontPadding = false
-                }
-                bodyCol.addView(
-                    bodyTv,
-                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dpInt(4f)
-                    },
-                )
-            }
-
-            // 媒体卡在抽屉内同样提供三键控播；普通通知提供原生快捷操作按钮
-            if (card.kind == LockscreenNowBar.CardKind.MEDIA && card.actions.isNotEmpty()) {
-                val ctrlRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                val prevAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.PREV }
-                val toggleAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.PLAY || it.iconKind == NowBarIconKind.PAUSE }
-                val nextAct = card.actions.firstOrNull { it.iconKind == NowBarIconKind.NEXT }
-                val pBtn = MediaControlButtonView(context, NowBarIconKind.PREV, showCircleBg = false).apply {
-                    setColors(Color.TRANSPARENT, primaryFg)
-                    setOnClickListener { prevAct?.onClick?.invoke() }
-                }
-                val tBtn = MediaControlButtonView(
-                    context,
-                    if (card.isPlaying) NowBarIconKind.PAUSE else NowBarIconKind.PLAY,
-                    showCircleBg = true,
-                ).apply {
-                    setColors(chipBg, primaryFg)
-                    setOnClickListener { toggleAct?.onClick?.invoke() }
-                }
-                val nBtn = MediaControlButtonView(context, NowBarIconKind.NEXT, showCircleBg = false).apply {
-                    setColors(Color.TRANSPARENT, primaryFg)
-                    setOnClickListener { nextAct?.onClick?.invoke() }
-                }
-                ctrlRow.addView(pBtn, LinearLayout.LayoutParams(dpInt(34f), dpInt(34f)))
-                ctrlRow.addView(
-                    tBtn,
-                    LinearLayout.LayoutParams(dpInt(36f), dpInt(36f)).apply {
-                        marginStart = dpInt(8f)
-                        marginEnd = dpInt(8f)
-                    },
-                )
-                ctrlRow.addView(nBtn, LinearLayout.LayoutParams(dpInt(34f), dpInt(34f)))
-                bodyCol.addView(
-                    ctrlRow,
-                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dpInt(8f)
-                    },
-                )
-            } else if (!redacted && card.actions.isNotEmpty()) {
-                val actRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                }
-                for ((aIdx, act) in card.actions.take(2).withIndex()) {
-                    val actBtn = TextView(context).apply {
-                        text = act.label
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                        setTextColor(primaryFg)
-                        setPadding(dpInt(12f), dpInt(6f), dpInt(12f), dpInt(6f))
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.RECTANGLE
-                            cornerRadius = dp(12f)
-                            setColor(chipBg)
-                        }
-                        setOnClickListener { act.onClick.invoke() }
-                    }
-                    actRow.addView(
-                        actBtn,
-                        LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                            if (aIdx > 0) marginStart = dpInt(8f)
-                        },
-                    )
-                }
-                bodyCol.addView(
-                    actRow,
-                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dpInt(8f)
-                    },
-                )
-            }
-
-            shell.addView(bodyCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            shell.updateSurface(
-                material = config.material,
-                darkProgress = systemDarkProgress,
-                doze = dozeAmount,
-                fullReset = true,
-                shadowAlphaScale = 0.85f,
-                nativeColor1 = nativeBlendColor1,
-                nativeMode1 = nativeBlendMode1,
-                nativeColor2 = nativeBlendColor2,
-                nativeMode2 = nativeBlendMode2,
-                nativeGlassParams = nativeGlassParams,
-            )
-
-            drawerListContainer.addView(
-                shell,
-                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    if (idx > 0) topMargin = dpInt(10f)
-                },
-            )
-        }
-    }
-
     // ── 双层硬件材质与 120Hz 连续前景色同步 ──────────────────────────────
 
     private fun ensureBlurHostMaterial(force: Boolean) {
@@ -1248,10 +1618,11 @@ internal class NowBarOverlayView(
     private fun clearAllHardwareMaterials() {
         blurHostConfiguredForMaterial = null
         LockscreenCompat.clearBlurHost(blurHost)
+        LockscreenCompat.updateFullscreenBlurBackdrop(fullscreenBackdropView, false, 1f, 0f)
         cardShell.clearHardwareMaterial()
         stackCard1.clearHardwareMaterial()
         stackCard2.clearHardwareMaterial()
-        for (shell in drawerShells) {
+        for (shell in fullscreenShells) {
             shell.clearHardwareMaterial()
         }
     }
@@ -1301,8 +1672,14 @@ internal class NowBarOverlayView(
             )
         }
 
-        if (drawerOpen) {
-            for (shell in drawerShells) {
+        if (fullscreenOpen || expandSpring.value > 0.01f) {
+            LockscreenCompat.updateFullscreenBlurBackdrop(
+                backdrop = fullscreenBackdropView,
+                enabled = true,
+                effDark = effDark,
+                progress = expandSpring.value.coerceIn(0f, 1f),
+            )
+            for (shell in fullscreenShells) {
                 shell.updateSurface(
                     material = config.material,
                     darkProgress = systemDarkProgress,
@@ -1318,7 +1695,6 @@ internal class NowBarOverlayView(
             }
         }
 
-        // 息屏态仅做温和整体亮度收敛（保持通知清晰可读）
         contentRow.alpha = lerp(1f, 0.88f, dozeAmount)
         applyForegroundColors(effDark)
     }
@@ -1371,7 +1747,7 @@ internal class NowBarOverlayView(
         }
     }
 
-    // ── 几何求解与布局（与左右快捷方式对齐） ────────────────────────────
+    // ── 几何求解与布局（底部快捷对齐） ────────────────────────────────────
 
     private fun recomputeLayout(forceRequest: Boolean) {
         val w = width.toFloat()
@@ -1397,23 +1773,23 @@ internal class NowBarOverlayView(
         activeCardRect.set(rect.left, rect.top, rect.right, rect.bottom)
         val cornerR = solved.collapsedRadiusPx
 
-        // 主卡片尺寸与位置
         val targetW = activeCardRect.width().roundToInt().coerceAtLeast(1)
         val targetH = activeCardRect.height().roundToInt().coerceAtLeast(1)
         cardShell.setCornerRadius(cornerR)
         applyShellBounds(cardShell, activeCardRect.left, activeCardRect.top, targetW, targetH)
         cardShell.updateSdfSize(targetW.toFloat(), targetH.toFloat())
 
-        // 背后真实硬件模糊叠边（多卡时柔和露出上方两层）
         if (cards.size > 1) {
             val w1 = (targetW * 0.92f).roundToInt().coerceAtLeast(1)
             val l1 = activeCardRect.centerX() - w1 * 0.5f
             val t1 = activeCardRect.top - dp(5.5f)
             stack1Rect.set(l1, t1, l1 + w1, t1 + targetH)
-            stackCard1.visibility = View.VISIBLE
+            if (!fullscreenOpen && expandSpring.value <= 0.02f) {
+                stackCard1.visibility = View.VISIBLE
+                stackCard1.alpha = lerp(0.84f, 0.52f, dozeAmount)
+            }
             stackCard1.setCornerRadius((cornerR - dp(2f)).coerceAtLeast(dp(12f)))
             applyShellBounds(stackCard1, l1, t1, w1, targetH)
-            stackCard1.alpha = lerp(0.84f, 0.52f, dozeAmount)
             stackCard1.updateSdfSize(w1.toFloat(), targetH.toFloat())
         } else {
             stackCard1.visibility = View.GONE
@@ -1425,17 +1801,18 @@ internal class NowBarOverlayView(
             val l2 = activeCardRect.centerX() - w2 * 0.5f
             val t2 = activeCardRect.top - dp(10.5f)
             stack2Rect.set(l2, t2, l2 + w2, t2 + targetH)
-            stackCard2.visibility = View.VISIBLE
+            if (!fullscreenOpen && expandSpring.value <= 0.02f) {
+                stackCard2.visibility = View.VISIBLE
+                stackCard2.alpha = lerp(0.56f, 0.30f, dozeAmount)
+            }
             stackCard2.setCornerRadius((cornerR - dp(4f)).coerceAtLeast(dp(10f)))
             applyShellBounds(stackCard2, l2, t2, w2, targetH)
-            stackCard2.alpha = lerp(0.56f, 0.30f, dozeAmount)
             stackCard2.updateSdfSize(w2.toFloat(), targetH.toFloat())
         } else {
             stackCard2.visibility = View.GONE
             stack2Rect.setEmpty()
         }
 
-        // 根据胶囊实际高度微调图标尺寸
         val iconSize = (targetH - dp(18f)).roundToInt().coerceIn(dpInt(26f), dpInt(36f))
         val iconLp = iconHost.layoutParams
         if (iconLp.width != iconSize || iconLp.height != iconSize) {
@@ -1444,44 +1821,12 @@ internal class NowBarOverlayView(
             iconHost.layoutParams = iconLp
         }
 
-        // 全部通知抽屉锚定在底部快捷方式上方，按 HyperOS 4 原生 14dp 边距排布
-        val sidePad = miuiTokens.sidePaddingPx.coerceIn(dp(12f), dp(20f))
-        val drawerW = (w - sidePad * 2f).roundToInt().coerceAtLeast(1)
-        val drawerBottom = min(activeCardRect.bottom, solved.shortcutCenterY - solved.shortcutRadiusPx - dp(16f))
-        val maxDrawerH = (drawerBottom - h * 0.24f).coerceAtLeast(dp(200f)).coerceAtMost(h * 0.56f)
-        val maxScrollH = (maxDrawerH - dp(36f)).roundToInt().coerceAtLeast(dpInt(140f))
-        val scrollLp = drawerScrollView.layoutParams as LinearLayout.LayoutParams
-        if (scrollLp.height != LayoutParams.WRAP_CONTENT) {
-            scrollLp.height = LayoutParams.WRAP_CONTENT
-            drawerScrollView.layoutParams = scrollLp
-        }
-        drawerRoot.measure(
-            MeasureSpec.makeMeasureSpec(drawerW, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(maxDrawerH.roundToInt(), MeasureSpec.AT_MOST),
-        )
-        val measuredDrawerH = drawerRoot.measuredHeight.coerceIn(dpInt(96f), maxDrawerH.roundToInt())
-        val drawerTop = (drawerBottom - measuredDrawerH).coerceAtLeast(h * 0.22f)
-        val drawerLp = drawerRoot.layoutParams as LayoutParams
-        val drawerLeftInt = sidePad.roundToInt()
-        val drawerTopInt = drawerTop.roundToInt()
-        if (drawerLp.width != drawerW ||
-            drawerLp.height != measuredDrawerH ||
-            drawerLp.leftMargin != drawerLeftInt ||
-            drawerLp.topMargin != drawerTopInt
-        ) {
-            drawerLp.width = drawerW
-            drawerLp.height = measuredDrawerH
-            drawerLp.leftMargin = drawerLeftInt
-            drawerLp.topMargin = drawerTopInt
-            drawerRoot.layoutParams = drawerLp
-        }
-        drawerBounds.set(sidePad, drawerTop, sidePad + drawerW, drawerTop + measuredDrawerH)
-        for (shell in drawerShells) {
-            shell.updateSdfSize(drawerW.toFloat(), max(dp(72f), shell.measuredHeight.toFloat()))
-        }
-        if (scrollLp.height == LayoutParams.WRAP_CONTENT && measuredDrawerH >= maxDrawerH.roundToInt() - dpInt(2f)) {
-            scrollLp.height = maxScrollH
-            drawerScrollView.layoutParams = scrollLp
+        if (fullscreenOpen) {
+            val cardW = (w - fullscreenSheet.paddingLeft - fullscreenSheet.paddingRight).coerceAtLeast(dp(240f))
+            for (shell in fullscreenShells) {
+                val hPx = shell.height.takeIf { it > 0 }?.toFloat() ?: dp(96f)
+                shell.updateSdfSize(cardW, hPx)
+            }
         }
 
         onLayoutBoundsChanged(if (config.avoidNotifications) solved.notificationMaxBottomPx else 0f)
@@ -1502,6 +1847,11 @@ internal class NowBarOverlayView(
             lp.topMargin = topInt
             shell.layoutParams = lp
         }
+    }
+
+    private fun resolveSystemBarHeight(name: String, fallbackPx: Int): Int {
+        val id = resources.getIdentifier(name, "dimen", "android")
+        return if (id != 0) runCatching { resources.getDimensionPixelSize(id) }.getOrDefault(fallbackPx) else fallbackPx
     }
 
     // ── 工具函数 ──────────────────────────────────────────────────────────
@@ -1555,7 +1905,6 @@ internal class NowBarOverlayView(
         private var currentEffDark: Float = 1f
         private var currentDoze: Float = 0f
 
-        /** 第二层独立背景视图：承载 `setMiViewBlurMode(1)`、元素混色与液态玻璃，完全隔离文字前景。 */
         private val backdropView: View = View(context).apply {
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
@@ -1677,7 +2026,31 @@ internal class NowBarOverlayView(
         }
     }
 
-    /** 媒体卡片内联三键按钮（上一首 / 播放暂停 / 下一首，锁屏直接控播切歌）。 */
+    /** 媒体进度轻窄条（全屏卡片内与 MiuiX 媒体卡统一）。 */
+    private inner class ProgressBarStripView(context: Context) : View(context) {
+        private var fraction = 0f
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        fun setProgress(p: Float, fillColor: Int, trackColor: Int) {
+            fraction = p.coerceIn(0f, 1f)
+            fillPaint.color = fillColor
+            trackPaint.color = trackColor
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val r = h * 0.5f
+            canvas.drawRoundRect(0f, 0f, w, h, r, r, trackPaint)
+            val fw = (w * fraction).coerceAtLeast(h)
+            canvas.drawRoundRect(0f, 0f, min(w, fw), h, r, r, fillPaint)
+        }
+    }
+
+    /** 媒体卡片内联三键按钮（上一首 / 播放暂停 / 下一首，胶囊与全屏共用）。 */
     private inner class MediaControlButtonView(
         context: Context,
         private var kind: NowBarIconKind,
