@@ -35,6 +35,7 @@ import android.widget.TextView
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
+import io.github.kotoriinsky.tsuzuri.core.RideStationTrail
 import io.github.kotoriinsky.tsuzuri.core.TransitIsland
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
@@ -115,6 +116,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     @Volatile private var lastDomesticGeoCity: String = ""
     @Volatile private var activeMetroStation: String = ""
     @Volatile private var activeMetroRiding: Boolean = false
+    /** 本程已到站轨迹：丢掉小爱建议乘车中「回跳两站以前」的误报。 */
+    private val rideTrail = RideStationTrail()
     @Volatile private var dismissedMetroStation: String = ""
     @Volatile private var dismissedUntilMs: Long = 0L
     private val metroExpireRunnable = Runnable { cancelMetroIsland() }
@@ -215,6 +218,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         navManeuverIconCache.clear()
         activeMetroStation = ""
         activeMetroRiding = false
+        rideTrail.reset()
         dismissedMetroStation = ""
         dismissedUntilMs = 0L
         main.post {
@@ -1007,6 +1011,10 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     if (station == activeMetroStation && effectiveRiding == activeMetroRiding) {
                         return
                     }
+                    if (effectiveRiding && !rideTrail.accept(station)) {
+                        hookCtx?.log(Log.INFO, "$TAG: 乘车中回跳到已过站，按误报丢弃 station=$station current=$activeMetroStation")
+                        return
+                    }
                     // 仅屏蔽同一站（离开本站前不重复弹出）；到达新站时正常触发，不跨站误杀
                     if (!effectiveRiding && station == dismissedMetroStation && now < dismissedUntilMs) {
                         hookCtx?.log(
@@ -1032,6 +1040,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     val nextNativePkg = intent.getStringExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG).orEmpty().trim()
                     if (nextIntentUri.isNotEmpty()) lastMetroIntentUri = nextIntentUri
                     if (nextNativePkg.isNotEmpty()) lastMetroNativePkg = nextNativePkg
+                    if (!effectiveRiding) rideTrail.reset(station)
                     postMetroIsland(
                         host = host,
                         station = station,
@@ -1194,6 +1203,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private fun cancelMetroIsland(notifyAnchor: Boolean = true) {
         activeMetroStation = ""
         activeMetroRiding = false
+        rideTrail.reset()
         main.removeCallbacks(metroExpireRunnable)
         if (notifyAnchor) {
             hostContext?.let { notifyDomesticAnchor(it, active = false, station = "") }
