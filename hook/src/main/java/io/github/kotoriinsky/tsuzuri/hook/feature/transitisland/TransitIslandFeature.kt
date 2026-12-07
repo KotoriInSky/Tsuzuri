@@ -942,6 +942,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val totalH = (rows * rowH + (rows - 1) * rowGap).toInt()
 
         val bmp = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+        // 控件按位图原始尺寸显示（不缩放），密度必须与绘制时一致，否则会被按 160dpi 换算放大
+        bmp.density = (d * 160f).toInt()
         val canvas = Canvas(bmp)
         val fm = textPaint.fontMetrics
         val rect = RectF()
