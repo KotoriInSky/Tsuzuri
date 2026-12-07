@@ -23,12 +23,10 @@ import android.telephony.CellInfoWcdma
 import android.telephony.TelephonyManager
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.Catalog
-import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.MetroRoutes
 import io.github.kotoriinsky.tsuzuri.core.RideEngine
 import io.github.kotoriinsky.tsuzuri.core.RideRecord
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
-import io.github.kotoriinsky.tsuzuri.core.TransitIsland
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
 import java.io.BufferedWriter
@@ -44,7 +42,8 @@ import java.util.TimeZone
  * 基站信息（SystemUI 没有定位权限，读不到 CellInfo）、被动定位。
  * SystemUI 收到的原始报站与取舍结果经 [RideRecord.ACTION_MARK] 送过来。
  *
- * 开关 `transit_island.ride_record` 默认关闭；关闭时不注册任何传感器，不写任何文件。
+ * 调试专用，不进界面：只有 `adb shell setprop log.tag.FP-RideRec DEBUG` 后才录；
+ * 没设时不注册任何传感器，不写任何文件。录制只留在本机，用 su 手动拉取。
  * 所有写盘与传感器回调都在单独的 [HandlerThread] 上串行执行。
  */
 internal object RideRecorder {
@@ -236,13 +235,10 @@ internal object RideRecorder {
         }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 加载停站序列失败，只录不算", it) }.getOrNull()
     }
 
+    /** 调试专用：只有开发者用 adb 设了 [RideRecord.DEBUG_TAG] 才录（见 RideRecord 注释）。 */
     private fun isEnabled(): Boolean {
-        val prefs = HookRegistry.prefs()
-        if (!prefs.isEnabled(Catalog.TRANSIT_ISLAND)) return false
-        return prefs.rawBoolean(
-            Keys.pref(Catalog.TRANSIT_ISLAND, TransitIsland.PREF_RIDE_RECORD),
-            TransitIsland.DEFAULT_RIDE_RECORD,
-        )
+        if (!HookRegistry.prefs().isEnabled(Catalog.TRANSIT_ISLAND)) return false
+        return runCatching { Log.isLoggable(RideRecord.DEBUG_TAG, Log.DEBUG) }.getOrDefault(false)
     }
 
     @SuppressLint("WakelockTimeout")

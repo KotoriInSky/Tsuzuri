@@ -1254,11 +1254,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
     /** 乘车录制打开时，把原始报站与取舍结果送给 system_server 的 [RideRecorder]。 */
     private fun markRide(host: Context, kind: String, fields: Map<String, String>) {
-        val prefs = HookRegistry.prefs()
-        val on = prefs.rawBoolean(
-            Keys.pref(Catalog.TRANSIT_ISLAND, TransitIsland.PREF_RIDE_RECORD),
-            TransitIsland.DEFAULT_RIDE_RECORD,
-        )
+        val on = runCatching { Log.isLoggable(RideRecord.DEBUG_TAG, Log.DEBUG) }.getOrDefault(false)
         if (!on) return
         val intent = Intent(RideRecord.ACTION_MARK)
             .setPackage("android")

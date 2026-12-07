@@ -16,12 +16,9 @@ object TransitIsland {
     const val PREF_NAV_NOTIFY = "nav_notify"
     const val PREF_METRO_GEOFENCE = "metro_geofence"
     const val PREF_METRO_PROVIDER = "metro_qr_provider"
-    /** 乘车录制（docs/109 取证用），见 [RideRecord]。 */
-    const val PREF_RIDE_RECORD = "ride_record"
 
     const val DEFAULT_NAV_NOTIFY = true
     const val DEFAULT_METRO_GEOFENCE = true
-    const val DEFAULT_RIDE_RECORD = false
 
     const val PROVIDER_AUTO = "auto"
     const val PROVIDER_ALIPAY = "alipay"

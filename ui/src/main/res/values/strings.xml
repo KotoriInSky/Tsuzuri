@@ -722,8 +722,6 @@
     <string name="pref_transit_island_nav_notify_hint">高德、百度等导航常驻通知映射到超级岛</string>
     <string name="pref_transit_island_metro_geofence">进地铁弹乘车码</string>
     <string name="pref_transit_island_metro_geofence_hint">进地铁站自动挂乘车码，离站收起</string>
-    <string name="pref_transit_island_ride_record">乘车录制</string>
-    <string name="pref_transit_island_ride_record_hint">记录传感器与报站，耗电略增</string>
     <string name="pref_transit_island_metro_qr_provider">乘车码入口</string>
     <string name="pref_transit_island_metro_qr_provider_auto">跟随小爱建议</string>
     <string name="pref_transit_island_metro_qr_provider_alipay">支付宝乘车码</string>

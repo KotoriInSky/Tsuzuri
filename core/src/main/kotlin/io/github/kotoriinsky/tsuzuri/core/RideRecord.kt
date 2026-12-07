@@ -24,6 +24,13 @@ object RideRecord {
 
     const val VERSION = 1
 
+    /**
+     * 只给开发者标定用，不进界面、不收集用户数据：
+     * `adb shell setprop log.tag.FP-RideRec DEBUG` 打开，`adb shell setprop log.tag.FP-RideRec INFO` 关闭。
+     * 重启后属性自动失效（即默认关闭）。
+     */
+    const val DEBUG_TAG = "FP-RideRec"
+
     /** SystemUI → system_server 的报站标记广播（只在录制开关打开时发）。 */
     const val ACTION_MARK = "io.github.kotoriinsky.tsuzuri.RIDE_RECORD_MARK"
     const val EXTRA_KIND = "kind"
