@@ -335,4 +335,29 @@ class TransitIslandTest {
             ),
         )
     }
+
+    @Test
+    fun lineNameNormalization() {
+        assertEquals("2号线", TransitIsland.normalizeLineName("二号线"))
+        assertEquals("13号线", TransitIsland.normalizeLineName("十三号线"))
+        assertEquals("轻铁610线", TransitIsland.normalizeLineName("輕铁610线"))
+        assertEquals("东铁线", TransitIsland.normalizeLineName("港铁东铁线"))
+        assertEquals("江跳线", TransitIsland.normalizeLineName("重庆市郊铁路江跳线"))
+        assertEquals("杭海城际", TransitIsland.normalizeLineName("杭海城际铁路大站车"))
+        assertEquals("清远长隆磁浮", TransitIsland.normalizeLineName("清远长隆磁浮旅游专线"))
+        assertEquals("磁悬浮S1线", TransitIsland.normalizeLineName("磁悬浮 S1线"))
+        // 英文 / 字母写法原样
+        assertEquals("HEXI", TransitIsland.normalizeLineName("HEXI"))
+        assertEquals("S1号线", TransitIsland.normalizeLineName("S1号线"))
+    }
+
+    @Test
+    fun capsuleLinesKeepNamesAndFoldOverflow() {
+        assertEquals("2/4/13号线", TransitIsland.compactCapsuleLines("2号线 · 4号线 · 13号线"))
+        assertEquals("1号线·亦庄线", TransitIsland.compactCapsuleLines("1号线·亦庄线"))
+        assertEquals("1号线·S1号线", TransitIsland.compactCapsuleLines("1号线·S1号线"))
+        assertEquals("1/2/3号线 +2", TransitIsland.compactCapsuleLines("1号线·2号线·3号线·4号线·5号线"))
+        assertEquals("八通线", TransitIsland.compactCapsuleLines("八通线"))
+        assertEquals("乘车码", TransitIsland.compactCapsuleLines(""))
+    }
 }

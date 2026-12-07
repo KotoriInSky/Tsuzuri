@@ -136,6 +136,55 @@ class OverseasMetroIndexTest {
     }
 
     @Test
+    fun ridingUsesCoarseFixesButOnlyAlongCurrentLines() {
+        // 两条线并行：A线 中环→金钟；B线 有一个离金钟很近的「旁线站」。乘车在 A 线上
+        val json = """
+            {"cities":[{"id":"hk","name":"香港","bounds":[22.15,113.80,22.56,114.45],"stations":[
+              {"n":"中环站","lat":22.28190,"lon":114.15810,"l":[["A线","#E2231A"]]},
+              {"n":"金钟站","lat":22.27900,"lon":114.16460,"l":[["A线","#E2231A"]]},
+              {"n":"旁线站","lat":22.27950,"lon":114.16300,"l":[["B线","#007DC5"]]}
+            ]}]}
+        """.trimIndent()
+        val index = OverseasMetroIndex.parseJson(json)
+        val tracker = OverseasMetroIndex.GeofenceTracker(index)
+        tracker.syncStation(index.findStationByName("hk", "中环")!!, riding = true)
+
+        // 地下粗定位（精度 250m）落在旁线站与金钟站之间、离旁线站更近：只认 A 线 → 金钟站
+        val hit = tracker.onLocation(22.27940, 114.16340, accuracyM = 250f, speedMps = 0f, nowMs = 10_000L)
+        assertTrue(hit is OverseasMetroIndex.GeofenceTransition.Enter)
+        assertEquals("金钟站", (hit as OverseasMetroIndex.GeofenceTransition.Enter).station.name)
+        assertTrue(hit.riding)
+
+        // 粗定位远离线路也不撤岛（精度不够判定离开）
+        assertNull(tracker.onLocation(22.2700, 114.1646, accuracyM = 250f, speedMps = 0f, nowMs = 20_000L))
+        assertEquals("金钟站", tracker.currentStation?.name)
+
+        // 精度超过乘车上限的点直接忽略
+        assertNull(tracker.onLocation(22.2819, 114.1581, accuracyM = 800f, nowMs = 30_000L))
+        assertEquals("金钟站", tracker.currentStation?.name)
+    }
+
+    @Test
+    fun findStationByNameIgnoresSuffixAndBrackets() {
+        val index = OverseasMetroIndex.parseJson(sampleJson)
+        assertEquals("中环站", index.findStationByName("hk", "中环")?.name)
+        assertEquals("中环站", index.findStationByName("hk", "中环(地铁站)")?.name)
+        assertEquals("中环站", index.findStationByName("", "中环地铁站")?.name)
+        assertNull(index.findStationByName("hk", "不存在"))
+    }
+
+    @Test
+    fun domesticLineNamesNormalizedAndDeduplicatedOnLoad() {
+        val json = """
+            {"cities":[{"id":"hz","name":"杭州","bounds":[29.0,119.0,31.0,121.0],"stations":[
+              {"n":"测试站","lat":30.3,"lon":120.3,"l":[["杭海城际","#111111"],["杭海城际铁路","#111111"],["杭海城际铁路大站车","#111111"],["二号线","#222222"]]}
+            ]}]}
+        """.trimIndent()
+        val st = OverseasMetroIndex.parseJson(json, normalizeLines = true).cities.single().stations.single()
+        assertEquals(listOf("杭海城际", "2号线"), st.lines.map { it.name })
+    }
+
+    @Test
     fun nearbyStationsOrderedByDistance() {
         val index = OverseasMetroIndex.parseJson(sampleJson)
         val nearby = index.nearbyStations(22.2819, 114.1581, maxRadiusM = 5000.0, limit = 10)

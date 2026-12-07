@@ -383,7 +383,7 @@ object TransitIsland {
             ?: metroItem["line_info"]
             ?: metroItem["lineData"]
         val parsedItems = parseLineBadges(rawLineData)
-        val linesSummary = parsedItems.take(4).joinToString(" · ") { it.name }
+        val linesSummary = parsedItems.joinToString(" · ") { it.name }
         val lineColor = parsedItems.firstOrNull()?.color.orEmpty()
 
         val intentUri = firstNonBlank(
@@ -416,7 +416,7 @@ object TransitIsland {
         return MetroEvent(
             active = true,
             station = station.take(16),
-            lines = linesSummary.take(30),
+            lines = linesSummary,
             lineColor = if (HEX_COLOR_REGEX.matches(lineColor)) lineColor else "",
             lineItems = parsedItems,
             detail = detail.take(36),
@@ -469,8 +469,10 @@ object TransitIsland {
                     val kv = KV_LINE_COLOR_REGEX.findAll(unescaped)
                         .map { it.groupValues[1].trim() to it.groupValues[2].trim() }
                         .filter { it.first.isNotEmpty() }
+                        .map { normalizeLineName(it.first) to it.second }
+                        .filter { it.first.isNotEmpty() }
                         .distinctBy { it.first }
-                        .take(6)
+                        .take(MAX_LINE_ITEMS)
                         .map { LineBadge(it.first, resolveAccentColor(it.second)) }
                         .toList()
                     return kv
@@ -480,18 +482,18 @@ object TransitIsland {
         }
         return when (parsed) {
             is Map<*, *> -> parsed.entries.mapNotNull { (k, v) ->
-                val name = (k as? String)?.trim().orEmpty()
+                val name = normalizeLineName((k as? String).orEmpty())
                 if (name.isEmpty()) return@mapNotNull null
                 val color = resolveAccentColor((v as? String)?.trim())
                 LineBadge(name, color)
-            }.distinctBy { it.name }.take(6)
+            }.distinctBy { it.name }.take(MAX_LINE_ITEMS)
             is List<*> -> parsed.mapNotNull { elem ->
                 val m = elem as? Map<*, *> ?: return@mapNotNull null
-                val name = stringField(m, "line")
+                val name = normalizeLineName(stringField(m, "line"))
                 if (name.isEmpty()) return@mapNotNull null
                 val color = resolveAccentColor(stringField(m, "color"))
                 LineBadge(name, color)
-            }.distinctBy { it.name }.take(6)
+            }.distinctBy { it.name }.take(MAX_LINE_ITEMS)
             else -> emptyList()
         }
     }
@@ -504,7 +506,7 @@ object TransitIsland {
 
     /** 序列化多条线路徽章用于跨进程 Intent 传递。 */
     fun encodeLineItems(items: List<LineBadge>): String =
-        items.take(6).joinToString(";") { "${it.name.replace("|", "").replace(";", "")}|${resolveAccentColor(it.color)}" }
+        items.take(MAX_LINE_ITEMS).joinToString(";") { "${it.name.replace("|", "").replace(";", "")}|${resolveAccentColor(it.color)}" }
 
     /** 反序列化线路徽章列表；若缺失则从 `lines` + `lineColor` 兜底构造。 */
     fun decodeLineItems(encoded: String?, fallbackLines: String = "", fallbackColor: String = ""): List<LineBadge> {
@@ -516,10 +518,10 @@ object TransitIsland {
                 if (name.isEmpty()) return@mapNotNull null
                 val color = resolveAccentColor(parts.getOrNull(1)?.trim())
                 LineBadge(name, color)
-            }.take(6)
+            }.take(MAX_LINE_ITEMS)
             if (parsed.isNotEmpty()) return parsed
         }
-        val names = fallbackLines.split("·", "/", ",", "、").map { it.trim() }.filter { it.isNotEmpty() }.take(6)
+        val names = fallbackLines.split("·", "/", ",", "、").map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_LINE_ITEMS)
         val color = resolveAccentColor(fallbackColor)
         return names.map { LineBadge(it, color) }
     }
@@ -534,17 +536,80 @@ object TransitIsland {
         return luma >= 168.0
     }
 
-    /** 胶囊右侧紧凑线路文本（例如 `2号线 · 4号线` -> `2/4号线`；混有命名线时拼接完整供跑马灯滚动），无线路时退回 `乘车码`。 */
+    /**
+     * 胶囊右侧紧凑线路文本，无线路时退回 `乘车码`：
+     *  - 全是数字线：`2号线 · 4号线 · 13号线` → `2/4/13号线`；
+     *  - 混有命名线 / 字母线：各自保留全名，`·` 连接（`1号线·亦庄线`，不再出现孤零零的 `1`）；
+     *  - 最多显示 [CAPSULE_MAX_LINES] 条，其余折成 ` +N`（展开态线路条不限条数）。
+     */
     fun compactCapsuleLines(lines: String): String {
-        val parts = lines.split("·", "/", ",", "、").map { it.trim() }.filter { it.isNotEmpty() }
+        val parts = lines.split("·", "/", ",", "、")
+            .map { normalizeLineName(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
         if (parts.isEmpty()) return "乘车码"
-        if (parts.size == 1) return parts.first().take(16)
-        val allNumbered = parts.all { it.endsWith("号线") && it.length <= 5 }
-        return if (allNumbered) {
-            parts.joinToString("/") { it.removeSuffix("号线") } + "号线"
-        } else {
-            parts.joinToString("·") { it.removeSuffix("号线") }
-        }.take(24)
+        val shown = parts.take(CAPSULE_MAX_LINES)
+        val extra = parts.size - shown.size
+        val body = when {
+            shown.size == 1 -> shown.first()
+            shown.all { NUMBERED_LINE_REGEX.matches(it) } ->
+                shown.joinToString("/") { it.removeSuffix("号线") } + "号线"
+            else -> shown.joinToString("·")
+        }
+        return if (extra > 0) "$body +$extra" else body
+    }
+
+    /** 胶囊里最多显示几条线路，其余折成 `+N`。 */
+    const val CAPSULE_MAX_LINES = 3
+
+    /** 单站线路条数的安全上限（数据里最多 6 条；只防异常数据撑爆广播与位图）。 */
+    const val MAX_LINE_ITEMS = 12
+
+    private val NUMBERED_LINE_REGEX = Regex("^\\d+号线$")
+    private val CN_NUMBERED_LINE_REGEX = Regex("^([一二三四五六七八九十]{1,3})号线$")
+    private val LINE_TRAD_TO_SIMP: Map<Char, Char> = mapOf(
+        '輕' to '轻', '綫' to '线', '線' to '线', '號' to '号', '鐵' to '铁', '東' to '东',
+        '機' to '机', '場' to '场', '環' to '环', '島' to '岛', '灣' to '湾', '馬' to '马',
+        '門' to '门', '區' to '区', '際' to '际', '專' to '专', '觀' to '观', '龍' to '龙',
+    )
+    /** 只是运营主体 / 制式前缀，去掉后与同线其它写法合并（`港铁东铁线` = `东铁线`）。 */
+    private val LINE_NAME_PREFIXES = listOf("重庆市郊铁路", "港铁")
+
+    /**
+     * 线路名归一化：繁转简、中文数字号线转阿拉伯数字（`二号线` → `2号线`）、去空白、
+     * 去运营主体前缀、合并同线别名（`杭海城际铁路大站车` / `杭海城际铁路` → `杭海城际`，
+     * `清远长隆磁浮旅游专线` → `清远长隆磁浮`）。英文 / 字母写法（`HEXI`、`S1号线`、`APM线`）原样保留。
+     */
+    fun normalizeLineName(raw: String): String {
+        var s = raw.trim().filterNot { it.isWhitespace() }
+        if (s.isEmpty()) return s
+        s = String(CharArray(s.length) { LINE_TRAD_TO_SIMP[s[it]] ?: s[it] })
+        CN_NUMBERED_LINE_REGEX.matchEntire(s)?.let { m ->
+            chineseNumber(m.groupValues[1])?.let { return "${it}号线" }
+        }
+        for (p in LINE_NAME_PREFIXES) {
+            if (s.startsWith(p) && s.length > p.length + 1) s = s.removePrefix(p)
+        }
+        s = s.removeSuffix("大站车")
+        if (s.endsWith("城际铁路")) s = s.removeSuffix("铁路")
+        if (s.endsWith("旅游专线") && s.length > 6) s = s.removeSuffix("旅游专线")
+        return s
+    }
+
+    private fun chineseNumber(cn: String): Int? {
+        val digit = mapOf('一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
+        return when {
+            cn == "十" -> 10
+            cn.length == 1 -> digit[cn[0]]
+            cn.length == 2 && cn[0] == '十' -> digit[cn[1]]?.let { 10 + it }
+            cn.length == 2 && cn[1] == '十' -> digit[cn[0]]?.let { it * 10 }
+            cn.length == 3 && cn[1] == '十' -> {
+                val a = digit[cn[0]] ?: return null
+                val b = digit[cn[2]] ?: return null
+                a * 10 + b
+            }
+            else -> null
+        }
     }
 
     /** 校验十六进制颜色，不合法时返回默认品牌蓝。 */

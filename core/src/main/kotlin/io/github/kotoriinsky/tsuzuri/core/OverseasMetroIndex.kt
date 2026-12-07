@@ -81,16 +81,34 @@ class OverseasMetroIndex(
         return cities.firstOrNull { it.id == nearest.first.cityId }
     }
 
-    /** 按城市 ID（可选）与站名精确匹配离线站点，用于将小米负一屏进站事件锚定到轨道走廊。 */
+    /**
+     * 按城市 ID（可选）与站名匹配离线站点，用于将小米负一屏进站事件锚定到轨道走廊。
+     * 两边写法常不一致（`西直门` / `西直门站` / `西直门(地铁站)`），按 [stationKey] 归一后比较。
+     */
     fun findStationByName(cityId: String, stationName: String): OverseasStation? {
-        val target = stationName.trim()
-        if (target.isEmpty()) return null
-        val normalized = if (target.endsWith("站")) target else "${target}站"
+        val key = stationKey(stationName)
+        if (key.isEmpty()) return null
         val scoped = if (cityId.isNotBlank()) cities.filter { it.id.equals(cityId, ignoreCase = true) } else cities
         for (city in scoped) {
-            city.stations.firstOrNull { it.name == target || it.name == normalized }?.let { return it }
+            city.stations.firstOrNull { stationKey(it.name) == key }?.let { return it }
         }
         return null
+    }
+
+    /** 半径内、且与 [lineNames] 有共同线路的最近站（乘车中只沿当前线路找下一站）。 */
+    fun nearestStationOnLines(lat: Double, lon: Double, lineNames: Set<String>): Pair<OverseasStation, Double>? {
+        if (lineNames.isEmpty()) return null
+        var best: OverseasStation? = null
+        var bestDist = Double.MAX_VALUE
+        for (st in candidatesAround(lat, lon)) {
+            if (st.lines.none { it.name in lineNames }) continue
+            val d = haversineMeters(lat, lon, st.lat, st.lon)
+            if (d < bestDist) {
+                bestDist = d
+                best = st
+            }
+        }
+        return best?.let { it to bestDist }
     }
 
     fun nearestStation(lat: Double, lon: Double): Pair<OverseasStation, Double>? {
@@ -193,6 +211,8 @@ class OverseasMetroIndex(
             speedMps: Float = 0f,
             nowMs: Long = 0L,
         ): GeofenceTransition? {
+            val activeRide = currentStation?.takeIf { isInRideMode }
+            if (activeRide != null) return onRidingLocation(activeRide, lat, lon, accuracyM, speedMps, nowMs)
             if (accuracyM > maxAccuracyM) return null
             val movingFast = speedMps >= ridingSpeedMps
             if (movingFast && nowMs > 0L) {
@@ -253,6 +273,44 @@ class OverseasMetroIndex(
             return null
         }
 
+        /**
+         * 乘车中的定位：地下多是 WiFi / 基站定位，精度常在 120m 开外 —— 以前一律丢弃，
+         * 于是整段地下「瞎着」，站名迟迟不动。现在：
+         *  - 精度放宽到 [RIDING_MAX_ACCURACY_M]，但只在**当前线路**（含换乘站的各条线）的站里找下一站，
+         *    放宽精度也不会跳到旁边别的线路；
+         *  - 命中半径放宽到 [RIDING_ENTER_RADIUS_M]；
+         *  - 只有**精度达标**（≤ [maxAccuracyM]）的点才允许判定离开线路走廊，粗定位不撤岛。
+         */
+        private fun onRidingLocation(
+            active: OverseasStation,
+            lat: Double,
+            lon: Double,
+            accuracyM: Float,
+            speedMps: Float,
+            nowMs: Long,
+        ): GeofenceTransition? {
+            if (accuracyM > RIDING_MAX_ACCURACY_M) return null
+            val movingFast = speedMps >= ridingSpeedMps
+            if (movingFast && nowMs > 0L) lastRidingMs = nowMs
+            val lineNames = active.lines.map { it.name }.toSet()
+            val hit = index.nearestStationOnLines(lat, lon, lineNames)
+            if (hit != null && hit.first.id != active.id && hit.second <= RIDING_ENTER_RADIUS_M) {
+                currentStation = hit.first
+                return GeofenceTransition.Enter(hit.first, hit.second, riding = true)
+            }
+            if (accuracyM > maxAccuracyM) return null
+            val distToActive = haversineMeters(lat, lon, active.lat, active.lon)
+            if (distToActive >= exitRadiusM &&
+                !movingFast &&
+                !index.isInLineCorridor(active, lat, lon, corridorWidthM)
+            ) {
+                currentStation = null
+                isInRideMode = false
+                return GeofenceTransition.Exit(active)
+            }
+            return null
+        }
+
         /** 由外部进站信号（如小米负一屏围栏）同步当前锚定站点，接管后续轨道走廊与沿途刷新。 */
         fun syncStation(station: OverseasStation, riding: Boolean = false) {
             currentStation = station
@@ -276,6 +334,19 @@ class OverseasMetroIndex(
         const val RIDING_COOLDOWN_MS = 90_000L
         /** 轨道走廊半宽（米）：距离相邻站连线在此范围内判定为仍在轨交线上。 */
         const val CORRIDOR_WIDTH_M = 250.0
+        /** 乘车中可用的最差定位精度（地下 WiFi / 基站定位）。只用来找同线下一站，不用来撤岛。 */
+        const val RIDING_MAX_ACCURACY_M = 300f
+        /** 乘车中命中下一站的半径（同线约束下放宽）。 */
+        const val RIDING_ENTER_RADIUS_M = 250.0
+
+        private val STATION_BRACKETS = Regex("[(（][^)）]*[)）]")
+
+        /** 站名比较键：去括号注释、空白，以及尾部的「地铁站 / 站」。 */
+        fun stationKey(name: String): String {
+            var s = STATION_BRACKETS.replace(name, "").filterNot { it.isWhitespace() }
+            s = s.removeSuffix("地铁站").removeSuffix("站")
+            return s
+        }
 
         private fun cellKey(latBucket: Int, lonBucket: Int): Long =
             (latBucket.toLong() shl 32) or (lonBucket.toLong() and 0xffffffffL)
@@ -321,7 +392,7 @@ class OverseasMetroIndex(
         /**
          * 零依赖解析 `overseas_metro.json`。
          */
-        fun parseJson(raw: String): OverseasMetroIndex {
+        fun parseJson(raw: String, normalizeLines: Boolean = false): OverseasMetroIndex {
             val root = MiniJson.parse(raw, maxLen = 8 shl 20) as? Map<*, *> ?: return OverseasMetroIndex(emptyList())
             val citiesList = root["cities"] as? List<*> ?: return OverseasMetroIndex(emptyList())
             val cities = ArrayList<OverseasCity>(citiesList.size)
@@ -347,10 +418,12 @@ class OverseasMetroIndex(
                     val lList = sMap["l"] as? List<*> ?: emptyList<Any>()
                     val lines = lList.mapNotNull { pairObj ->
                         val pair = pairObj as? List<*> ?: return@mapNotNull null
-                        val ln = pair.getOrNull(0) as? String ?: return@mapNotNull null
+                        val rawName = pair.getOrNull(0) as? String ?: return@mapNotNull null
+                        val ln = if (normalizeLines) TransitIsland.normalizeLineName(rawName) else rawName
+                        if (ln.isEmpty()) return@mapNotNull null
                         val col = (pair.getOrNull(1) as? String).orEmpty()
                         TransitIsland.LineBadge(ln, TransitIsland.resolveAccentColor(col))
-                    }
+                    }.distinctBy { it.name }
                     if (lines.isNotEmpty()) {
                         stations.add(OverseasStation(id, name, stName, lat, lon, lines))
                     }
