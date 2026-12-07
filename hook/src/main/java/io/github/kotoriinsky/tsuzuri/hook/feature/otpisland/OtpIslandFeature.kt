@@ -108,20 +108,22 @@ internal object OtpIslandFeature : Feature(Catalog.require(Catalog.OTP_ISLAND)) 
         var hooked = 0
         val missing = mutableListOf<String>()
 
-        val onPosted = findMethod(
+        // 局部变量别叫 onPosted：Kotlin 会把 onPosted(sbn) 解析成 Method.invoke(sbn)（Java 的 invoke
+        // 可当 () 运算符），把私有 fun onPosted 遮住 —— 2026-12-01 起验证码岛因此从未生效
+        val postedMethod = findMethod(
             listenerCls,
             "onNotificationPosted",
             StatusBarNotification::class.java,
             NotificationListenerService.RankingMap::class.java,
         ) ?: findMethod(listenerCls, "onNotificationPosted", StatusBarNotification::class.java)
 
-        if (onPosted != null) {
-            track(ctx.module.hook(onPosted).intercept { chain ->
+        if (postedMethod != null) {
+            track(ctx.module.hook(postedMethod).intercept { chain ->
                 val res = chain.proceed()
                 if (chain.thisObject != null) listenerRef = chain.thisObject
                 val sbn = chain.args.getOrNull(0) as? StatusBarNotification
                 if (sbn != null) {
-                    runCatching { onPosted(sbn) }
+                    runCatching { this.onPosted(sbn) }
                         .onFailure { ctx.log(Log.WARN, "$TAG: 处理验证码通知失败", it) }
                 }
                 res
@@ -131,7 +133,7 @@ internal object OtpIslandFeature : Feature(Catalog.require(Catalog.OTP_ISLAND)) 
             missing.add("onNotificationPosted")
         }
 
-        val onRemoved = findMethod(
+        val removedMethod = findMethod(
             listenerCls,
             "onNotificationRemoved",
             StatusBarNotification::class.java,
@@ -144,8 +146,8 @@ internal object OtpIslandFeature : Feature(Catalog.require(Catalog.OTP_ISLAND)) 
             NotificationListenerService.RankingMap::class.java,
         ) ?: findMethod(listenerCls, "onNotificationRemoved", StatusBarNotification::class.java)
 
-        if (onRemoved != null) {
-            track(ctx.module.hook(onRemoved).intercept { chain ->
+        if (removedMethod != null) {
+            track(ctx.module.hook(removedMethod).intercept { chain ->
                 val res = chain.proceed()
                 val sbn = chain.args.getOrNull(0) as? StatusBarNotification
                 if (sbn != null) {
