@@ -1922,6 +1922,13 @@ object Catalog {
                     group = LockscreenTweaks.GROUP_CLEAN,
                 ),
                 PrefSpec.Toggle(
+                    key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_HIDE_FOD_ICON_APP),
+                    labelKey = "pref.lockscreen_tweaks.hide_fod_icon_app",
+                    hintKey = "pref.lockscreen_tweaks.hide_fod_icon_app.hint",
+                    default = LockscreenTweaks.DEFAULT_HIDE_FOD_ICON_APP,
+                    group = LockscreenTweaks.GROUP_CLEAN,
+                ),
+                PrefSpec.Toggle(
                     key = p(LOCKSCREEN_TWEAKS, LockscreenTweaks.PREF_HIDE_FACE_ICON),
                     labelKey = "pref.lockscreen_tweaks.hide_face_icon",
                     default = LockscreenTweaks.DEFAULT_HIDE_FACE_ICON,

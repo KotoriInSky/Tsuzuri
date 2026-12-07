@@ -85,6 +85,9 @@ object ConfigMigration {
              */
             data class StringWrite(override val key: String, val value: String) : Write
 
+            /** 布尔写入（v7：拆分后的新开关继承旧开关的值）。 */
+            data class BooleanWrite(override val key: String, val value: Boolean) : Write
+
             /** 删键（v5：下线参数的已存值删掉，让调好的默认值接管）。 */
             data class Remove(override val key: String) : Write
         }
@@ -172,6 +175,7 @@ object ConfigMigration {
         if (from < 4) preset(readBoolean, out = writes)
         if (from < 5) simplify(readFloat, readBoolean, readString, out = writes)
         if (from < 6) dropNowBarCharging(readBoolean, out = writes)
+        if (from < 7) splitFodHide(readBoolean, out = writes)
         return Plan(fromVersion = from, version = Keys.CURRENT_CONFIG_VERSION, writes = writes)
     }
 
@@ -244,6 +248,21 @@ object ConfigMigration {
     private fun dropNowBarCharging(readBoolean: (String) -> Boolean?, out: MutableList<Plan.Write>) {
         val k = Keys.pref(Catalog.LOCKSCREEN_NOWBAR, LEGACY_NOWBAR_CHARGING_NAME)
         if (readBoolean(k) != null) out.add(Plan.Write.Remove(k))
+    }
+
+    // ─────────────────── v6 → v7：隐藏指纹拆成锁屏 / 应用内 ───────────────────
+
+    /**
+     * v7 前 `hide_fod_icon` 不分场景（锁屏和应用内验证一起隐藏）。拆分后它只管锁屏，
+     * 所以开着它的用户要补写应用内那项为 `true`，才保得住「当年的画面」。
+     * 旧开关关着 / 没设过：不写，新默认（关）与原行为一致。新键已存在：不覆盖。
+     */
+    private fun splitFodHide(readBoolean: (String) -> Boolean?, out: MutableList<Plan.Write>) {
+        val f = LockscreenTweaks.KEY
+        if (readBoolean(Keys.pref(f, LockscreenTweaks.PREF_HIDE_FOD_ICON)) != true) return
+        val appKey = Keys.pref(f, LockscreenTweaks.PREF_HIDE_FOD_ICON_APP)
+        if (readBoolean(appKey) != null) return
+        out.add(Plan.Write.BooleanWrite(appKey, true))
     }
 
     /**

@@ -411,4 +411,19 @@ class ConfigMigrationTest {
         )
         assertTrue(absent.writes.isEmpty())
     }
+
+    @Test
+    fun v6ToV7CarriesFodHideIntoAppScopeOnlyWhenOldToggleWasOn() {
+        val lock = Keys.pref(LockscreenTweaks.KEY, LockscreenTweaks.PREF_HIDE_FOD_ICON)
+        val app = Keys.pref(LockscreenTweaks.KEY, LockscreenTweaks.PREF_HIDE_FOD_ICON_APP)
+        fun run(values: Map<String, Boolean>) = assertNotNull(
+            ConfigMigration.plan(version = 6, readFloat = { null }, readBoolean = { values[it] }),
+        )
+        val on = run(mapOf(lock to true))
+        assertTrue(on.writes.contains(ConfigMigration.Plan.Write.BooleanWrite(app, true)))
+        assertTrue(run(mapOf(lock to false)).writes.isEmpty())
+        assertTrue(run(emptyMap()).writes.isEmpty())
+        // 新键已经存在（用户在新版里设过）就不覆盖
+        assertTrue(run(mapOf(lock to true, app to false)).writes.isEmpty())
+    }
 }

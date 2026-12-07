@@ -10,7 +10,10 @@ object LockscreenTweaks {
     // ── 视觉净化 ──────────────────────────────────────────────────────────
     const val PREF_HIDE_MEDIA_CARD = "hide_media_card"
     const val PREF_HIDE_BOTTOM_TEXT = "hide_bottom_text"
+    /** 锁屏验证时隐藏指纹图标（历史键名；v7 前同时覆盖应用内验证）。 */
     const val PREF_HIDE_FOD_ICON = "hide_fod_icon"
+    /** 非锁屏（应用内支付 / 应用锁等）验证时隐藏指纹图标。v7 新增。 */
+    const val PREF_HIDE_FOD_ICON_APP = "hide_fod_icon_app"
     const val PREF_HIDE_FACE_ICON = "hide_face_icon"
     const val PREF_HIDE_STATUS_BAR = "hide_status_bar"
 
@@ -27,6 +30,7 @@ object LockscreenTweaks {
     const val DEFAULT_HIDE_MEDIA_CARD = false
     const val DEFAULT_HIDE_BOTTOM_TEXT = false
     const val DEFAULT_HIDE_FOD_ICON = false
+    const val DEFAULT_HIDE_FOD_ICON_APP = false
     const val DEFAULT_HIDE_FACE_ICON = false
     const val DEFAULT_HIDE_STATUS_BAR = false
     const val DEFAULT_HIDE_BLE_TOAST = false
@@ -51,6 +55,7 @@ object LockscreenTweaks {
         val hideMediaCard: Boolean,
         val hideBottomText: Boolean,
         val hideFodIcon: Boolean,
+        val hideFodIconApp: Boolean = DEFAULT_HIDE_FOD_ICON_APP,
         val hideFaceIcon: Boolean,
         val hideStatusBar: Boolean,
         val hideBleToast: Boolean,
@@ -63,6 +68,11 @@ object LockscreenTweaks {
         fun effectiveHideMediaCard(): Boolean = enabled && hideMediaCard
         fun effectiveHideBottomText(): Boolean = enabled && hideBottomText
         fun effectiveHideFodIcon(): Boolean = enabled && hideFodIcon
+        fun effectiveHideFodIconApp(): Boolean = enabled && hideFodIconApp
+
+        /** 按验证场景决定是否隐藏：`keyguardAuthen` 取自 `GxzwNoRotateFrameLayout.mKeyguardAuthen`。 */
+        fun effectiveHideFod(keyguardAuthen: Boolean): Boolean =
+            if (keyguardAuthen) effectiveHideFodIcon() else effectiveHideFodIconApp()
         fun effectiveHideFaceIcon(): Boolean = enabled && hideFaceIcon
         fun effectiveHideStatusBar(): Boolean = enabled && hideStatusBar
         fun effectiveHideBleToast(): Boolean = enabled && hideBleToast
@@ -77,6 +87,7 @@ object LockscreenTweaks {
         hideMediaCard = prefs.rawBoolean(Keys.pref(KEY, PREF_HIDE_MEDIA_CARD), DEFAULT_HIDE_MEDIA_CARD),
         hideBottomText = prefs.rawBoolean(Keys.pref(KEY, PREF_HIDE_BOTTOM_TEXT), DEFAULT_HIDE_BOTTOM_TEXT),
         hideFodIcon = prefs.rawBoolean(Keys.pref(KEY, PREF_HIDE_FOD_ICON), DEFAULT_HIDE_FOD_ICON),
+        hideFodIconApp = prefs.rawBoolean(Keys.pref(KEY, PREF_HIDE_FOD_ICON_APP), DEFAULT_HIDE_FOD_ICON_APP),
         hideFaceIcon = prefs.rawBoolean(Keys.pref(KEY, PREF_HIDE_FACE_ICON), DEFAULT_HIDE_FACE_ICON),
         hideStatusBar = prefs.rawBoolean(Keys.pref(KEY, PREF_HIDE_STATUS_BAR), DEFAULT_HIDE_STATUS_BAR),
         hideBleToast = prefs.rawBoolean(Keys.pref(KEY, PREF_HIDE_BLE_TOAST), DEFAULT_HIDE_BLE_TOAST),
