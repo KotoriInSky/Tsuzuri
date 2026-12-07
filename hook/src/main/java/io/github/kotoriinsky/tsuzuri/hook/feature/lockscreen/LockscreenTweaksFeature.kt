@@ -450,7 +450,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
     }
 
-    // ── 3. 仅锁屏亮屏隐藏屏下指纹图标（保留传感与解锁） ────────────────────────
+    // ── 3. 隐藏屏下指纹图标（锁屏 / 应用内分开，保留传感与解锁；息屏 AOD 不动） ──────
 
     private fun hookFodIcon(ctx: HookContext, missing: MutableList<String>) {
         val cls = LockscreenCompat.loadClassOrNull(ctx.classLoader, LockscreenCompat.CLS_GXZW_ICON_VIEW)
@@ -463,6 +463,10 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
             cls.declaredMethods.firstOrNull {
                 it.name == "show" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Boolean::class.javaPrimitiveType
             },
+            // 锁屏 ↔ 应用内验证切换时场景变了，要按新场景重算一次
+            cls.declaredMethods.firstOrNull {
+                it.name == "onKeyguardAuthen" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Boolean::class.javaPrimitiveType
+            },
         )
         if (targets.isEmpty()) {
             missing += "${LockscreenCompat.CLS_GXZW_ICON_VIEW}#setGxzwIconOpaque/show"
@@ -474,16 +478,19 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
                 val iconView = chain.thisObject as? View
                 if (iconView != null) {
                     gxzwIconViews.add(iconView)
-                    applyFodVisual(iconView, currentConfig().effectiveHideFodIcon())
+                    applyFodVisual(iconView, currentConfig())
                 }
                 res
             })
         }
     }
 
-    private fun applyFodVisual(iconView: View, hide: Boolean) {
+    private fun applyFodVisual(iconView: View, cfg: LockscreenTweaks.Config?) {
         val apply = {
             runCatching {
+                // mKeyguardAuthen 读不到时按锁屏处理（与拆分前的行为一致）
+                val keyguardAuthen = LockscreenCompat.getBooleanField(iconView, "mKeyguardAuthen", true)
+                val hide = cfg?.effectiveHideFod(keyguardAuthen) ?: false
                 val dozing = LockscreenCompat.getBooleanField(iconView, "mDozing", false)
                 val animWrapper = LockscreenCompat.getField(iconView, "mMiuiGxzwAnimView")
                 val internalView = LockscreenCompat.getField(animWrapper, "mMiuiGxzwAnimView") as? View
@@ -766,8 +773,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
     private fun applyAllVisualStates() {
         val cfg = currentConfig()
         applyBottomTextVisualState(cfg.effectiveHideBottomText())
-        val hideFod = cfg.effectiveHideFodIcon()
-        for (v in gxzwIconViews.toList()) runCatching { applyFodVisual(v, hideFod) }
+        for (v in gxzwIconViews.toList()) runCatching { applyFodVisual(v, cfg) }
         val hideFace = cfg.effectiveHideFaceIcon()
         for (v in faceUnlockViews.toList()) {
             runCatching {
@@ -791,7 +797,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
 
     private fun restoreAllVisualStates() {
         applyBottomTextVisualState(false)
-        for (v in gxzwIconViews.toList()) runCatching { applyFodVisual(v, false) }
+        for (v in gxzwIconViews.toList()) runCatching { applyFodVisual(v, null) }
         for (v in faceUnlockViews.toList()) {
             runCatching {
                 v.alpha = 1f
