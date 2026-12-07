@@ -15,6 +15,10 @@ object LockscreenTweaks {
     /** 非锁屏（应用内支付 / 应用锁等）验证时隐藏指纹图标。v7 新增。 */
     const val PREF_HIDE_FOD_ICON_APP = "hide_fod_icon_app"
     const val PREF_HIDE_FACE_ICON = "hide_face_icon"
+    /** 「指纹图标」子页入口（本身不存值；图片存在 `icon_overrides` 的 [FOD_ICON_TARGET] 项）。 */
+    const val PREF_FOD_ICON = "fod_icon"
+    /** 自定义指纹图标在 `lockscreen_tweaks.icon_overrides` 里的 target。 */
+    const val FOD_ICON_TARGET = "fod_icon"
     const val PREF_HIDE_STATUS_BAR = "hide_status_bar"
 
     // ── 交互与通知 ────────────────────────────────────────────────────────
