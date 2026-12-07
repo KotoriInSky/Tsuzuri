@@ -1001,6 +1001,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                             "station" to intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION).orEmpty(),
                             "lines" to intent.getStringExtra(TransitIsland.EXTRA_METRO_LINES).orEmpty(),
                             "topic" to intent.getStringExtra(TransitIsland.EXTRA_METRO_TOPIC).orEmpty(),
+                            "city" to intent.getStringExtra(TransitIsland.EXTRA_METRO_CITY).orEmpty()
+                                .ifEmpty { lastDomesticGeoCity },
                             "riding" to intent.getBooleanExtra(TransitIsland.EXTRA_METRO_RIDING, false).toString(),
                             "current" to activeMetroStation,
                         ),

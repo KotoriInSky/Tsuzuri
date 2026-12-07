@@ -24,6 +24,8 @@ import android.telephony.TelephonyManager
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
+import io.github.kotoriinsky.tsuzuri.core.MetroRoutes
+import io.github.kotoriinsky.tsuzuri.core.RideEngine
 import io.github.kotoriinsky.tsuzuri.core.RideRecord
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
 import io.github.kotoriinsky.tsuzuri.core.TransitIsland
@@ -49,6 +51,8 @@ internal object RideRecorder {
 
     private const val TAG = "FP-RideRecorder"
     private const val TICK_MS = 15_000L
+    private const val MOD_PKG = "io.github.kotoriinsky.tsuzuri"
+    private const val SEQ_ASSET = "transit/metro_sequences.json"
 
     @Volatile private var hookCtx: HookContext? = null
     @Volatile private var sysContext: Context? = null
@@ -64,11 +68,21 @@ internal object RideRecorder {
     private var lines = 0L
     private var lastCells = ""
 
+    // 影子运行：录制期间同时跑乘车引擎，判断写进录制（docs/109），不影响岛的显示
+    @Volatile private var routes: MetroRoutes? = null
+    private var engine: RideEngine? = null
+    /** 报站排队：传感器批量上报会晚到最多 120 s，引擎要按时间顺序吃两路输入。 */
+    private val pendingStations = ArrayDeque<Triple<Long, String, String>>()
+    private var lastAccelT = 0L
+
     private val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
             val t = e.timestamp / 1_000_000L
             when (e.sensor.type) {
-                Sensor.TYPE_ACCELEROMETER -> write(RideRecord.accel(t, e.values[0], e.values[1], e.values[2]))
+                Sensor.TYPE_ACCELEROMETER -> {
+                    write(RideRecord.accel(t, e.values[0], e.values[1], e.values[2]))
+                    shadowAccel(t, e.values[0], e.values[1], e.values[2])
+                }
                 Sensor.TYPE_PRESSURE -> write(RideRecord.pressure(t, e.values[0]))
             }
         }
@@ -96,6 +110,8 @@ internal object RideRecorder {
                 stopNow("窗口结束")
                 return
             }
+            // 没有加速度数据（传感器缺失 / 被系统限流）时，排队的报站不能一直压着
+            if (now - lastAccelT > RideRecord.BATCH_LATENCY_US / 1000L + 30_000L) flushStations(now)
             handler?.postDelayed(this, TICK_MS)
         }
     }
@@ -182,7 +198,39 @@ internal object RideRecorder {
             }
             if (writer == null) return@post
             write(RideRecord.event(now, kind, fields))
+            if (kind == "metro_in") {
+                val st = fields["station"].orEmpty()
+                if (st.isNotEmpty()) pendingStations.addLast(Triple(now, st, fields["city"].orEmpty()))
+            }
         }
+    }
+
+    private fun shadowAccel(t: Long, x: Float, y: Float, z: Float) {
+        val eng = engine ?: return
+        lastAccelT = SystemClock.elapsedRealtime()
+        flushStations(t)
+        eng.onAccel(t, x, y, z)?.let { writeEngine(it) }
+    }
+
+    private fun flushStations(upTo: Long) {
+        val eng = engine ?: run { pendingStations.clear(); return }
+        while (pendingStations.isNotEmpty() && pendingStations.first().first <= upTo) {
+            val (t, st, city) = pendingStations.removeFirst()
+            writeEngine(eng.onStation(t, st, city))
+        }
+    }
+
+    private fun writeEngine(o: RideEngine.Output) {
+        write(RideRecord.event(o.t, "engine", mapOf("kind" to o.kind) + o.fields()))
+    }
+
+    private fun loadRoutes(c: Context): MetroRoutes? {
+        routes?.let { return it }
+        return runCatching {
+            val mod = c.createPackageContext(MOD_PKG, Context.CONTEXT_IGNORE_SECURITY)
+            val text = mod.assets.open(SEQ_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            MetroRoutes.parseJson(text).also { routes = it }
+        }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 加载停站序列失败，只录不算", it) }.getOrNull()
     }
 
     private fun isEnabled(): Boolean {
@@ -237,6 +285,11 @@ internal object RideRecorder {
                     mapOf("accel" to okA.toString(), "pressure" to okP.toString(), "wakelock" to (wakeLock != null).toString()),
                 ),
             )
+            pendingStations.clear()
+            lastAccelT = SystemClock.elapsedRealtime()
+            val r = loadRoutes(c)
+            engine = r?.let { RideEngine(it) }
+            write(RideRecord.event(now, "shadow", mapOf("engine" to (engine != null).toString(), "seqs" to (r?.sequences?.size ?: 0).toString())))
             handler?.post(cellPoll)
             handler?.postDelayed(tick, TICK_MS)
             ctx?.log(Log.INFO, "$TAG: 开始乘车录制 file=${f.name} accel=$okA pressure=$okP")
@@ -256,6 +309,8 @@ internal object RideRecorder {
         runCatching { c?.getSystemService(SensorManager::class.java)?.unregisterListener(sensorListener) }
         handler?.removeCallbacks(cellPoll)
         handler?.removeCallbacks(tick)
+        flushStations(Long.MAX_VALUE)
+        engine = null
         write(RideRecord.event(SystemClock.elapsedRealtime(), "stop", mapOf("reason" to reason, "lines" to lines.toString())))
         val name = file?.name
         val count = lines
