@@ -22,15 +22,17 @@ import io.github.libxposed.api.XposedInterface
  * - **展开态 / 浮窗**：`ModuleImageTextHighlightViewHolder` 的 `focusTitle`（普通 TextView），
  *   `adaptTitleContentViews()` 按行宽压缩各 TextView 的宽度，单行省略。
  *
- * 系统没有跑马灯开关（插件里查不到 MARQUEE），所以这里自己开：
- * 只对**我们发的取码岛的码号行**（[PickupIslandPresenter.isCodeLine] / [PickupIslandPresenter.owns]），
- * `createSafeText` 原样返回全文，TextView 切成单行 + MARQUEE + selected，系统自己的宽度约束不动。
- * 放得下时 TextView 不会滚，看起来与原来一样。其他应用的岛一概不碰。
+ * 这里只管**展开态**（通知栏里的卡片有窗口焦点，系统 MARQUEE 能跑）：只对我们自己的岛
+ * （[PickupIslandPresenter.owns]）的 focusTitle 开单行 MARQUEE + selected，系统的宽度压缩不动；
+ * 放得下时不会滚。其他应用的岛一概不碰。
+ *
+ * **胶囊态不在这里**：岛窗口不可聚焦，MARQUEE 不启动（真机实测不滚），改用与地铁岛同一套
+ * 「限宽 + 自驱循环滚动」[io.github.kotoriinsky.tsuzuri.hook.feature.island.IslandCapsuleMarquee]，
+ * 由 [PickupIslandPresenter] 发岛后调度。
  */
 internal object PickupIslandMarquee {
 
     private const val TAG = "FP-PickupIsland"
-    private const val SAFE_TEXT_VIEW = "miuix.colorful.texteffect.TimerTextEffectView"
     private const val HIGHLIGHT_HOLDER = "miui.systemui.notification.focus.moduleV3.ModuleImageTextHighlightViewHolder"
     private const val TEMPLATE = "miui.systemui.notification.focus.model.Template"
 
@@ -46,19 +48,6 @@ internal object PickupIslandMarquee {
         if (installed) return 0
         installed = true
         var n = 0
-        try {
-            val cls = Class.forName(SAFE_TEXT_VIEW, false, plugin)
-            val m = cls.getDeclaredMethod("createSafeText", CharSequence::class.java)
-            ctx.module.hook(m).intercept { chain ->
-                val text = chain.getArg(0) as? CharSequence
-                if (!PickupIslandPresenter.isCodeLine(text)) return@intercept chain.proceed()
-                (chain.thisObject as? TextView)?.let { tv -> tv.post { runCatching { marquee(tv) } } }
-                text
-            }.also { handles.add(it); n++ }
-        } catch (t: Throwable) {
-            ctx.log(Log.WARN, "[$TAG] 滚动：胶囊文字视图对不上，长码仍会截断", t)
-        }
-
         try {
             val holder = Class.forName(HIGHLIGHT_HOLDER, false, plugin)
             val template = Class.forName(TEMPLATE, false, plugin)
@@ -88,7 +77,7 @@ internal object PickupIslandMarquee {
         } catch (t: Throwable) {
             ctx.log(Log.WARN, "[$TAG] 滚动：展开态码号视图对不上，长码仍会截断", t)
         }
-        ctx.log(Log.INFO, "[$TAG] 滚动：长码跑马灯 hooked=$n")
+        ctx.log(Log.INFO, "[$TAG] 滚动：展开态长码跑马灯 hooked=$n")
         return n
     }
 
