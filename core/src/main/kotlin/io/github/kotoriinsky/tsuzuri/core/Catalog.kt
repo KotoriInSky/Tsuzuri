@@ -2141,6 +2141,16 @@ object Catalog {
                         offHintKey = "pref.transit_island.metro_dep_off",
                     ),
                 ),
+                PrefSpec.Toggle(
+                    key = p(TRANSIT_ISLAND, TransitIsland.PREF_RIDE_RECORD),
+                    labelKey = "pref.transit_island.ride_record",
+                    hintKey = "pref.transit_island.ride_record.hint",
+                    default = TransitIsland.DEFAULT_RIDE_RECORD,
+                    dependsOn = PrefDependency(
+                        toggleName = TransitIsland.PREF_METRO_GEOFENCE,
+                        offHintKey = "pref.transit_island.metro_dep_off",
+                    ),
+                ),
             ),
         ),
 
