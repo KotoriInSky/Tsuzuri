@@ -2,6 +2,7 @@ package io.github.kotoriinsky.tsuzuri.hook.feature.lockscreen
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -30,6 +31,8 @@ import java.util.WeakHashMap
 internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSCREEN_TWEAKS)) {
 
     private const val TAG = "FP-LockTweaks"
+    private const val CLS_GXZW_FRAME_ANIMATION =
+        "com.miui.keyguard.biometrics.fod.MiuiGxzwFrameAnimation"
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile private var hookCtx: HookContext? = null
@@ -53,9 +56,15 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
     @Volatile var activeNowBarAvoidBottomPx: Float = 0f
     @Volatile var nowBarTouchGuard: ((Float, Float) -> Boolean)? = null
 
+    /** 上一次实际生效的自定义指纹图标值：变了才重画指纹（重画会打断识别动画，不能每次改配置都来）。 */
+    @Volatile private var appliedFodIconValue: String? = null
+
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
         if (k != null && (k.startsWith("${Catalog.LOCKSCREEN_TWEAKS}.") || k == "f.${Catalog.LOCKSCREEN_TWEAKS}")) {
-            main.post { applyAllVisualStates() }
+            main.post {
+                applyAllVisualStates()
+                refreshFodIconIfChanged()
+            }
         }
     }
 
@@ -79,6 +88,7 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
         hookMediaCard(ctx, missing)
         hookBottomIndication(ctx, missing)
         hookFodIcon(ctx, missing)
+        hookFodCustomIcon(ctx, missing)
         hookFaceIcon(ctx, missing)
         hookKeyguardStatusBar(ctx, missing)
         hookBleUnlockToast(ctx, missing)
@@ -104,6 +114,12 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
         hookCtx?.store?.unregisterOnSharedPreferenceChangeListener(prefListener)
         main.post { restoreAllVisualStates() }
         super.uninstall()
+        // hook 已摘掉：再重画一次，指纹回到原生图
+        if (appliedFodIconValue != null) {
+            appliedFodIconValue = null
+            val views = gxzwIconViews.toList()
+            main.post { for (v in views) runCatching { redrawFodIcon(v) } }
+        }
         mediaControllers.clear()
         mediaHeaderViews.clear()
         indicationControllers.clear()
@@ -507,6 +523,55 @@ internal object LockscreenTweaksFeature : Feature(Catalog.require(Catalog.LOCKSC
         } else {
             main.post { apply() }
         }
+    }
+
+    // ── 3b. 自定义屏下指纹图标（见 FodCustomIcon） ───────────────────────────
+
+    private fun hookFodCustomIcon(ctx: HookContext, missing: MutableList<String>) {
+        val cls = LockscreenCompat.loadClassOrNull(ctx.classLoader, CLS_GXZW_FRAME_ANIMATION)
+        val decode = cls?.declaredMethods?.firstOrNull {
+            it.name == "decodeBitmap" && it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == Any::class.java && it.parameterTypes[1] == Boolean::class.javaPrimitiveType
+        }
+        if (decode == null) {
+            missing += "$CLS_GXZW_FRAME_ANIMATION#decodeBitmap"
+            return
+        }
+        appliedFodIconValue = FodCustomIcon.currentValue(HookRegistry.prefs())
+        track(ctx.module.hook(decode).intercept { chain ->
+            val res = chain.proceed()
+            val original = res as? Bitmap ?: return@intercept res
+            val resId = chain.getArg(0) as? Int ?: return@intercept res
+            val host = hostContext ?: return@intercept res
+            runCatching {
+                if (!FodCustomIcon.isReplaceable(host, resId)) return@runCatching null
+                val value = FodCustomIcon.currentValue(HookRegistry.prefs()) ?: return@runCatching null
+                FodCustomIcon.compose(host, value, original)
+            }.getOrNull() ?: res
+        })
+        // 装上时指纹可能已经画好了（热重载）：按当前配置重画一次
+        if (appliedFodIconValue != null) {
+            main.post { for (v in gxzwIconViews.toList()) runCatching { redrawFodIcon(v) } }
+        }
+    }
+
+    private fun refreshFodIconIfChanged() {
+        val value = FodCustomIcon.currentValue(HookRegistry.prefs())
+        if (value == appliedFodIconValue) return
+        appliedFodIconValue = value
+        for (v in gxzwIconViews.toList()) runCatching { redrawFodIcon(v) }
+    }
+
+    /** 只在亮屏、图标正显示时重画（息屏 / 隐藏时下一次显示会自己走 decodeBitmap）。 */
+    private fun redrawFodIcon(iconView: View) {
+        if (LockscreenCompat.getBooleanField(iconView, "mDozing", false)) return
+        if (!LockscreenCompat.getBooleanField(iconView, "mShowing", false)) return
+        val animWrapper = LockscreenCompat.getField(iconView, "mMiuiGxzwAnimView")
+        val internal = LockscreenCompat.getField(animWrapper, "mMiuiGxzwAnimView") ?: return
+        internal.javaClass.declaredMethods.firstOrNull {
+            it.name == "drawFingerprintIcon" && it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == Boolean::class.javaPrimitiveType
+        }?.apply { isAccessible = true }?.invoke(internal, false)
     }
 
     // ── 4. 隐藏锁屏人脸解锁图标 ──────────────────────────────────────────────
