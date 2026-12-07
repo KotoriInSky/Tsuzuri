@@ -1,5 +1,7 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.lockscreen
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
@@ -22,8 +24,10 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -98,6 +102,29 @@ internal data class NowBarCard(
  * - **通知中心样式展开**：严格对照 HyperOS 4 通知中心实测规范（14dp 边距、24dp 圆角、8dp 间距、38dp 图标 + 63dp 正文对齐、
  *   15sp 标题/正文、右侧联系人头像与 145dp 大图预览、29dp 操作胶囊、单卡横滑消除与底部 51dp 硬件玻璃圆形清除钮）。
  */
+/** SystemUI `NotificationStackScrollLayout.AnimationEvent.LENGTHS[GROUP_EXPANSION_CHANGED]`。 */
+private const val GROUP_EXPAND_DURATION_MS = 360L
+
+/** SystemUI `LENGTHS[REMOVE_SWIPED_OUT]`：划掉后剩余卡片补位时长。 */
+private const val STACK_EVENT_DURATION_MS = 360L
+
+/**
+ * `com.miui.utils.animation.PhysicBasedInterpolator(damping = 0.99, response = 0.2)` 原式：
+ * 以归一化时间直接代入弹簧解析解。
+ */
+private fun groupHandoffCurve(t: Float): Float {
+    val damping = 0.99
+    val response = 0.2
+    val c = damping * 4.0 * Math.PI / response
+    val k = Math.pow(2.0 * Math.PI / response, 2.0)
+    val w = Math.sqrt(4.0 * k - c * c) / 2.0
+    val r = -c / 2.0
+    val c2 = -r / w
+    val x = t.toDouble()
+    val v = (Math.sin(w * x) * c2 - Math.cos(w * x)) * Math.exp(r * x) + 1.0
+    return v.toFloat().coerceIn(0f, 1f)
+}
+
 internal class NowBarOverlayView(
     context: Context,
     private val onDismissCard: (String) -> Unit,
@@ -1423,123 +1450,10 @@ internal class NowBarOverlayView(
         var itemCount = 0
         for (card in cards) {
             val isGroup = card.groupChildren.size >= 2
-            val isExpandedGroup = isGroup && card.id in expandedGroupIds
 
-            if (isExpandedGroup) {
-                // 展开态同 App 分组：顶部分组标题栏（应用图标 + 应用名 + 条数 + 收起按钮）+ 逐条独立通知卡
-                val groupHeader = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dpInt(4f), dpInt(4f), dpInt(4f), dpInt(4f))
-                }
-                if (card.icon != null) {
-                    val gIcon = ImageView(context).apply {
-                        scaleType = ImageView.ScaleType.CENTER_CROP
-                        setImageBitmap(card.icon)
-                        outlineProvider = object : ViewOutlineProvider() {
-                            override fun getOutline(view: View, outline: Outline) {
-                                outline.setRoundRect(0, 0, view.width, view.height, dp(5f))
-                            }
-                        }
-                        clipToOutline = true
-                    }
-                    groupHeader.addView(
-                        gIcon,
-                        LinearLayout.LayoutParams(dpInt(18f), dpInt(18f)).apply { marginEnd = dpInt(6f) },
-                    )
-                }
-                val gTitle = TextView(context).apply {
-                    text = "${card.sourceAppName.ifBlank { card.title }} · ${card.groupChildren.size} 条"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(wallpaperSubFg)
-                    setShadowLayer(dp(3f), 0f, dp(1f), 0x44000000)
-                    includeFontPadding = false
-                }
-                val collapseBtn = TextView(context).apply {
-                    text = "收起 ▴"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(wallpaperHeaderFg)
-                    includeFontPadding = false
-                    setPadding(dpInt(10f), dpInt(4f), dpInt(10f), dpInt(4f))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(12f)
-                        setColor(wallpaperBtnBg)
-                    }
-                    setOnClickListener {
-                        expandedGroupIds.remove(card.id)
-                        rebuildFullscreenCards()
-                    }
-                }
-                groupHeader.addView(gTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                groupHeader.addView(collapseBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-                fullscreenListContainer.addView(
-                    groupHeader,
-                    LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        if (itemCount > 0) topMargin = dpInt(10f)
-                    },
-                )
-                fullscreenCardItems += groupHeader
-                itemCount++
-
-                for (child in card.groupChildren) {
-                    val childShell = buildFullscreenCardShell(
-                        card = child,
-                        titleFg = titleFg,
-                        bodyFg = bodyFg,
-                        timeFg = timeFg,
-                        actionBg = actionBg,
-                        actionFg = actionFg,
-                        effDark = effDark,
-                        cardRadius = cardRadius,
-                        targetCardW = targetCardW,
-                        groupBadgeText = null,
-                        onTapOverride = null,
-                    )
-                    fullscreenShells += childShell
-                    fullscreenCardItems += childShell
-                    fullscreenListContainer.addView(
-                        childShell,
-                        LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                            topMargin = dpInt(6f)
-                        },
-                    )
-                    itemCount++
-                }
-            } else if (isGroup) {
-                // 折叠态同 App 分组卡：底部露出一层 HyperOS 堆叠影卡 + 右上「N ▾」徽标，点按原地展开全部子通知
-                val groupWrapper = FrameLayout(context).apply {
-                    clipChildren = false
-                    clipToPadding = false
-                }
-                val peekBack = MiuiCardShellView(context, isStackPeek = true).apply {
-                    setCornerRadius((cardRadius - dp(3f)).coerceAtLeast(dp(16f)))
-                    alpha = 0.72f
-                }
-                peekBack.updateSurface(
-                    material = config.material,
-                    darkProgress = systemDarkProgress,
-                    doze = dozeAmount,
-                    fullReset = true,
-                    shadowAlphaScale = 0.35f,
-                    nativeColor1 = nativeBlendColor1,
-                    nativeMode1 = nativeBlendMode1,
-                    nativeColor2 = nativeBlendColor2,
-                    nativeMode2 = nativeBlendMode2,
-                    nativeGlassParams = nativeGlassParams,
-                )
-                fullscreenShells += peekBack
-                groupWrapper.addView(
-                    peekBack,
-                    LayoutParams(LayoutParams.MATCH_PARENT, dpInt(28f), Gravity.BOTTOM).apply {
-                        leftMargin = dpInt(11f)
-                        rightMargin = dpInt(11f)
-                    },
-                )
-
-                val topShell = buildFullscreenCardShell(
+            if (isGroup) {
+                // 同 App 分组：收起/展开两套内容常驻，切换时原地形变，不重建列表
+                val host = buildGroupMorphHost(
                     card = card,
                     titleFg = titleFg,
                     bodyFg = bodyFg,
@@ -1549,23 +1463,13 @@ internal class NowBarOverlayView(
                     effDark = effDark,
                     cardRadius = cardRadius,
                     targetCardW = targetCardW,
-                    groupBadgeText = "${card.groupChildren.size} ▾",
-                    onTapOverride = {
-                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        expandedGroupIds.add(card.id)
-                        rebuildFullscreenCards()
-                    },
+                    headerFg = wallpaperHeaderFg,
+                    headerSubFg = wallpaperSubFg,
+                    headerBtnBg = wallpaperBtnBg,
                 )
-                fullscreenShells += topShell
-                groupWrapper.addView(
-                    topShell,
-                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = dpInt(7f)
-                    },
-                )
-                fullscreenCardItems += groupWrapper
+                fullscreenCardItems += host
                 fullscreenListContainer.addView(
-                    groupWrapper,
+                    host,
                     LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                         if (itemCount > 0) topMargin = dpInt(8f)
                     },
@@ -1615,6 +1519,196 @@ internal class NowBarOverlayView(
                 )
                 itemCount++
             }
+        }
+    }
+
+    private fun buildGroupMorphHost(
+        card: NowBarCard,
+        titleFg: Int,
+        bodyFg: Int,
+        timeFg: Int,
+        actionBg: Int,
+        actionFg: Int,
+        effDark: Float,
+        cardRadius: Float,
+        targetCardW: Int,
+        headerFg: Int,
+        headerSubFg: Int,
+        headerBtnBg: Int,
+    ): GroupMorphHost {
+        val host = GroupMorphHost(context, initiallyExpanded = card.id in expandedGroupIds)
+        host.onExpandedChanged = { expanded ->
+            if (expanded) expandedGroupIds.add(card.id) else expandedGroupIds.remove(card.id)
+        }
+
+        // 收起态：摘要卡 + 底部露出一层堆叠影卡
+        val peekBack = MiuiCardShellView(context, isStackPeek = true).apply {
+            setCornerRadius((cardRadius - dp(3f)).coerceAtLeast(dp(16f)))
+            alpha = 0.72f
+        }
+        peekBack.updateSurface(
+            material = config.material,
+            darkProgress = systemDarkProgress,
+            doze = dozeAmount,
+            fullReset = true,
+            shadowAlphaScale = 0.35f,
+            nativeColor1 = nativeBlendColor1,
+            nativeMode1 = nativeBlendMode1,
+            nativeColor2 = nativeBlendColor2,
+            nativeMode2 = nativeBlendMode2,
+            nativeGlassParams = nativeGlassParams,
+        )
+        fullscreenShells += peekBack
+        host.collapsedLayer.addView(
+            peekBack,
+            LayoutParams(LayoutParams.MATCH_PARENT, dpInt(28f), Gravity.BOTTOM).apply {
+                leftMargin = dpInt(11f)
+                rightMargin = dpInt(11f)
+            },
+        )
+        val summaryShell = buildFullscreenCardShell(
+            card = card,
+            titleFg = titleFg,
+            bodyFg = bodyFg,
+            timeFg = timeFg,
+            actionBg = actionBg,
+            actionFg = actionFg,
+            effDark = effDark,
+            cardRadius = cardRadius,
+            targetCardW = targetCardW,
+            groupBadgeText = "${card.groupChildren.size} ▾",
+            onTapOverride = {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                host.setExpanded(true)
+            },
+        )
+        fullscreenShells += summaryShell
+        host.collapsedLayer.addView(
+            summaryShell,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dpInt(7f)
+            },
+        )
+
+        // 展开态：分组标题栏（应用图标 + 应用名 + 条数 + 收起）+ 逐条独立通知卡
+        val groupHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpInt(4f), dpInt(4f), dpInt(4f), dpInt(4f))
+        }
+        if (card.icon != null) {
+            val gIcon = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(card.icon)
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(5f))
+                    }
+                }
+                clipToOutline = true
+            }
+            groupHeader.addView(
+                gIcon,
+                LinearLayout.LayoutParams(dpInt(18f), dpInt(18f)).apply { marginEnd = dpInt(6f) },
+            )
+        }
+        val gTitle = TextView(context).apply {
+            text = "${card.sourceAppName.ifBlank { card.title }} · ${card.groupChildren.size} 条"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(headerSubFg)
+            setShadowLayer(dp(3f), 0f, dp(1f), 0x44000000)
+            includeFontPadding = false
+        }
+        val collapseBtn = TextView(context).apply {
+            text = "收起 ▴"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(headerFg)
+            includeFontPadding = false
+            setPadding(dpInt(10f), dpInt(4f), dpInt(10f), dpInt(4f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12f)
+                setColor(headerBtnBg)
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                host.setExpanded(false)
+            }
+        }
+        groupHeader.addView(gTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        groupHeader.addView(collapseBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        host.expandedLayer.addView(
+            groupHeader,
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+        host.headerView = groupHeader
+
+        for ((idx, child) in card.groupChildren.withIndex()) {
+            val childShell = buildFullscreenCardShell(
+                card = child,
+                titleFg = titleFg,
+                bodyFg = bodyFg,
+                timeFg = timeFg,
+                actionBg = actionBg,
+                actionFg = actionFg,
+                effDark = effDark,
+                cardRadius = cardRadius,
+                targetCardW = targetCardW,
+                groupBadgeText = null,
+                onTapOverride = null,
+            )
+            fullscreenShells += childShell
+            host.childViews += childShell
+            host.expandedLayer.addView(
+                childShell,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = if (idx == 0) dpInt(2f) else dpInt(6f)
+                },
+            )
+        }
+        host.syncVisualState()
+        return host
+    }
+
+    /** 划掉的卡片若是收起态分组的摘要卡，补位对象是整个分组宿主。 */
+    private fun removalTargetOf(shell: View): View {
+        val layer = shell.parent as? View
+        val host = layer?.parent
+        if (host is GroupMorphHost && layer === host.collapsedLayer) return host
+        return shell
+    }
+
+    /**
+     * 划出后把空位收拢，下方卡片随之上移（对照 SystemUI `REMOVE_SWIPED_OUT` 事件 360ms），
+     * 收拢完成后才真正移除数据，避免列表重建时整体跳动。
+     */
+    private fun animateItemRemoval(target: View, onEnd: () -> Unit) {
+        val lp = target.layoutParams as? ViewGroup.MarginLayoutParams
+        val startH = target.height
+        if (lp == null || startH <= 0) {
+            onEnd()
+            return
+        }
+        val startTop = lp.topMargin
+        val startAlpha = target.alpha
+        ValueAnimator.ofFloat(1f, 0f).apply {
+            duration = STACK_EVENT_DURATION_MS
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener {
+                val k = it.animatedValue as Float
+                lp.height = (startH * k).roundToInt()
+                lp.topMargin = (startTop * k).roundToInt()
+                target.alpha = min(startAlpha, k)
+                target.layoutParams = lp
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    onEnd()
+                }
+            })
+            start()
         }
     }
 
@@ -2382,7 +2476,9 @@ internal class NowBarOverlayView(
                                 .translationX(exitTarget)
                                 .alpha(0f)
                                 .setDuration(180L)
-                                .withEndAction { onDismissCard(card.id) }
+                                .withEndAction {
+                                    animateItemRemoval(removalTargetOf(shell)) { onDismissCard(card.id) }
+                                }
                                 .start()
                         } else {
                             swipeSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE, initialVelocity = vx * 0.25f)
@@ -2841,6 +2937,124 @@ internal class NowBarOverlayView(
             diffMin < 60L -> "${diffMin}分钟前"
             diffMin < 1440L -> "${diffMin / 60L}小时前"
             else -> "${diffMin / 1440L}天前"
+        }
+    }
+
+    // ── 子视图：同 App 分组原地展开/收起宿主 ─────────────────────────────
+
+    /**
+     * 对照 HyperOS 4 `NotificationChildrenContainer` + `NotificationChildrenContainerInjectorImpl` 实测：
+     * - 展开/收起是 `GROUP_EXPANSION_CHANGED` 事件，时长 360ms，子通知位置/缩放/透明度走 FAST_OUT_SLOW_IN；
+     * - 收起态子通知叠在摘要卡下，缩放 `1 - 0.05 × 层级`、透明度 0；
+     * - 摘要卡与第一条子通知之间的交接走 `PhysicBasedInterpolator(damping 0.99, response 0.2)`，
+     *   在动画最前段完成；
+     * - 分组高度随进度连续变化，下方卡片同步补位，不重建列表。
+     */
+    private inner class GroupMorphHost(
+        context: Context,
+        initiallyExpanded: Boolean,
+    ) : FrameLayout(context) {
+        val collapsedLayer = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        val expandedLayer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        var headerView: View? = null
+        val childViews = ArrayList<View>()
+        var onExpandedChanged: ((Boolean) -> Unit)? = null
+
+        var expanded: Boolean = initiallyExpanded
+            private set
+        /** 位置进度：0 = 收起叠放，1 = 完全展开。 */
+        private var fraction: Float = if (initiallyExpanded) 1f else 0f
+        /** 摘要卡可见度（交接曲线）。 */
+        private var summaryAlpha: Float = if (initiallyExpanded) 0f else 1f
+        private var animator: ValueAnimator? = null
+        private val positionCurve = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+
+        init {
+            clipChildren = false
+            clipToPadding = false
+            addView(expandedLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(collapsedLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+
+        fun setExpanded(expand: Boolean) {
+            if (expand == expanded) return
+            expanded = expand
+            onExpandedChanged?.invoke(expand)
+            animator?.cancel()
+            val fromF = fraction
+            val toF = if (expand) 1f else 0f
+            val fromSummary = summaryAlpha
+            val toSummary = if (expand) 0f else 1f
+            // 中途反向时按剩余行程折算时长（对照 ViewState.cancelAnimatorAndGetNewDuration）
+            val span = abs(toF - fromF).coerceIn(0f, 1f)
+            animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = (GROUP_EXPAND_DURATION_MS * span).toLong().coerceAtLeast(120L)
+                interpolator = null // 线性时间，曲线在下面分别套用
+                addUpdateListener {
+                    val t = it.animatedFraction
+                    fraction = lerp(fromF, toF, positionCurve.getInterpolation(t))
+                    summaryAlpha = lerp(fromSummary, toSummary, groupHandoffCurve(t))
+                    syncVisualState()
+                    requestLayout()
+                }
+                start()
+            }
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val childW = MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY)
+            val unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            collapsedLayer.measure(childW, unspecified)
+            expandedLayer.measure(childW, unspecified)
+            val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+                // 删除补位动画会直接给定高度
+                MeasureSpec.getSize(heightMeasureSpec)
+            } else {
+                lerp(
+                    collapsedLayer.measuredHeight.toFloat(),
+                    expandedLayer.measuredHeight.toFloat(),
+                    fraction,
+                ).roundToInt()
+            }
+            setMeasuredDimension(w, h)
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            collapsedLayer.layout(0, 0, collapsedLayer.measuredWidth, collapsedLayer.measuredHeight)
+            expandedLayer.layout(0, 0, expandedLayer.measuredWidth, expandedLayer.measuredHeight)
+            syncVisualState()
+        }
+
+        fun syncVisualState() {
+            val f = fraction.coerceIn(0f, 1f)
+            val sa = summaryAlpha.coerceIn(0f, 1f)
+            collapsedLayer.alpha = sa
+            collapsedLayer.visibility = if (sa > 0.01f) View.VISIBLE else View.INVISIBLE
+            expandedLayer.visibility = if (f > 0.001f) View.VISIBLE else View.INVISIBLE
+            headerView?.let {
+                it.alpha = f
+                it.translationY = -dp(6f) * (1f - f)
+            }
+            for ((i, c) in childViews.withIndex()) {
+                val depth = min(i, 2)
+                c.pivotX = c.width * 0.5f
+                c.pivotY = 0f
+                // 收起态叠放位置：摘要卡顶部下移 4dp × 层级
+                c.translationY = (depth * dp(4f) - c.top) * (1f - f)
+                val sc = lerp(1f - depth * 0.05f, 1f, f)
+                c.scaleX = sc
+                c.scaleY = sc
+                c.alpha = f
+                c.translationZ = -dp(0.5f) * i * (1f - f)
+            }
         }
     }
 
