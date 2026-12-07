@@ -135,6 +135,9 @@ internal object RideRecorder {
                     // SystemUI 收到「进站 / 报站」就开录：首个报站往往早于岛挂出
                     val starts = kind == "metro_in"
                     onEvent(kind, fields, startIfIdle = starts)
+                    // 离站撤岛不一定发锚点广播（离站围栏走的是 notifyAnchor=false），这里同样开始拖尾，
+                    // 否则录制窗口不关、唤醒锁一直持到 2 小时上限
+                    if (kind == "metro_out") handler?.post { window.onInactive(SystemClock.elapsedRealtime()) }
                 }
             }
             runCatching {
