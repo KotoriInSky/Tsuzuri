@@ -1177,7 +1177,9 @@
     <string name="pref_lockscreen_tweaks_hide_media_card_hint">仅锁屏隐藏，通知栏媒体保留</string>
     <string name="pref_lockscreen_tweaks_hide_bottom_text">隐藏底部提示文字</string>
     <string name="pref_lockscreen_tweaks_hide_bottom_text_hint">保留指纹与密码错误提示</string>
-    <string name="pref_lockscreen_tweaks_hide_fod_icon">隐藏指纹图标</string>
+    <string name="pref_lockscreen_tweaks_hide_fod_icon">锁屏隐藏指纹</string>
+    <string name="pref_lockscreen_tweaks_hide_fod_icon_app">应用内隐藏指纹</string>
+    <string name="pref_lockscreen_tweaks_hide_fod_icon_app_hint">支付、应用锁等验证时</string>
     <string name="pref_lockscreen_tweaks_hide_face_icon">隐藏人脸图标</string>
     <string name="pref_lockscreen_tweaks_hide_status_bar">隐藏锁屏状态栏</string>
     <string name="pref_lockscreen_tweaks_hide_ble_toast">屏蔽蓝牙解锁提示</string>

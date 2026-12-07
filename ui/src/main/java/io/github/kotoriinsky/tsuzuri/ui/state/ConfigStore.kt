@@ -140,6 +140,7 @@ object ConfigStore {
                 when (w) {
                     is ConfigMigration.Plan.Write.FloatWrite -> e.putFloat(w.key, w.value)
                     is ConfigMigration.Plan.Write.StringWrite -> e.putString(w.key, w.value)
+                    is ConfigMigration.Plan.Write.BooleanWrite -> e.putBoolean(w.key, w.value)
                     is ConfigMigration.Plan.Write.Remove -> e.remove(w.key)
                 }
             }
