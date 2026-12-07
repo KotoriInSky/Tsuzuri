@@ -39,10 +39,47 @@ internal object OverseasMetroStore {
 
     fun localFile(context: Context): File = File(File(context.filesDir, DIR_NAME), FILE_NAME)
 
-    fun readInfo(context: Context): LocalInfo {
+    private val VERSION_REGEX = Regex(""""version"\s*:\s*(\d+)""")
+
+    /** 取 JSON 开头的 `version` 字段（数据文件把它放在最前面）；读不到当 0。 */
+    private fun versionOfHead(head: String): Int =
+        VERSION_REGEX.find(head)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    private fun bundledVersion(context: Context): Int = runCatching {
+        context.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { r ->
+            val buf = CharArray(256)
+            versionOfHead(String(buf, 0, r.read(buf).coerceAtLeast(0)))
+        }
+    }.getOrDefault(0)
+
+    private fun fileVersion(file: File): Int = runCatching {
+        file.bufferedReader(Charsets.UTF_8).use { r ->
+            val buf = CharArray(256)
+            versionOfHead(String(buf, 0, r.read(buf).coerceAtLeast(0)))
+        }
+    }.getOrDefault(0)
+
+    /**
+     * 当前该用的下载缓存；没有、或**比 APK 自带的旧**时返回 null。
+     *
+     * 自带数据随版本修过（例如把归错到深圳的香港轻铁站挪回香港），而早先下载的缓存
+     * 会一直盖住它 —— 修了等于没修。缓存本来就是可重新下载的只读索引、不进备份，
+     * 过期就直接删掉。
+     */
+    fun currentLocalFile(context: Context): File? {
         val file = localFile(context)
+        if (!file.isFile || file.length() <= 1024L) return null
+        if (fileVersion(file) < bundledVersion(context)) {
+            runCatching { file.delete() }
+            return null
+        }
+        return file
+    }
+
+    fun readInfo(context: Context): LocalInfo {
+        val file = currentLocalFile(context)
         val raw = runCatching {
-            if (file.isFile && file.length() > 1024L) {
+            if (file != null) {
                 file.readText(Charsets.UTF_8) to true
             } else {
                 context.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() } to false
@@ -64,6 +101,10 @@ internal object OverseasMetroStore {
             if (parsed == null || parsed.cities.size < MIN_VALID_CITIES || parsed.stationCount < MIN_VALID_STATIONS) {
                 lastError = "数据校验失败"
                 continue
+            }
+            // 镜像上的比 APK 自带的还旧：不覆盖（否则又把修过的数据盖回去）
+            if (versionOfHead(downloaded.take(256)) < bundledVersion(context)) {
+                return UpdateResult.Failure("已是最新")
             }
 
             val dst = localFile(context)

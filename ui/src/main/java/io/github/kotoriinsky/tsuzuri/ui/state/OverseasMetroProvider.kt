@@ -27,8 +27,8 @@ class OverseasMetroProvider : ContentProvider() {
             throw SecurityException("unauthorized uid=$callingUid")
         }
         val ctx = context ?: throw FileNotFoundException("no context")
-        val file = OverseasMetroStore.localFile(ctx)
-        if (!file.isFile) throw FileNotFoundException("no updated overseas metro file")
+        val file = OverseasMetroStore.currentLocalFile(ctx)
+            ?: throw FileNotFoundException("no current overseas metro file")
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
