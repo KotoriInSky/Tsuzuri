@@ -36,7 +36,7 @@ import org.json.JSONObject
  *    不放 `content`（实测模板 11 的 `content` 与 `title` 同行水平排布，放门店名会把偏长码号挤省略）；
  *  - `picInfo` type 1：右上品牌图标（小程序取 Task 图标，原生 App 取应用图标）；
  *  - `hintInfo` type 2：底栏「品牌（· 门店）」+ 状态 + 唯一按钮「已取」。
- * 摘要态：小岛只放品牌图标；大岛 A 区品牌图标、B 区码号（窄字体，超长取尾段）。
+ * 摘要态：小岛只放品牌图标；大岛 A 区品牌图标、B 区码号（窄字体，完整码，放不下就滚动，见 [PickupIslandMarquee]）。
  * 点卡片 = 用小窗拉起记下的原 Task（回到取码页）；原 Task 没了就请 system_server 重放上岛时记下的原页
  * （[PickupReturnServer]：微信小程序回小程序首页，支付宝小程序走 appId Scheme，原生 App 回那一页）；
  * 再不行才展示现场凭证（[PickupProof]），连凭证都没有就直接打开 App。
@@ -81,6 +81,8 @@ internal object PickupIslandPresenter {
     private val openIntents = java.util.concurrent.ConcurrentHashMap<Int, PendingIntent>()
     /** 每个岛现在显示的结果：自动识别靠它判断「没变就不动」，点「已取」时记下码。 */
     private val results = java.util.concurrent.ConcurrentHashMap<Int, PickupIsland.Result>()
+    /** 每个岛码号那一行的原文（码 + 「+N」），[PickupIslandMarquee] 靠它认出要滚动的文字。 */
+    private val codeLines = java.util.concurrent.ConcurrentHashMap<Int, String>()
     /** taskId → 支付宝小程序 appId（页面结构里认出来的，[PageTextReader.Hints]）。 */
     private val alipayIds = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
@@ -131,6 +133,7 @@ internal object PickupIslandPresenter {
         val nm = context.getSystemService(NotificationManager::class.java)
         sources[id] = source
         results[id] = result
+        codeLines[id] = codeLine(result.code, extra)
 
         val icon = source.icon ?: glyphBitmap(PickupIsland.brandName(source.brand).take(1).ifEmpty { "码" }, Color.DKGRAY)
         val accent = accentOf(icon)
@@ -353,6 +356,16 @@ internal object PickupIslandPresenter {
     /** 这条通知是不是我们挂着的取码岛（[PickupIslandClick] 只接管自己的岛）。 */
     fun owns(id: Int): Boolean = sources.containsKey(id)
 
+    /** 这段文字是不是某个取码岛的码号行（胶囊态 B 区）。 */
+    fun isCodeLine(text: CharSequence?): Boolean {
+        if (text.isNullOrEmpty() || codeLines.isEmpty()) return false
+        val t = text.toString()
+        return codeLines.values.any { it == t }
+    }
+
+    /** 码号行的原文：码 + 「+N」。胶囊和展开态都显示完整码，放不下由 [PickupIslandMarquee] 滚动。 */
+    private fun codeLine(code: String, extra: Int): String = if (extra > 0) "$code +$extra" else code
+
     /** 通知 id 由 taskId 生成：同一个 Task 再识别会原地更新同一个岛。 */
     fun idOf(taskId: Int): Int = ID_BASE + (taskId and 0xFFFF)
 
@@ -385,6 +398,7 @@ internal object PickupIslandPresenter {
         sources.remove(id)
         openIntents.remove(id)
         results.remove(id)
+        codeLines.remove(id)
         context.getSystemService(NotificationManager::class.java).cancel(id)
         hookCtx?.log(Log.INFO, "[$TAG] 已取：id=$id")
     }
@@ -395,6 +409,7 @@ internal object PickupIslandPresenter {
         if (context != null) for (s in sources.values) if (s.taskId != NO_TASK) tellServer(context, PickupReturn.ACTION_FORGET, s.taskId)
         sources.clear()
         textMore.clear()
+        codeLines.clear()
         fromIsland.clear()
         openIntents.clear()
         results.clear()
@@ -451,7 +466,7 @@ internal object PickupIslandPresenter {
                     .put(
                         "textInfo",
                         JSONObject()
-                            .put("title", PickupIsland.islandCode(code) + plus)
+                            .put("title", codeLine(code, extra))
                             .put("narrowFont", true)
                             .put("showHighlightColor", ready),
                     ),
@@ -475,7 +490,7 @@ internal object PickupIslandPresenter {
             .put(
                 "highlightInfo",
                 JSONObject()
-                    .put("title", if (extra > 0) "$code $plus" else code)
+                    .put("title", codeLine(code, extra))
                     .put("picFunction", KEY_GLYPH)
                     .put("picFunctionDark", KEY_GLYPH_DARK),
             )

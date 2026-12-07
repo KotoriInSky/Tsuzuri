@@ -119,6 +119,7 @@ internal object PickupIslandClick {
         for (h in handles) runCatching { h.unhook() }
         handles.clear()
         pluginHooked = false
+        PickupIslandMarquee.reset()
         inSlideCheck = false
         inNativeOpen = false
         backTask = -1
@@ -259,6 +260,8 @@ internal object PickupIslandClick {
 
     private fun hookPlugin(ctx: HookContext, plugin: ClassLoader) {
         if (pluginHooked) return
+        // 长码滚动单独装：签名对不上只影响滚动，不连累下面的点卡片 / 下拉
+        PickupIslandMarquee.install(ctx, plugin, handles)
         var n = 0
         try {
             val view = Class.forName(CONTENT_VIEW, false, plugin)
