@@ -45,19 +45,23 @@ import java.util.concurrent.atomic.AtomicInteger
  * 同一个方法里 MIUI 已经有「目标 Task 本身就是小窗 → 沿用它的 bounds 与 scale」的分支
  * （:441 `keep bounds`），这里补的是跳板这一种：
  *
- * **来源是刚开（[YOUNG_MS] 内）的同包小窗时，新 Task 直接用来源小窗的 bounds 与 freeformScale。**
+ * **从同包小窗起新 Task 时，新 Task 直接用来源小窗的 bounds 与 freeformScale。**
  *
  * ## 为什么在 system_server 而不是事后在 SystemUI 挪回去
  *
  * 事后挪（WCT.setBounds）会让用户看到小窗先在错位处出现、再跳一下。
  * 在这里改 options，新 Task 一出生就在原位，没有跳动。
  *
- * ## 为什么用「刚开」而不是「是我们开的」做闸门
+ * ## 沿用位置不看来源开了多久（2026-12-07 第二轮）
  *
- * 跳板的 START 是目标应用自己发的（callingPackage = 支付宝），system_server 这边
- * 不经 Binder 就认不出「源头是 Tsuzuri」。而跳板在 1 秒内就会起下一个 Task，
- * 用户自己开着一个小窗、几秒后再从里面开第二个窗口时，来源早已不「刚开」，
- * MIUI 原本的错开逻辑照常生效。所以这条规则对任何来源的跳板都成立，不只是扇形。
+ * 起初只对「刚开」（[YOUNG_MS] 内）的来源生效，用户自己开了一阵的小窗照 MIUI 错开。
+ * 真机：微信小窗里看了 81 秒公众号文章再点开小程序，`AppBrandUI00` 新 Task 被错开到
+ * (347, 289)，看起来就是「小程序把窗口挪走了」。用户定：同应用新开的窗口一律叠在原位。
+ * 另外冷启动的跳板链已经到 2.2 秒，离 3 秒上限不远，去掉这条闸门也消除了这个余量问题。
+ *
+ * **「刚开」仍然是清理的闸门**：跳板的 START 由目标应用自己发（callingPackage = 支付宝），
+ * system_server 认不出「源头是 Tsuzuri」，只能靠「刚开」区分跳板和用户自己的窗口。
+ * 开了很久的来源（如上面的微信文章）一定不清理，否则会把用户的窗口整个移除。
  *
  * ## 跳板 Task 的清理（同日第二轮真机）
  *
@@ -229,20 +233,23 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
         val openedAt = FreeformTrampoline.openedAtMs(
             bottomMostCreatedMs = bottom?.let { m.createTime.getLong(it) },
             rootCreatedMs = root?.let { m.createTime.getLong(it) },
-        ) ?: return
+        )
         val now = System.currentTimeMillis()
-        if (!FreeformTrampoline.isYoung(openedAt, now)) return
-        val age = now - openedAt
+        val young = FreeformTrampoline.isYoung(openedAt, now)
 
-        // 不论 bounds 要不要改都排一次清理：第二跳（Scheme → 付款码）MIUI 自己就沿用了位置，
+        // 只有「刚开」的来源才可能是跳板，才排清理：开了很久的来源是用户自己的窗口
+        // （如微信里看文章再点小程序），清理会把它整个移除。
+        // 不论 bounds 要不要改都排：第二跳（Scheme → 付款码）MIUI 自己就沿用了位置，
         // 但留在底下的正是那个会露黑底的 Scheme 跳板
-        val p = Pending(sourceTask, source, startPackage)
-        val list = pending.getOrPut(startPackage) { mutableListOf() }
-        synchronized(list) { list.add(p) }
-        ensureCleaner().postDelayed({
-            val due = synchronized(list) { list.remove(p) }
-            if (due) cleanup(ctx, m, p, "兜底")
-        }, CLEANUP_DELAY_MS)
+        if (young) {
+            val p = Pending(sourceTask, source, startPackage)
+            val list = pending.getOrPut(startPackage) { mutableListOf() }
+            synchronized(list) { list.add(p) }
+            ensureCleaner().postDelayed({
+                val due = synchronized(list) { list.remove(p) }
+                if (due) cleanup(ctx, m, p, "兜底")
+            }, CLEANUP_DELAY_MS)
+        }
 
         val bounds = m.getBounds.invoke(sourceTask) as? Rect ?: return
         if (bounds.isEmpty || bounds == current) return
@@ -257,7 +264,7 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
         if (n <= LOG_LIMIT) {
             ctx.log(
                 Log.INFO,
-                "小窗跳板 #$n：$startPackage 从刚开 ${age}ms 的小窗起新 Task，" +
+                "小窗跳板 #$n：$startPackage 从开了 ${openedAt?.let { "${now - it}ms" } ?: "?"} 的小窗起新 Task，" +
                     "bounds $current → $bounds scale=$scale（不再错开）",
             )
         }
