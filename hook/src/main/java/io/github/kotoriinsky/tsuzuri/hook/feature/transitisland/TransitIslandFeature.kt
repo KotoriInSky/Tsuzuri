@@ -35,6 +35,7 @@ import android.widget.TextView
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
+import io.github.kotoriinsky.tsuzuri.core.RideRecord
 import io.github.kotoriinsky.tsuzuri.core.RideStationTrail
 import io.github.kotoriinsky.tsuzuri.core.TransitIsland
 import io.github.kotoriinsky.tsuzuri.hook.Feature
@@ -994,6 +995,20 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     if (!metroOn) return
 
                     val active = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_ACTIVE, false)
+                    markRide(
+                        host,
+                        if (active) "metro_in" else "metro_out",
+                        mapOf(
+                            "sender" to sender.orEmpty(),
+                            "station" to intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION).orEmpty(),
+                            "lines" to intent.getStringExtra(TransitIsland.EXTRA_METRO_LINES).orEmpty(),
+                            "topic" to intent.getStringExtra(TransitIsland.EXTRA_METRO_TOPIC).orEmpty(),
+                            "city" to intent.getStringExtra(TransitIsland.EXTRA_METRO_CITY).orEmpty()
+                                .ifEmpty { lastDomesticGeoCity },
+                            "riding" to intent.getBooleanExtra(TransitIsland.EXTRA_METRO_RIDING, false).toString(),
+                            "current" to activeMetroStation,
+                        ),
+                    )
                     if (!active) {
                         val exitStation = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)?.trim().orEmpty()
                         // 离站围栏触发：收起当前岛，并解除该站的同站屏蔽
@@ -1011,10 +1026,12 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     val effectiveRiding = incomingRiding || (activeMetroStation.isNotEmpty() && station != activeMetroStation)
                     val now = SystemClock.elapsedRealtime()
                     if (station == activeMetroStation && effectiveRiding == activeMetroRiding) {
+                        markRide(host, "metro_drop", mapOf("station" to station, "why" to "same"))
                         return
                     }
                     if (effectiveRiding && !rideTrail.accept(station)) {
                         hookCtx?.log(Log.INFO, "$TAG: 乘车中回跳到已过站，按误报丢弃 station=$station current=$activeMetroStation")
+                        markRide(host, "metro_drop", mapOf("station" to station, "why" to "trail", "current" to activeMetroStation))
                         return
                     }
                     // 仅屏蔽同一站（离开本站前不重复弹出）；到达新站时正常触发，不跨站误杀
@@ -1234,6 +1251,17 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .putExtra(TransitIsland.EXTRA_METRO_LINE_ITEMS, lineItems)
             .putExtra(TransitIsland.EXTRA_METRO_CITY, cityId)
             .putExtra(TransitIsland.EXTRA_METRO_RIDING, riding)
+        runCatching { host.sendBroadcast(intent) }
+    }
+
+    /** 乘车录制打开时，把原始报站与取舍结果送给 system_server 的 [RideRecorder]。 */
+    private fun markRide(host: Context, kind: String, fields: Map<String, String>) {
+        val on = runCatching { Log.isLoggable(RideRecord.DEBUG_TAG, Log.DEBUG) }.getOrDefault(false)
+        if (!on) return
+        val intent = Intent(RideRecord.ACTION_MARK)
+            .setPackage("android")
+            .putExtra(RideRecord.EXTRA_KIND, kind)
+            .putExtra(RideRecord.EXTRA_FIELDS, RideRecord.encodeFields(fields))
         runCatching { host.sendBroadcast(intent) }
     }
 
