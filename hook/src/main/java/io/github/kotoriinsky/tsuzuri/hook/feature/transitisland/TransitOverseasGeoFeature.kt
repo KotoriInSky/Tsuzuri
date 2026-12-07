@@ -109,6 +109,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         registerReceivers(c)
         registerPassiveLocation(c)
         ensureIndexLoaded(c)
+        RideRecorder.install(c, ctx)
         return InstallReport(1)
     }
 
@@ -135,6 +136,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         reloadReceiver = null
         tracker?.reset()
         domesticTracker?.reset()
+        RideRecorder.uninstall()
         super.uninstall()
     }
 
@@ -211,6 +213,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
     private fun registerPassiveLocation(c: Context) {
         val lm = c.getSystemService(LocationManager::class.java) ?: return
         val listener = LocationListener { loc ->
+            RideRecorder.onLocation(loc)
             val speedMps = if (loc.hasSpeed()) loc.speed else 0f
             handleLocation(c, loc.latitude, loc.longitude, loc.accuracy, speedMps = speedMps)
         }
@@ -309,6 +312,11 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                     if (sender != null && sender != ScopeTarget.SYSTEM_UI.packageName && sender != "android") return
                     val lm = c.getSystemService(LocationManager::class.java)
                     val active = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_ACTIVE, false)
+                    RideRecorder.onAnchor(
+                        active = active,
+                        station = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION).orEmpty(),
+                        riding = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_RIDING, false),
+                    )
                     if (!active) {
                         clearDomesticAnchor(lm)
                         if (tracker?.currentStation == null) stopActiveTracking(lm)
@@ -735,6 +743,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
             else -> return
         }
         val listener = LocationListener { loc ->
+            RideRecorder.onLocation(loc)
             val speedMps = if (loc.hasSpeed()) loc.speed else 0f
             handleLocation(c, loc.latitude, loc.longitude, loc.accuracy, speedMps = speedMps)
         }
@@ -792,6 +801,10 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
             .putExtra(TransitIsland.EXTRA_METRO_DETAIL, if (topic == TransitIsland.TOPIC_METRO_OVERSEAS) "附近地铁站" else lines)
             .putExtra(TransitIsland.EXTRA_METRO_TOPIC, topic)
             .putExtra(TransitIsland.EXTRA_METRO_RIDING, riding)
+        RideRecorder.onEvent(
+            "geo_send",
+            mapOf("active" to active.toString(), "station" to station, "topic" to topic, "riding" to riding.toString()),
+        )
         runCatching { c.sendBroadcast(intent) }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 转发地铁事件失败", it) }
     }
