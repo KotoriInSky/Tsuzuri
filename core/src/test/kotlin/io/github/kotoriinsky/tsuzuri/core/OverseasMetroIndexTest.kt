@@ -185,6 +185,25 @@ class OverseasMetroIndexTest {
     }
 
     @Test
+    fun hongKongStationsLiveInHongKongNotShenzhen() {
+        val dom = OverseasMetroIndex.parseJson(
+            java.io.File("../app/src/main/assets/transit/domestic_metro.json").readText(Charsets.UTF_8),
+        )
+        val sz = dom.cities.single { it.id == "shenzhen" }
+        val hkLine = Regex("^(东铁线|港铁.*|輕铁.*|轻铁.*|屯马线)$")
+        val leaked = sz.stations.filter { st -> st.lines.any { hkLine.matches(it.name) } }.map { it.name }
+        assertTrue(leaked.isEmpty(), "深圳里混入了香港站：$leaked")
+
+        val ovs = OverseasMetroIndex.parseJson(
+            java.io.File("../app/src/main/assets/transit/overseas_metro.json").readText(Charsets.UTF_8),
+        )
+        val hk = ovs.cities.single { it.id == "hk" }
+        val names = hk.stations.map { it.name }
+        assertEquals(names.size, names.toSet().size, "香港站名重复：${names.groupBy { it }.filter { it.value.size > 1 }.keys}")
+        assertTrue(hk.stations.any { st -> st.name == "天水围站" && st.lines.any { it.name.startsWith("轻铁") } })
+    }
+
+    @Test
     fun nearbyStationsOrderedByDistance() {
         val index = OverseasMetroIndex.parseJson(sampleJson)
         val nearby = index.nearbyStations(22.2819, 114.1581, maxRadiusM = 5000.0, limit = 10)
