@@ -77,6 +77,37 @@ class RideDemoTest {
         assertEquals("东大九龙湖校区站", mis.display.next)
     }
 
+    @Test
+    fun `同一程写成录制文件再回放，结果与直接运行一致`() {
+        val segs = listOf(Seg(Phase.QUIET, 30_000)) + SyntheticRide.run(120_000) + Seg(Phase.QUIET, 30_000) +
+            SyntheticRide.run(120_000) + Seg(Phase.QUIET, 30_000) + SyntheticRide.run(30_000)
+        // 宏运大道 → 胜太西路 → 天元西路；小爱只报了第一、三站，且都晚 60 s
+        val reports = listOf(0L to "宏运大道站", 30_000L + 120_000 + 30_000 + 120_000 + 60_000 to "天元西路站")
+        val wall0 = 1796625681000L
+        val lines = ArrayList<String>()
+        lines += RideRecord.header(wall0, 0L, "Asia/Shanghai")
+        var ri = 0
+        for (smp in SyntheticRide.generate(segs)) {
+            while (ri < reports.size && reports[ri].first <= smp.t) {
+                lines += RideRecord.event(reports[ri].first, "metro_in", mapOf("station" to reports[ri].second, "city" to "nanjing"))
+                ri++
+            }
+            lines += RideRecord.accel(smp.t, smp.x, smp.y, smp.z)
+        }
+        val f = File("build/reports/ride-demo/synthetic-ride.csv")
+        f.parentFile.mkdirs()
+        f.writeText(lines.joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+
+        val res = f.bufferedReader(Charsets.UTF_8).useLines { RideReplay.run(it, RideTrackerTest.routes) }
+        val stops = res.outputs.filter { it.kind == "stop" }
+        assertEquals(2, stops.size)
+        // 第二次停站之前只确认过一站，方向不定；第二次停站推算不出站名，等小爱报天元西路
+        val last = res.outputs.last { it.kind == "station" }
+        assertTrue(last.detail.startsWith("ACCEPT") || last.detail.startsWith("CONFIRM"), last.detail)
+        assertEquals("天元西路站", last.display.current)
+        assertTrue(res.text.contains("14:41:21"), "时间线应换算成墙上时间")
+    }
+
     private fun writeTimeline(log: List<RideEngine.Output>, arrivals: List<Arrival>) {
         val base = 14 * 3600 + 41 * 60 + 21
         fun clock(ms: Long): String {

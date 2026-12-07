@@ -166,7 +166,8 @@ class RideTracker(
                 headings[0] + " / " + headings[1].removePrefix("开往 ")
             else -> null
         }
-        return Display(shown, predicted && here.size == 1, atStation, next, heading, cands.size)
+        // 停在某站但候选对不上是哪一站：不能说「到站 旧站名」，按「已过」显示
+        return Display(shown, predicted && here.size == 1, atStation && here.size == 1, next, heading, cands.size)
     }
 
     /** 只有一个方向可走（例如在终点站上车）。 */
