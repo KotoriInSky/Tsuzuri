@@ -57,6 +57,8 @@ import java.util.concurrent.atomic.AtomicInteger
 internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_ISLAND)) {
 
     private const val TAG = "FP-TransitIsland"
+    /** 展开态线路条单行最大宽度（dp）。 */
+    private const val STRIP_ROW_MAX_DP = 296f
     private const val LISTENER = "com.android.systemui.statusbar.notification.MiuiNotificationListener"
     private const val LISTENER_AOSP = "com.android.systemui.statusbar.NotificationListener"
     private const val CHANNEL = "tsuzuri_transit_island"
@@ -898,44 +900,61 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     }.getOrNull()
 
     /** 用 Canvas 矢量高清绘制横排多色地铁线路圆角胶囊条。 */
+    /**
+     * 展开态线路色块条：**不限条数**，一行放不下就换行（以前超过 320dp 的后几条直接丢掉，
+     * 用户看不出少了线路）。行宽按展开卡内容区留余量取 [STRIP_ROW_MAX_DP]。
+     */
     private fun renderLineBadgesStrip(density: Float, items: List<TransitIsland.LineBadge>): Bitmap {
         val d = density.coerceAtLeast(2f)
-        val heightPx = (26f * d).toInt()
+        val rowH = 26f * d
+        val rowGap = 6f * d
         val padH = 8f * d
         val gap = 6f * d
         val radius = 6f * d
+        val maxRowW = STRIP_ROW_MAX_DP * d
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = 12f * d
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+        // 先排版：每块的 (行, x, 宽)
+        val widths = items.map { (textPaint.measureText(it.name) + padH * 2f).coerceAtMost(maxRowW) }
+        val placed = ArrayList<Triple<Int, Float, Float>>(items.size)
+        var row = 0
+        var x = 0f
+        var usedW = 0f
+        for (w in widths) {
+            if (x > 0f && x + w > maxRowW) {
+                row++
+                x = 0f
+            }
+            placed += Triple(row, x, w)
+            x += w + gap
+            usedW = maxOf(usedW, x - gap)
         }
+        val rows = row + 1
+        val totalW = (usedW + 2f * d).toInt().coerceAtLeast((60f * d).toInt())
+        val totalH = (rows * rowH + (rows - 1) * rowGap).toInt()
 
-        val widths = items.map { item -> textPaint.measureText(item.name) + padH * 2f }
-        val totalW = (widths.sum() + gap * (items.size - 1).coerceAtLeast(0) + 2f * d)
-            .toInt()
-            .coerceIn((60f * d).toInt(), (320f * d).toInt())
-
-        val bmp = Bitmap.createBitmap(totalW, heightPx, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val fm = textPaint.fontMetrics
-        val baseline = heightPx / 2f - (fm.ascent + fm.descent) / 2f
         val rect = RectF()
-        var x = 0f
-
         for (i in items.indices) {
             val item = items[i]
-            val w = widths[i]
-            if (x + w > totalW && i > 0) break
+            val (r, px, w) = placed[i]
+            val top = r * (rowH + rowGap)
             val hex = TransitIsland.resolveAccentColor(item.color)
             bgPaint.color = runCatching { Color.parseColor(hex) }.getOrDefault(0xFF1677FF.toInt())
-            rect.set(x, 1f * d, (x + w).coerceAtMost(totalW.toFloat()), heightPx - 1f * d)
+            rect.set(px, top + 1f * d, px + w, top + rowH - 1f * d)
             canvas.drawRoundRect(rect, radius, radius, bgPaint)
-
             textPaint.color = if (TransitIsland.isLightHexColor(hex)) 0xFF111111.toInt() else Color.WHITE
-            canvas.drawText(item.name, x + padH, baseline, textPaint)
-            x += w + gap
+            val baseline = top + rowH / 2f - (fm.ascent + fm.descent) / 2f
+            canvas.save()
+            canvas.clipRect(rect)
+            canvas.drawText(item.name, px + padH, baseline, textPaint)
+            canvas.restore()
         }
         return bmp
     }

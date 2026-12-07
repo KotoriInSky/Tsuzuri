@@ -163,7 +163,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
             val domParsed = runCatching { readDomesticMetroJson(c) }
                 .onFailure { hookCtx?.log(Log.WARN, "$TAG: 加载国内地铁离线资产失败", it) }
                 .getOrNull()
-                ?.let { OverseasMetroIndex.parseJson(it) }
+                ?.let { OverseasMetroIndex.parseJson(it, normalizeLines = true) }
             loading = false
             if (parsed != null && parsed.stationCount > 0) {
                 index = parsed
@@ -245,6 +245,12 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
                         val entering = intent.getBooleanExtra(LocationManager.KEY_PROXIMITY_ENTERING, true)
                         val st = intent.getStringExtra(EXTRA_ST_NAME).orEmpty()
                         if (!entering && st.isNotEmpty() && st == domesticAnchorStation) {
+                            // 乘车中驶离本站同样会穿出这个 300m 圈：那不是「离站」，是车开了。
+                            // 以前这里直接撤岛 + 清空追踪，表现为每出一站岛就消失、停到下一站才重新弹出
+                            if (isDomesticRiding()) {
+                                hookCtx?.log(Log.INFO, "$TAG: 乘车中驶出锚点围栏，忽略离站 station=$st")
+                                return
+                            }
                             clearDomesticAnchor(c.getSystemService(LocationManager::class.java))
                             sendMetroEvent(c, active = false, cityId = "", cityName = "", station = st, lines = "", color = "", items = "")
                             hookCtx?.log(Log.INFO, "$TAG: 国内锚点围栏触发离站 station=$st")
@@ -534,7 +540,9 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         city: String,
         riding: Boolean,
     ) {
-        clearDomesticAnchor(lm)
+        // 乘车中换站（SystemUI 每换一站都会回传锚点）：只换锚点，不清追踪状态，
+        // 否则状态机丢了「正在乘车」，要等下一次低速停站才接得上
+        clearDomesticAnchor(lm, resetTracker = !riding)
         domesticAnchorStation = station
         domesticAnchorLines = lines
         domesticAnchorColor = color
@@ -542,10 +550,15 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         domesticAnchorCity = city
         domesticAnchorRiding = riding
         // 同步锚定国内轨道走廊状态机（优先匹配离线站点表，实现精准走廊跟随与沿途报站）
-        domesticIndex?.findStationByName(city, station)?.let { matched ->
+        val matched = domesticIndex?.findStationByName(city, station)
+        if (matched != null) {
             domesticTracker?.syncStation(matched, riding = riding)
+        } else {
+            hookCtx?.log(Log.INFO, "$TAG: 进站站名未匹配到离线站点表 city=$city station=$station")
         }
         startActiveTracking(c)
+        // 乘车中不再锁离站围栏：车一开就会穿出 300m 圈（见上面接收器里的说明）
+        if (riding) return
         val token = Binder.clearCallingIdentity()
         val loc = try {
             runCatching { lm?.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) }.getOrNull()
@@ -686,7 +699,11 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         }
     }
 
-    private fun clearDomesticAnchor(lm: LocationManager?) {
+    private fun isDomesticRiding(): Boolean =
+        domesticAnchorRiding || domesticTracker?.isInRideMode == true ||
+            domesticTracker?.isRiding(SystemClock.elapsedRealtime()) == true
+
+    private fun clearDomesticAnchor(lm: LocationManager?, resetTracker: Boolean = true) {
         val pi = domesticExitIntent
         domesticExitIntent = null
         domesticAnchorStation = ""
@@ -697,7 +714,7 @@ internal object TransitOverseasGeoFeature : Feature(Catalog.require(Catalog.TRAN
         domesticAnchorRiding = false
         domesticAnchorLat = Double.NaN
         domesticAnchorLon = Double.NaN
-        domesticTracker?.reset()
+        if (resetTracker) domesticTracker?.reset()
         if (pi != null) {
             val token = Binder.clearCallingIdentity()
             try {
