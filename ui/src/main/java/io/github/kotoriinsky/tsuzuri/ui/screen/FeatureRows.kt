@@ -9,6 +9,7 @@ import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.CopyDirect
 import io.github.kotoriinsky.tsuzuri.core.FeatureSpec
 import io.github.kotoriinsky.tsuzuri.core.Keys
+import io.github.kotoriinsky.tsuzuri.core.LockscreenTweaks
 import io.github.kotoriinsky.tsuzuri.core.Maturity
 import io.github.kotoriinsky.tsuzuri.core.OnnxOcr
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
@@ -300,6 +301,7 @@ private fun PrefRowContent(
                             previewPackage = "com.taobao.taobao",
                         ),
                     )
+                    Keys.pref(LockscreenTweaks.KEY, LockscreenTweaks.PREF_FOD_ICON) -> onNavigate(Dest.FodIcon(spec))
                     else -> onNavigate(Dest.PasscodeRules(spec))
                 }
             }) else null,
