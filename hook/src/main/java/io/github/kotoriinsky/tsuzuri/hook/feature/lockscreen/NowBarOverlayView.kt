@@ -797,7 +797,7 @@ internal class NowBarOverlayView(
         val localX = rawX - loc[0]
         val localY = rawY - loc[1]
         if (isInsideRect(activeCardRect, localX, localY, dp(6f))) return true
-        if (cards.size > 1 && isInsideRect(stack1Rect, localX, localY, dp(4f))) return true
+        if (isInStackPeek(localX, localY)) return true
         return false
     }
 
@@ -836,8 +836,18 @@ internal class NowBarOverlayView(
         if (cards.size <= 1 || activeCardRect.isEmpty) return false
         return localX >= activeCardRect.left &&
             localX <= activeCardRect.right &&
-            localY >= activeCardRect.bottom - dp(16f) &&
-            localY <= activeCardRect.bottom + dp(8f)
+            localY >= activeCardRect.bottom - dp(9f) &&
+            localY <= activeCardRect.bottom + dp(10f)
+    }
+
+    /** 叠边露出区：只算胶囊上沿以上，向上放宽到 18dp，避免 5.5dp 露边几乎点不中。 */
+    private fun isInStackPeek(localX: Float, localY: Float): Boolean {
+        if (cards.size <= 1 || stack1Rect.isEmpty || activeCardRect.isEmpty) return false
+        val top = (if (cards.size >= 3 && !stack2Rect.isEmpty) stack2Rect.top else stack1Rect.top) - dp(12f)
+        return localX >= stack1Rect.left - dp(6f) &&
+            localX <= stack1Rect.right + dp(6f) &&
+            localY >= top &&
+            localY < activeCardRect.top
     }
 
     private fun scrubToLocalX(localX: Float) {
@@ -899,9 +909,10 @@ internal class NowBarOverlayView(
                 longPressTriggered = false
                 main.removeCallbacks(longPressExpandRunnable)
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
-                gestureStartedInStackPeek = !gestureStartedInCard &&
-                    cards.size > 1 &&
-                    isInsideRect(stack1Rect, ev.x, ev.y, dp(6f))
+                gestureStartedInStackPeek = !gestureStartedInCard && isInStackPeek(ev.x, ev.y)
+                if (gestureStartedInCard || gestureStartedInStackPeek) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
                 if (gestureStartedInCard) {
                     obtainVelocityTracker(ev)
                     if (isInBottomScrubZone(ev.x, ev.y)) {
@@ -1015,9 +1026,10 @@ internal class NowBarOverlayView(
                 longPressTriggered = false
                 main.removeCallbacks(longPressExpandRunnable)
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
-                gestureStartedInStackPeek = !gestureStartedInCard &&
-                    cards.size > 1 &&
-                    isInsideRect(stack1Rect, ev.x, ev.y, dp(6f))
+                gestureStartedInStackPeek = !gestureStartedInCard && isInStackPeek(ev.x, ev.y)
+                if (gestureStartedInCard || gestureStartedInStackPeek) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
                 if (gestureStartedInCard) {
                     obtainVelocityTracker(ev)
                     if (isInBottomScrubZone(ev.x, ev.y)) {
@@ -2875,7 +2887,14 @@ internal class NowBarOverlayView(
         private var currentEffDark: Float = 1f
         private var currentDoze: Float = 0f
 
-        private val backdropView: View = View(context).apply {
+        // 材质底板只跟随外壳尺寸，绝不参与 WRAP_CONTENT 测量：
+        // 原生 View 在 AT_MOST 下会取满可用高度，全屏列表（ScrollView fillViewport）里
+        // 第一张卡会因此被撑成整屏，后面的卡全被挤出视口。
+        private val backdropView: View = object : View(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                setMeasuredDimension(exactOrZero(widthMeasureSpec), exactOrZero(heightMeasureSpec))
+            }
+        }.apply {
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
@@ -2898,6 +2917,22 @@ internal class NowBarOverlayView(
             }
             clipToOutline = true
             addView(backdropView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+
+        private fun exactOrZero(spec: Int): Int =
+            if (MeasureSpec.getMode(spec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(spec) else 0
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            // 外壳高度由内容决定后，再把底板精确铺满外壳
+            val mw = measuredWidth
+            val mh = measuredHeight
+            if (backdropView.measuredWidth != mw || backdropView.measuredHeight != mh) {
+                backdropView.measure(
+                    MeasureSpec.makeMeasureSpec(mw, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(mh, MeasureSpec.EXACTLY),
+                )
+            }
         }
 
         fun setCornerRadius(radiusPx: Float) {
