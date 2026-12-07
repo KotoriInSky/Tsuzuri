@@ -2474,6 +2474,7 @@ internal class NowBarOverlayView(
             b.setImageDrawable(null)
             b.isEnabled = false
         }
+        NativeMediaPlayerCompat.applyActionScaleTypes(h, context)
 
         // 进度：原生 HyperProgressSeekBar 是 SeekBar 子类，直接用公开接口
         val sb = h.seekBar

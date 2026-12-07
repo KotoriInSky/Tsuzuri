@@ -83,6 +83,13 @@ internal object NativeMediaPlayerCompat {
             customActions = listOfNotNull(find("action0"), find("action4")),
         )
 
+        // 原生 MiuiMediaNotificationControllerImpl.updateLayout：
+        // album_art 套 miui_media_session_album_normal，整卡套 miui_media_session_normal。
+        // 布局 XML 本身几乎不带约束，不套这两步所有子视图会叠在左上角——套不上就整体放弃。
+        val albumView = holder.albumView ?: return null
+        if (!applyConstraintSet(context, "miui_media_session_album_normal", albumView)) return null
+        if (!applyConstraintSet(context, "miui_media_session_normal", root)) return null
+
         // 与原生一致：整体跟随语言方向，进度条固定从左到右
         root.layoutDirection = View.LAYOUT_DIRECTION_LOCALE
         holder.seekBar?.layoutDirection = View.LAYOUT_DIRECTION_LTR
@@ -119,6 +126,8 @@ internal object NativeMediaPlayerCompat {
         val isDark = nightNow || forceDark
         val colorCtx = if (forceDark) darkContext(context) else context
 
+        style(context, "Miui.Notification.Media.Title")?.let { holder.title.setTextAppearance(it) }
+        style(context, "Miui.Notification.Media.Artist")?.let { holder.artist?.setTextAppearance(it) }
         color(colorCtx, "media_primary_text")?.let { holder.title.setTextColor(it) }
         color(colorCtx, "media_secondary_text")?.let { holder.artist?.setTextColor(it) }
         color(colorCtx, "media_duration_time_font_color")?.let { c ->
@@ -142,6 +151,41 @@ internal object NativeMediaPlayerCompat {
                 callIntSetter(sb, "setBackgroundPrimaryDisableColor", it)
             }
         }
+    }
+
+    /**
+     * 原生 updateLayout 末段：图标小于 `media_action_width - 2 × media_action_padding_horizontal`
+     * 时居中原尺寸显示，否则等比缩放。需在按钮图标设置完之后调用。
+     */
+    fun applyActionScaleTypes(holder: Holder, context: Context) {
+        val res = context.resources
+        val wId = res.getIdentifier("media_action_width", "dimen", PKG)
+        val pId = res.getIdentifier("media_action_padding_horizontal", "dimen", PKG)
+        if (wId == 0 || pId == 0) return
+        val limit = runCatching { res.getDimensionPixelSize(wId) - res.getDimensionPixelSize(pId) * 2 }.getOrNull() ?: return
+        for (b in holder.actionButtons) {
+            val bottom = b.drawable?.bounds?.bottom ?: 0
+            b.scaleType = if (bottom < limit) ImageView.ScaleType.CENTER else ImageView.ScaleType.FIT_CENTER
+        }
+    }
+
+    /** 反射调用宿主内置的 androidx ConstraintSet（模块本身不打包 constraintlayout）。 */
+    private fun applyConstraintSet(context: Context, xmlName: String, target: View): Boolean = runCatching {
+        val xmlId = context.resources.getIdentifier(xmlName, "xml", PKG)
+        if (xmlId == 0) return false
+        val cl = target.javaClass.classLoader ?: context.classLoader
+        val setCls = Class.forName("androidx.constraintlayout.widget.ConstraintSet", true, cl)
+        val layoutCls = Class.forName("androidx.constraintlayout.widget.ConstraintLayout", true, cl)
+        if (!layoutCls.isInstance(target)) return false
+        val set = setCls.getDeclaredConstructor().newInstance()
+        setCls.getMethod("load", Context::class.java, Int::class.javaPrimitiveType).invoke(set, context, xmlId)
+        setCls.getMethod("applyTo", layoutCls).invoke(set, target)
+        true
+    }.getOrDefault(false)
+
+    private fun style(context: Context, name: String): Int? {
+        val id = context.resources.getIdentifier(name, "style", PKG)
+        return if (id != 0) id else null
     }
 
     private fun darkContext(context: Context): Context = runCatching {
