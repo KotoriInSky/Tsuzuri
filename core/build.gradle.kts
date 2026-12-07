@@ -15,5 +15,7 @@ dependencies {
 tasks.test {
     // ExpressBadgeTest 核对浏览器预览里嵌的几何规格：只改预览时也要重跑
     inputs.file(rootProject.file("docs/artwork/express-badges/preview.html"))
+    // RideTrackerTest / RideDemoTest 直接读真实停站序列：数据重新生成后要重跑
+    inputs.file(rootProject.file("app/src/main/assets/transit/metro_sequences.json"))
     useJUnitPlatform()
 }

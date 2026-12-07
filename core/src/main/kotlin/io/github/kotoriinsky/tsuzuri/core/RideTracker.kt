@@ -1,0 +1,245 @@
+package io.github.kotoriinsky.tsuzuri.core
+
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * 乘车中的站序匹配（docs/109 §5.3 / §5.4）：把报站和停站事件对到 OSM 停站序列上，
+ * 决定接不接受一个报站、当前在哪站、下一站是哪站、往哪个方向。
+ *
+ * 状态是一组候选「(序列, 已确认位置, 推算位置)」：
+ * - 报站 → 在候选的序列里往前找这一站；找到就收窄候选，找不到就当误报（可自我纠正）
+ * - 停站（加速度检测）→ 每个候选推算到自己序列的下一站；快车与普通车在这里自然分开
+ * - 显示只在所有候选一致时给出下一站；不一致退回「开往 X」或环线方向
+ *
+ * 纯函数状态机，时间都由调用方给（毫秒，单调递增即可）。
+ */
+class RideTracker(
+    private val routes: MetroRoutes,
+    private val cfg: Config = Config(),
+) {
+
+    data class Config(
+        /** 报站允许比推算位置多跳几站（漏报 / 停站漏检）。 */
+        val maxSkip: Int = 2,
+        /**
+         * 两次确认站之间的直线速度上限。机场快线站间 50 km 以上、平均可达 30+ m/s
+         * （成都 18 号线快车、上海 16 号线直达车），所以只拦明显离谱的跳站；
+         * 回跳这类误报靠站序拦。
+         */
+        val maxSpeedMps: Double = 40.0,
+        /** 距离太短时不做速度判断，站点坐标本身有几十米误差。 */
+        val minSpeedCheckDistM: Double = 1500.0,
+        /** 被拒的站再报几次就改为接受。 */
+        val pendingRepeat: Int = 2,
+        /** 被拒的站隔这么久还在报，就改为接受。 */
+        val pendingMs: Long = 90_000L,
+    )
+
+    enum class Verdict {
+        /** 第一站，建立候选。 */
+        START,
+        /** 报站与停站推算一致。 */
+        CONFIRM,
+        /** 报站在序列前方（漏报 / 漏检），接受。 */
+        ACCEPT,
+        /** 与当前站相同，忽略。 */
+        SAME,
+        /** 不在任何候选的前方：回跳、跨线误报。 */
+        REJECT_ORDER,
+        /** 两站距离 / 间隔时间不合理。 */
+        REJECT_SPEED,
+        /** 被拒的站反复出现，改为以它重新起算。 */
+        RESET,
+        /** 序列里没有这一站：只显示站名，不做推算。 */
+        UNKNOWN,
+    }
+
+    data class Display(
+        val current: String,
+        /** 当前站来自停站推算，还没有报站确认。 */
+        val predicted: Boolean,
+        /** 列车在站内（停站中 / 刚报到还没开）。 */
+        val atStation: Boolean,
+        val next: String?,
+        val heading: String?,
+        val candidates: Int,
+    ) {
+        fun text(): String {
+            val parts = ArrayList<String>()
+            parts += if (atStation) "到站 $current" else "已过 $current"
+            if (next != null) parts += "下一站 $next" else if (heading != null) parts += heading
+            return parts.joinToString(" · ")
+        }
+    }
+
+    private data class Cand(val seq: Int, val confirmed: Int, val pos: Int)
+
+    private var cands: List<Cand> = emptyList()
+    private var current = ""
+    private var confirmedStop: MetroRoutes.Stop? = null
+    private var confirmedAt = 0L
+    private var confirmedCount = 0
+    private var atStation = true
+    /** 收到过停站检测事件：此后「在站 / 行驶」只由检测决定，报站不再改它（报站约晚 1 分钟）。 */
+    private var detectorSeen = false
+    private var pendingKey = ""
+    private var pendingFirst = 0L
+    private var pendingCount = 0
+
+    val active: Boolean get() = current.isNotEmpty()
+
+    fun reset() {
+        cands = emptyList()
+        current = ""
+        confirmedStop = null
+        confirmedAt = 0L
+        confirmedCount = 0
+        atStation = true
+        detectorSeen = false
+        clearPending()
+    }
+
+    fun onStation(name: String, t: Long, city: String = ""): Verdict {
+        val key = MetroRoutes.norm(name)
+        if (key.isEmpty()) return Verdict.SAME
+        if (!active) return start(name, t, city)
+        // 已确认的站再报一次（小爱重复推送 / 迟到的同站）：忽略
+        if (key == confirmedStop?.key || key == MetroRoutes.norm(current) && cands.all { it.pos == it.confirmed }) {
+            return Verdict.SAME
+        }
+
+        // 在「已确认之后 … 推算位置 + maxSkip」里找这一站。
+        // 报站落在推算位置之前（小爱迟到约 1 分钟）：只前移已确认位置，不回退推算
+        data class Hit(val cand: Cand, val skip: Int, val exact: Boolean)
+        val hits = cands.mapNotNull { c ->
+            (c.confirmed + 1..c.pos + cfg.maxSkip).firstOrNull { i -> seqAt(c.seq, i)?.key == key }?.let { i ->
+                Hit(Cand(c.seq, i, maxOf(i, c.pos)), skip = maxOf(0, i - c.pos), exact = i <= c.pos && c.pos != c.confirmed)
+            }
+        }
+        if (hits.isEmpty()) return reject(name, t, city, Verdict.REJECT_ORDER)
+        // 有停站检测时，优先保留不需要「漏一站」就能解释的候选：快车与普通车在这里分开。
+        // 没有检测时漏报和快车无法区分，全部保留（下一站显示会因此退回「开往」）
+        val minSkip = hits.minOf { it.skip }
+        val kept = if (detectorSeen) hits.filter { it.skip == minSkip } else hits
+
+        val stop = seqAt(kept.first().cand.seq, kept.first().cand.confirmed)
+        if (stop != null && tooFast(stop, t)) return reject(name, t, city, Verdict.REJECT_SPEED)
+
+        cands = kept.map { it.cand }.distinct()
+        confirm(name, stop, t)
+        return if (kept.any { it.exact }) Verdict.CONFIRM else Verdict.ACCEPT
+    }
+
+    /** 加速度检测到停站：每个候选推算到自己序列的下一站。返回推算出的站（候选一致时）。 */
+    fun onStop(t: Long): String? {
+        if (!active) return null
+        detectorSeen = true
+        if (atStation) return null
+        atStation = true
+        if (cands.isEmpty()) return null
+        cands = cands.map { c -> if (seqAt(c.seq, c.pos + 1) != null) c.copy(pos = c.pos + 1) else c }.distinct()
+        return cands.map { seqAt(it.seq, it.pos)!!.name }.distinct().singleOrNull()
+    }
+
+    /** 列车开动。 */
+    fun onDepart(t: Long) {
+        if (!active) return
+        detectorSeen = true
+        atStation = false
+    }
+
+    fun display(): Display {
+        if (cands.isEmpty()) return Display(current, false, atStation, null, null, 0)
+        val here = cands.map { seqAt(it.seq, it.pos)!!.name }.distinct()
+        val predicted = cands.any { it.pos != it.confirmed }
+        val shown = if (here.size == 1) here.single() else current
+        // 到站状态看「下一站」要从当前位置再往后一站；行驶中的下一站就是推算位置的下一站
+        val nexts = cands.map { seqAt(it.seq, it.pos + 1)?.name }
+        val next = nexts.distinct().singleOrNull()?.takeIf { here.size == 1 }
+        val headings = cands.map { routes.sequences[it.seq].heading }.distinct().sorted()
+        val heading = when {
+            headings.size == 1 && (confirmedCount >= 2 || isOneWay()) -> headings.single()
+            headings.size == 2 && confirmedCount >= 2 && cands.none { routes.sequences[it.seq].loop } ->
+                headings[0] + " / " + headings[1].removePrefix("开往 ")
+            else -> null
+        }
+        return Display(shown, predicted && here.size == 1, atStation, next, heading, cands.size)
+    }
+
+    /** 只有一个方向可走（例如在终点站上车）。 */
+    private fun isOneWay(): Boolean = cands.all { seqAt(it.seq, it.pos + 1) != null } &&
+        cands.map { routes.sequences[it.seq].heading }.distinct().size == 1
+
+    private fun start(name: String, t: Long, city: String): Verdict {
+        val hits = routes.find(name, city)
+        cands = hits.mapNotNull { (si, pi) ->
+            val seq = routes.sequences[si]
+            // 终点站不能作为「乘车中」的起点方向（除非环线）
+            if (!seq.loop && pi == seq.stops.lastIndex) null else Cand(si, pi, pi)
+        }.ifEmpty { hits.map { (si, pi) -> Cand(si, pi, pi) } }
+        val stop = cands.firstOrNull()?.let { seqAt(it.seq, it.pos) }
+        confirmedCount = 0
+        confirm(name, stop, t)
+        atStation = true
+        return if (cands.isEmpty()) Verdict.UNKNOWN else Verdict.START
+    }
+
+    private fun confirm(name: String, stop: MetroRoutes.Stop?, t: Long) {
+        val ahead = cands.map { seqAt(it.seq, it.pos)?.name }.distinct().singleOrNull()
+        val behindPrediction = cands.isNotEmpty() && cands.all { it.pos > it.confirmed }
+        current = (if (behindPrediction) ahead else null) ?: stop?.name ?: name
+        confirmedStop = stop
+        confirmedAt = t
+        confirmedCount++
+        // 有停站检测时「在站 / 行驶」只听检测的；没有检测时报站即视为到站
+        if (!detectorSeen) atStation = true
+        clearPending()
+    }
+
+    private fun reject(name: String, t: Long, city: String, why: Verdict): Verdict {
+        val key = MetroRoutes.norm(name)
+        if (key == pendingKey) {
+            pendingCount++
+        } else {
+            pendingKey = key
+            pendingFirst = t
+            pendingCount = 1
+        }
+        if (pendingCount >= cfg.pendingRepeat || (pendingCount > 1 && t - pendingFirst >= cfg.pendingMs)) {
+            start(name, t, city)
+            return Verdict.RESET
+        }
+        return why
+    }
+
+    private fun clearPending() {
+        pendingKey = ""
+        pendingFirst = 0L
+        pendingCount = 0
+    }
+
+    private fun tooFast(stop: MetroRoutes.Stop, t: Long): Boolean {
+        val from = confirmedStop ?: return false
+        val d = distanceM(from.lat, from.lon, stop.lat, stop.lon)
+        if (d < cfg.minSpeedCheckDistM) return false
+        val dt = (t - confirmedAt).coerceAtLeast(1L) / 1000.0
+        return d / dt > cfg.maxSpeedMps
+    }
+
+    private fun seqAt(seq: Int, i: Int): MetroRoutes.Stop? = routes.sequences[seq].at(i)
+
+    companion object {
+        fun distanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+            val r = 6_371_000.0
+            val p1 = Math.toRadians(lat1)
+            val p2 = Math.toRadians(lat2)
+            val dp = p2 - p1
+            val dl = Math.toRadians(lon2 - lon1)
+            val a = sin(dp / 2) * sin(dp / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2)
+            return 2 * r * asin(sqrt(a))
+        }
+    }
+}
