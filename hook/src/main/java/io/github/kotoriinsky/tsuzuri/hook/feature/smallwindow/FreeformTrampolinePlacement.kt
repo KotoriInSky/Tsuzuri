@@ -8,6 +8,7 @@ import android.os.HandlerThread
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Prefs
+import io.github.kotoriinsky.tsuzuri.core.geometry.FreeformTrampoline
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
@@ -86,8 +87,8 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
     private const val DESKTOP_UTILS = "android.util.MiuiDesktopModeUtils"
     private const val WINDOWING_MODE_FREEFORM = 5
 
-    /** 来源小窗「刚开」的上限。真机跳板链在 0.1~0.2 秒内完成，3 秒留足余量。 */
-    private const val YOUNG_MS = 3_000L
+    /** 来源小窗「刚开」的上限，见 [FreeformTrampoline.YOUNG_MS]。 */
+    private const val YOUNG_MS = FreeformTrampoline.YOUNG_MS
 
     /** 兜底：首帧信号没接上时，0.7 秒后新页面一定已经盖住跳板了。 */
     private const val CLEANUP_DELAY_MS = 700L
@@ -221,9 +222,17 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
         if (m.getWindowingMode.invoke(sourceTask) != WINDOWING_MODE_FREEFORM) return
         if (m.packageName.get(source) != startPackage) return
 
-        val root = m.getRootActivity.invoke(sourceTask) ?: return
-        val age = System.currentTimeMillis() - m.createTime.getLong(root)
-        if (age !in 0..YOUNG_MS) return
+        // 开窗时刻取任务最底下的 Activity（含已 finish 的）：微信支付的 WXPayEntryActivity
+        // 先 finish 再起下一页，getRootActivity() 只看未 finish 的，会返回 null（见 FreeformTrampoline）
+        val bottom = runCatching { m.getBottomMost?.invoke(sourceTask) }.getOrNull()
+        val root = if (bottom == null) m.getRootActivity.invoke(sourceTask) else null
+        val openedAt = FreeformTrampoline.openedAtMs(
+            bottomMostCreatedMs = bottom?.let { m.createTime.getLong(it) },
+            rootCreatedMs = root?.let { m.createTime.getLong(it) },
+        ) ?: return
+        val now = System.currentTimeMillis()
+        if (!FreeformTrampoline.isYoung(openedAt, now)) return
+        val age = now - openedAt
 
         // 不论 bounds 要不要改都排一次清理：第二跳（Scheme → 付款码）MIUI 自己就沿用了位置，
         // 但留在底下的正是那个会露黑底的 Scheme 跳板
@@ -314,6 +323,7 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
                 createTime = findField(activityRecord, "createTime"),
                 getWindowingMode = findMethod(task, "getWindowingMode"),
                 getRootActivity = findMethod(task, "getRootActivity"),
+                getBottomMost = runCatching { findMethod(task, "getBottomMostActivity") }.getOrNull(),
                 getBounds = findMethod(task, "getBounds"),
                 getRootTaskId = findMethod(task, "getRootTaskId"),
                 getTopNonFinishing = findMethod(task, "getTopNonFinishingActivity"),
@@ -385,6 +395,7 @@ internal object FreeformTrampolinePlacement : Feature(Catalog.require(Catalog.CO
         val createTime: Field,
         val getWindowingMode: Method,
         val getRootActivity: Method,
+        val getBottomMost: Method?,
         val getBounds: Method,
         val getRootTaskId: Method,
         val getTopNonFinishing: Method,
