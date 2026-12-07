@@ -29,9 +29,11 @@ import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import io.github.kotoriinsky.tsuzuri.core.LockscreenNowBar
 import io.github.kotoriinsky.tsuzuri.core.geometry.FingerSensor
@@ -40,6 +42,7 @@ import io.github.kotoriinsky.tsuzuri.core.geometry.LockscreenNowBarGeometry
 import io.github.kotoriinsky.tsuzuri.core.geometry.LockscreenNowBarLayout
 import io.github.kotoriinsky.tsuzuri.core.geometry.ShortcutMetrics
 import io.github.kotoriinsky.tsuzuri.hook.compat.LockscreenCompat
+import io.github.kotoriinsky.tsuzuri.hook.compat.NativeMediaPlayerCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -2104,6 +2107,11 @@ internal class NowBarOverlayView(
             elevation = dp(5f)
         }
 
+        // 优先直接复用 SystemUI 原生媒体卡布局；宿主里取不到时才退回下面的自绘版本
+        if (bindNativeMediaPlayer(shell, card, cardRadius, targetCardW)) {
+            return shell
+        }
+
         // 柔光专辑主色叠层（对标 HyperOS 4 media_bg，浅深色自适应不遮挡字色）
         val tintTopAlpha = if (effDark > 0.5f) 0x26 else 0x16
         val tintBottomAlpha = if (effDark > 0.5f) 0x10 else 0x06
@@ -2406,6 +2414,146 @@ internal class NowBarOverlayView(
     /**
      * 为全屏通知中心内的单张通知卡接入 MiuiX 点按微缩与左右横滑消除（绝不抢 ScrollView 纵向滚动）。
      */
+    /**
+     * 把 [card] 绑定进原生 `miui_media_session`（对照 `MiuiMediaViewControllerImpl.bindMediaData`）。
+     * 返回 false 表示宿主布局不可用，调用方需继续走自绘。
+     */
+    private fun bindNativeMediaPlayer(
+        shell: MiuiCardShellView,
+        card: NowBarCard,
+        cardRadius: Float,
+        targetCardW: Int,
+    ): Boolean {
+        val h = NativeMediaPlayerCompat.inflate(context, shell)
+        if (h == null) {
+            android.util.Log.w("FP-NowBar", "原生媒体卡 miui_media_session 不可用，退回自绘")
+            return false
+        }
+
+        // 点卡片空白处交给外壳手势（解锁打开播放器），原生根布局不抢点击
+        h.root.setOnClickListener(null)
+        h.root.isClickable = false
+
+        // 封面：无封面时与原生一致退回应用图标
+        val art = card.icon ?: card.appBadgeIcon
+        if (art != null) h.albumImage.setImageBitmap(art) else h.albumImage.setImageDrawable(null)
+        h.appIcon?.let { iv ->
+            if (card.appBadgeIcon != null && card.icon != null) {
+                iv.setImageBitmap(card.appBadgeIcon)
+                iv.visibility = View.VISIBLE
+            } else {
+                iv.visibility = View.GONE
+            }
+        }
+        h.title.text = card.title.ifBlank { card.sourceAppName }
+        h.artist?.text = card.subtitle
+        // 输出设备切换依赖原生 MediaOutput 链路，锁屏实时窗里不提供
+        h.seamless?.visibility = View.GONE
+
+        // 按钮：action1 上一首 / action2 播放暂停 / action3 下一首，图标取宿主原生资源
+        fun bindAction(btn: ImageButton?, act: NowBarAction?, drawableName: String) {
+            btn ?: return
+            if (act == null) {
+                btn.setImageDrawable(null)
+                btn.isEnabled = false
+                btn.setOnClickListener(null)
+                return
+            }
+            btn.setImageDrawable(NativeMediaPlayerCompat.drawable(context, drawableName))
+            btn.isEnabled = true
+            btn.setOnClickListener { act.onClick.invoke() }
+        }
+        bindAction(h.prev, card.actions.firstOrNull { it.iconKind == NowBarIconKind.PREV }, "ic_media_prev")
+        bindAction(
+            h.playPause,
+            card.actions.firstOrNull { it.iconKind == NowBarIconKind.PLAY || it.iconKind == NowBarIconKind.PAUSE },
+            if (card.isPlaying) "ic_media_pause_animation" else "ic_media_play_animation",
+        )
+        bindAction(h.next, card.actions.firstOrNull { it.iconKind == NowBarIconKind.NEXT }, "ic_media_next")
+        for (b in h.customActions) {
+            b.setImageDrawable(null)
+            b.isEnabled = false
+        }
+
+        // 进度：原生 HyperProgressSeekBar 是 SeekBar 子类，直接用公开接口
+        val sb = h.seekBar
+        if (sb != null && card.durationMs > 0L) {
+            fun livePositionMs(): Long {
+                val base = card.positionMs.coerceAtLeast(0L)
+                if (!card.isPlaying || card.positionUpdateTimeMs <= 0L) {
+                    return base.coerceIn(0L, card.durationMs)
+                }
+                val dt = (SystemClock.elapsedRealtime() - card.positionUpdateTimeMs).coerceAtLeast(0L)
+                return (base + (dt * card.playbackSpeed).toLong()).coerceIn(0L, card.durationMs)
+            }
+            var tracking = false
+            val durationInt = card.durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            sb.max = durationInt
+            sb.progress = livePositionMs().toInt()
+            sb.isEnabled = card.onSeekTo != null
+            h.elapsed?.text = formatDuration(livePositionMs())
+            h.total?.text = formatDuration(card.durationMs)
+            sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                    if (fromUser) h.elapsed?.text = formatDuration(progress.toLong())
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar) {
+                    tracking = true
+                }
+
+                override fun onStopTrackingTouch(seekBar: SeekBar) {
+                    tracking = false
+                    card.onSeekTo?.invoke(seekBar.progress.toLong().coerceIn(0L, card.durationMs))
+                }
+            })
+            if (card.isPlaying) {
+                mediaProgressUpdater = {
+                    if (!tracking) {
+                        val posNow = livePositionMs()
+                        sb.progress = posNow.toInt()
+                        h.elapsed?.text = formatDuration(posNow)
+                    }
+                }
+                main.postDelayed(mediaProgressTicker, 1000L)
+            }
+        } else if (sb != null) {
+            // 与原生 MiuiSeekBarRenderStateApplier 一致：无时长时禁用并归零
+            sb.isEnabled = false
+            sb.progress = 0
+            h.elapsed?.text = ""
+            h.total?.text = ""
+        }
+
+        NativeMediaPlayerCompat.applyForegroundColors(
+            holder = h,
+            context = context,
+            forceDark = config.material == LockscreenNowBar.MATERIAL_GLASS,
+        )
+
+        shell.addView(h.root, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        attachNotificationCardGestures(
+            shell = shell,
+            card = card,
+            allowSwipeDismiss = false,
+            onTapOverride = null,
+        )
+        shell.updateSurface(
+            material = config.material,
+            darkProgress = systemDarkProgress,
+            doze = dozeAmount,
+            fullReset = true,
+            shadowAlphaScale = 0.85f,
+            nativeColor1 = nativeBlendColor1,
+            nativeMode1 = nativeBlendMode1,
+            nativeColor2 = nativeBlendColor2,
+            nativeMode2 = nativeBlendMode2,
+            nativeGlassParams = nativeGlassParams,
+        )
+        shell.updateSdfSize(targetCardW.toFloat(), dp(156f))
+        return true
+    }
+
     private fun attachNotificationCardGestures(
         shell: MiuiCardShellView,
         card: NowBarCard,
