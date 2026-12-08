@@ -51,6 +51,7 @@ object FreeformEnhance {
     const val DEFAULT_UNLOCK_NOTIF_FREEFORM = true
     const val DEFAULT_FOLLOW_FAN_PLACEMENT = true
     const val DEFAULT_SMOOTH_ISLAND_ANIM = true
+    const val DEFAULT_LIGHT_OPEN = true
 
     /** 永不应因「即用即走」被移除的系统核心包。 */
     val PROTECTED_PACKAGES: Set<String> = setOf(
@@ -138,6 +139,8 @@ object FreeformEnhance {
         val scope = prefs.rawString(Keys.pref(f, PREF_EPHEMERAL_SCOPE), DEFAULT_EPHEMERAL_SCOPE)
             .takeIf { it == SCOPE_TEMP_ONLY || it == SCOPE_ALL }
             ?: DEFAULT_EPHEMERAL_SCOPE
+        // 轻量打开是一个开关：关掉 = 所有场景都不走小窗；各场景键保留（不暴露），沿用已存的值
+        val lightOpen = prefs.rawBoolean(Keys.pref(f, PREF_LIGHT_OPEN), DEFAULT_LIGHT_OPEN)
         return Config(
             ephemeralRecents = prefs.rawBoolean(Keys.pref(f, PREF_EPHEMERAL), DEFAULT_EPHEMERAL),
             ephemeralScope = scope,
@@ -153,32 +156,32 @@ object FreeformEnhance {
                 Keys.pref(f, PREF_SWAP_TO_MINI),
                 DEFAULT_SWAP_TO_MINI,
             ),
-            jumpToSettings = prefs.rawBoolean(
+            jumpToSettings = lightOpen && prefs.rawBoolean(
                 Keys.pref(f, PREF_JUMP_TO_SETTINGS),
                 DEFAULT_JUMP_TO_SETTINGS,
             ),
-            jumpTextSearch = prefs.rawBoolean(
+            jumpTextSearch = lightOpen && prefs.rawBoolean(
                 Keys.pref(f, PREF_JUMP_TEXT_SEARCH),
                 DEFAULT_JUMP_TEXT_SEARCH,
             ),
-            jumpInGame = prefs.rawBoolean(
+            jumpInGame = lightOpen && prefs.rawBoolean(
                 Keys.pref(f, PREF_JUMP_IN_GAME),
                 DEFAULT_JUMP_IN_GAME,
             ),
-            jumpFromFreeform = prefs.rawBoolean(
+            jumpFromFreeform = lightOpen && prefs.rawBoolean(
                 Keys.pref(f, PREF_JUMP_FROM_FREEFORM),
                 DEFAULT_JUMP_FROM_FREEFORM,
             ),
-            jumpShare = prefs.rawBoolean(
+            jumpShare = lightOpen && prefs.rawBoolean(
                 Keys.pref(f, PREF_JUMP_SHARE),
                 DEFAULT_JUMP_SHARE,
             ),
-            jumpToThird = prefs.rawBoolean(
+            jumpToThird = lightOpen && prefs.rawBoolean(
                 Keys.pref(f, PREF_JUMP_TO_THIRD),
                 DEFAULT_JUMP_TO_THIRD,
             ),
             jumpBlocklist = prefs.rawStringSet(Keys.pref(f, PREF_JUMP_BLOCKLIST)),
-            unlockNotifFreeform = prefs.rawBoolean(
+            unlockNotifFreeform = lightOpen && prefs.rawBoolean(
                 Keys.pref(f, PREF_UNLOCK_NOTIF_FREEFORM),
                 DEFAULT_UNLOCK_NOTIF_FREEFORM,
             ),

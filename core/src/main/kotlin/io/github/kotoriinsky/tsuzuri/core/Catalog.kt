@@ -1164,12 +1164,13 @@ object Catalog {
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
             prefs = listOf(
-                // 轻量打开：照 Flyme 按「场景」给开关（docs/111）。场景开关与排除名单在
-                // freeform_light_open 组里（不暴露），由这一页的场景卡片统一编辑；键与 hook 不变。
-                PrefSpec.Screen(
+                // 轻量打开：一个开关（用户 2026-12-08）。各场景键仍在、不暴露（freeform_light_open 组），
+                // 开着时按已存的值生效（默认除「应用间跳转」外都开），关掉 = 全部不走小窗。
+                PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_LIGHT_OPEN),
                     labelKey = "pref.freeform_enhance.light_open",
                     hintKey = "pref.freeform_enhance.light_open.hint",
+                    default = FreeformEnhance.DEFAULT_LIGHT_OPEN,
                     group = "freeform_jump",
                 ),
                 PrefSpec.Toggle(
@@ -1218,7 +1219,7 @@ object Catalog {
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_BLOCKLIST),
                     labelKey = "pref.freeform_enhance.jump_blocklist",
                     hintKey = "pref.freeform_enhance.jump_blocklist.hint",
-                    group = "freeform_light_open",
+                    group = "freeform_jump",
                 ),
                 PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_UNLOCK_NOTIF_FREEFORM),
