@@ -646,6 +646,7 @@
     <!-- 小窗增强（freeform_enhance）：小窗跳转 + 即用即走 + 迷你小窗 Flyme 风格浮层与双击互换 -->
     <string name="feature_freeform_enhance_title">小窗增强</string>
     <string name="feature_freeform_enhance_summary">小窗跳转、即用即走与迷你窗手势</string>
+    <string name="pref_group_freeform_window">小窗显示</string>
     <string name="pref_group_freeform_jump">小窗跳转</string>
     <string name="pref_freeform_enhance_jump_to_settings">跳系统设置走小窗</string>
     <string name="pref_freeform_enhance_jump_text_search">网页搜索走小窗</string>
@@ -663,6 +664,8 @@
     <string name="pref_freeform_enhance_follow_fan_placement_hint">跳转、超级岛与通知下拉沿用底角摆放</string>
     <string name="pref_freeform_enhance_smooth_island_anim">超级岛下拉丝滑动画</string>
     <string name="pref_freeform_enhance_smooth_island_anim_hint">优化松手衔接与弹簧曲线，消除拉伸顿挫</string>
+    <string name="pref_freeform_enhance_native_width">与全屏同宽</string>
+    <string name="pref_freeform_enhance_native_width_hint">小窗内按全屏排版，只缩小显示</string>
     <string name="pref_group_freeform_close">轻量小窗</string>
     <string name="pref_group_freeform_mini">迷你小窗手势</string>
     <string name="pref_freeform_enhance_ephemeral">轻量小窗不进卡片</string>

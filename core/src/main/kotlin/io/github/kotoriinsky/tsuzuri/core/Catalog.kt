@@ -1164,6 +1164,14 @@ object Catalog {
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
             prefs = listOf(
+                // 默认关：改的是 MIUI 给小窗的逻辑尺寸，关掉 = 与未安装逐位一致（只影响之后新开的小窗）
+                PrefSpec.Toggle(
+                    key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_NATIVE_WIDTH),
+                    labelKey = "pref.freeform_enhance.native_width",
+                    hintKey = "pref.freeform_enhance.native_width.hint",
+                    default = FreeformEnhance.DEFAULT_NATIVE_WIDTH,
+                    group = "freeform_window",
+                ),
                 PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_TO_SETTINGS),
                     labelKey = "pref.freeform_enhance.jump_to_settings",

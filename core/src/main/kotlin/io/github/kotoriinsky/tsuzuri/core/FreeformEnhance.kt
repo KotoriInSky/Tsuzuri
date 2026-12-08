@@ -29,6 +29,7 @@ object FreeformEnhance {
     const val PREF_UNLOCK_NOTIF_FREEFORM = "unlock_notif_freeform"
     const val PREF_FOLLOW_FAN_PLACEMENT = "follow_fan_placement"
     const val PREF_SMOOTH_ISLAND_ANIM = "smooth_island_anim"
+    const val PREF_NATIVE_WIDTH = "native_width"
 
     /** 仅清除临时拉起的小窗（打开小窗前原本已在最近任务里运行的保留）。 */
     const val SCOPE_TEMP_ONLY = "temp_only"
@@ -50,6 +51,7 @@ object FreeformEnhance {
     const val DEFAULT_UNLOCK_NOTIF_FREEFORM = true
     const val DEFAULT_FOLLOW_FAN_PLACEMENT = true
     const val DEFAULT_SMOOTH_ISLAND_ANIM = true
+    const val DEFAULT_NATIVE_WIDTH = false
 
     /** 永不应因「即用即走」被移除的系统核心包。 */
     val PROTECTED_PACKAGES: Set<String> = setOf(
