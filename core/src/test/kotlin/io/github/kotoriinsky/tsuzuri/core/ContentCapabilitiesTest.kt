@@ -71,6 +71,8 @@ class ContentCapabilitiesTest {
         // 翻译 / 外部调用 / 按下截图 / 原图 不在推荐里
         val text = ContentCapabilities.onEnable(Prefs(MapStore(emptyMap())), Catalog.SCREEN_TEXT)
         assertFalse(text.getValue(Keys.pref(Catalog.SCREEN_TEXT, "translate")))
+        assertTrue(text.getValue(Keys.pref(Catalog.SCREEN_TEXT, "translate_card")))
+        assertTrue(text.getValue(Keys.pref(Catalog.SCREEN_TEXT, "edit_card")))
         assertFalse(text.getValue(Keys.pref(Catalog.SCREEN_TEXT, "external_trigger")))
         val image = ContentCapabilities.onEnable(Prefs(MapStore(emptyMap())), Catalog.SCREEN_IMAGE)
         assertFalse(image.getValue(Keys.pref(Catalog.SCREEN_IMAGE, "press_snapshot")))

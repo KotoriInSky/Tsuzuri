@@ -1411,6 +1411,8 @@ object Catalog {
             prefs = listOf(
                 PrefSpec.Toggle(key = p(SCREEN_TEXT, "app_compat"), labelKey = "pref.screen_text.app_compat", hintKey = "pref.screen_text.app_compat.hint", default = false, group = "portal"),
                 PrefSpec.Toggle(key = p(SCREEN_TEXT, "ocr"), labelKey = "pref.screen_text.ocr", hintKey = "pref.screen_text.ocr.hint", default = false, group = "portal"),
+                PrefSpec.Toggle(key = p(SCREEN_TEXT, "translate_card"), labelKey = "pref.screen_text.translate_card", hintKey = "pref.screen_text.translate_card.hint", default = false, group = "portal"),
+                PrefSpec.Toggle(key = p(SCREEN_TEXT, "edit_card"), labelKey = "pref.screen_text.edit_card", hintKey = "pref.screen_text.edit_card.hint", default = false, group = "portal"),
                 PrefSpec.Toggle(key = p(SCREEN_TEXT, "translate"), labelKey = "pref.screen_text.translate", hintKey = "pref.screen_text.translate.hint", default = false, group = "xiaoai"),
                 PrefSpec.Toggle(key = p(SCREEN_TEXT, "copy_text"), labelKey = "pref.screen_text.copy_text", hintKey = "pref.screen_text.copy_text.hint", default = false, group = "xiaoai"),
                 PrefSpec.Toggle(key = p(SCREEN_TEXT, "share_text"), labelKey = "pref.screen_text.share_text", hintKey = "pref.screen_text.share_text.hint", default = false, group = "xiaoai"),
