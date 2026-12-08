@@ -8,11 +8,13 @@ import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
+import io.github.kotoriinsky.tsuzuri.core.geometry.FreeformNativeWidth
 import io.github.kotoriinsky.tsuzuri.core.geometry.ScreenRect
 import io.github.kotoriinsky.tsuzuri.core.geometry.WindowBounds
 import io.github.kotoriinsky.tsuzuri.core.geometry.WindowCascade
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
+import kotlin.math.roundToInt
 
 /**
  * SystemUI 进程里的环境获取。
@@ -244,6 +246,12 @@ object SystemUiEnv {
             hook.log(Log.INFO, "直连小窗摆放：${placement.desc} → 不覆写，交给 MIUI")
             return null
         }
+        nativeWidthPlacement(options, placement.bounds, placement.shortSide)?.let { (logical, nativeScale) ->
+            if (applyCustomBounds(options, logical)) {
+                hook.log(Log.INFO, "直连小窗摆放：已覆写 bounds=${fmtRect(logical)}（与全屏同宽，freeformScale=$nativeScale）")
+                return logical
+            }
+        }
         val scale = freeformScaleOf(options)
         val logical = WindowPlacement.withFreeformScale(placement.bounds, scale)
         if (logical == null) {
@@ -379,6 +387,27 @@ object SystemUiEnv {
      * 拿不到就返回 null —— 那不是错误（非 MIUI 的 options 上本来就没有这个注入器），
      * 所以**不记日志**。
      */
+    /**
+     * 小窗增强开着时按「与全屏同宽」摆：逻辑宽 = 屏宽，可见大小交给 freeformScale（Flyme 的做法）。
+     * 原来的「可见尺寸 ÷ MIUI 默认缩放」会把逻辑宽撑到 1394（> 屏宽 1220），App 换成 sw429dp 的排版。
+     * 写不进缩放就返回 null，走原来的补偿 —— 只改 bounds 不改缩放，屏上大小会变。
+     */
+    private fun nativeWidthPlacement(options: ActivityOptions, visual: Rect, shortSide: Int): Pair<Rect, Float>? {
+        if (shortSide <= 0 || !HookRegistry.prefs().isEnabled(Catalog.FREEFORM_ENHANCE)) return null
+        val p = FreeformNativeWidth.fromVisual(
+            ScreenRect(visual.left.toFloat(), visual.top.toFloat(), visual.right.toFloat(), visual.bottom.toFloat()),
+            shortSide,
+        ) ?: return null
+        val written = runCatching {
+            val injector = options.javaClass.getMethod("getActivityOptionsInjector").invoke(options)
+                ?: return null
+            injector.javaClass.getMethod("setFreeformScale", Float::class.javaPrimitiveType).invoke(injector, p.scale)
+        }.isSuccess
+        if (!written) return null
+        val l = p.logical
+        return Rect(l.left.roundToInt(), l.top.roundToInt(), l.right.roundToInt(), l.bottom.roundToInt()) to p.scale
+    }
+
     private fun freeformScaleOf(options: ActivityOptions): Float? = try {
         val injector = options.javaClass
             .getMethod("getActivityOptionsInjector")
@@ -487,7 +516,7 @@ object SystemUiEnv {
         const val DEFAULT_Y_PERCENT = WindowBounds.DEFAULT_Y_PERCENT
 
         /** 一次解析的结果。[bounds] 为 `null` = **不覆写**（系统档 / 键没声明 / 矩形不可用）。 */
-        class Resolved(val bounds: Rect?, val desc: String)
+        class Resolved(val bounds: Rect?, val desc: String, val shortSide: Int = 0)
 
         /** 屏幕尺寸 + 来源标记（进日志用，见类注释）。 */
         private class Screen(val w: Float, val h: Float, val desc: String)
@@ -549,7 +578,11 @@ object SystemUiEnv {
                 } else {
                     "（x/y 为中心位置）"
                 }
-                return Resolved(toRect(cascaded), "window_preset=flyme（Flyme 实测值）$detail$suffix$cascadeNote")
+                return Resolved(
+                    toRect(cascaded),
+                    "window_preset=flyme（Flyme 实测值）$detail$suffix$cascadeNote",
+                    minOf(screen.w, screen.h).toInt(),
+                )
             }
 
             // `custom`（或读到认不出的取值 → `resolvePreset` 会按默认档处理，
@@ -589,7 +622,11 @@ object SystemUiEnv {
             } else {
                 "（x/y 为中心位置）"
             }
-            return Resolved(toRect(cascaded), "window_preset=$preset $detail$suffix$cascadeNote")
+            return Resolved(
+                toRect(cascaded),
+                "window_preset=$preset $detail$suffix$cascadeNote",
+                minOf(screen.w, screen.h).toInt(),
+            )
         }
 
         /** 若已有非挂边正常小窗停在同一块矩形上，向内/右下做轻微阶梯错位，避免严丝合缝。 */

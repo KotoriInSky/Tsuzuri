@@ -13,6 +13,7 @@ import io.github.kotoriinsky.tsuzuri.core.FreeformEnhance
 import io.github.kotoriinsky.tsuzuri.core.FreeformJumpPolicy
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.Prefs
+import io.github.kotoriinsky.tsuzuri.core.geometry.FreeformNativeWidth
 import io.github.kotoriinsky.tsuzuri.core.geometry.ScreenRect
 import io.github.kotoriinsky.tsuzuri.core.geometry.WindowBounds
 import io.github.kotoriinsky.tsuzuri.core.geometry.WindowCascade
@@ -566,6 +567,22 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             rect
         } else {
             WindowCascade.avoidFlushOverlap(rect, occupied, screenW, screenH, WindowCascade.DEFAULT_STEP_DP * density)
+        }
+
+        // 与全屏同宽（Flyme 口径）：逻辑宽 = 屏宽，可见大小交给 freeformScale。
+        // 原来的「可见 ÷ MIUI 默认缩放」把逻辑宽撑到 1394 > 屏宽，App 按 sw429dp 排版（2026-12-08 真机）。
+        // 缩放写不进去就走下面原来的补偿：只改 bounds 不改缩放，屏上大小会变。
+        if (prefs.isEnabled(Catalog.FREEFORM_ENHANCE)) {
+            val native = FreeformNativeWidth.fromVisual(finalVisual, minOf(screenW, screenH).roundToInt())
+            val setter = m.setFreeformScale
+            val inj = runCatching { m.getInjector?.invoke(options) }.getOrNull()
+            if (native != null && setter != null && inj != null &&
+                runCatching { setter.invoke(inj, native.scale) }.isSuccess
+            ) {
+                val l = native.logical
+                val logical = Rect(l.left.roundToInt(), l.top.roundToInt(), l.right.roundToInt(), l.bottom.roundToInt())
+                return if (runCatching { options.setLaunchBounds(logical) }.isSuccess) logical else null
+            }
         }
 
         var scale = runCatching {
