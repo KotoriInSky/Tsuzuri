@@ -99,6 +99,8 @@ object PrefCategories {
         // 已存值由 ConfigMigration v5 删掉，合并项由 DerivedPrefs 联动写
         "corner_internal" to CategoryDecl(PrefCategory.ADVANCED, exposed = false),
         "side_internal" to CategoryDecl(PrefCategory.ADVANCED, exposed = false),
+        // 轻量打开的场景开关：由「轻量打开」子页的场景卡片编辑，详情页不再平铺
+        "freeform_light_open" to CategoryDecl(PrefCategory.CONTENT, exposed = false),
     )
 
     /** 查不到 = 没登记：落 OTHER 并照常显示（不是隐藏）。 */

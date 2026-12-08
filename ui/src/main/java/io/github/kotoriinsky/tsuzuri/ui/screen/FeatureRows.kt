@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import io.github.kotoriinsky.tsuzuri.core.isUserToggleable
 import io.github.kotoriinsky.tsuzuri.core.blockedHintKey
 import io.github.kotoriinsky.tsuzuri.core.Catalog
+import io.github.kotoriinsky.tsuzuri.core.FreeformEnhance
 import io.github.kotoriinsky.tsuzuri.core.CopyDirect
 import io.github.kotoriinsky.tsuzuri.core.FeatureSpec
 import io.github.kotoriinsky.tsuzuri.core.Keys
@@ -302,6 +303,7 @@ private fun PrefRowContent(
                         ),
                     )
                     Keys.pref(LockscreenTweaks.KEY, LockscreenTweaks.PREF_FOD_ICON) -> onNavigate(Dest.FodIcon(spec))
+                    Keys.pref(Catalog.FREEFORM_ENHANCE, FreeformEnhance.PREF_LIGHT_OPEN) -> onNavigate(Dest.LightOpen(spec))
                     else -> onNavigate(Dest.PasscodeRules(spec))
                 }
             }) else null,

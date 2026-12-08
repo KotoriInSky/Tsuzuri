@@ -30,6 +30,7 @@ object FreeformEnhance {
     const val PREF_FOLLOW_FAN_PLACEMENT = "follow_fan_placement"
     const val PREF_SMOOTH_ISLAND_ANIM = "smooth_island_anim"
     const val PREF_NATIVE_WIDTH = "native_width"
+    const val PREF_LIGHT_OPEN = "light_open"
 
     /** 仅清除临时拉起的小窗（打开小窗前原本已在最近任务里运行的保留）。 */
     const val SCOPE_TEMP_ONLY = "temp_only"

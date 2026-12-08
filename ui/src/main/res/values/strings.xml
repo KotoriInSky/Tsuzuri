@@ -647,6 +647,7 @@
     <string name="feature_freeform_enhance_title">小窗增强</string>
     <string name="feature_freeform_enhance_summary">小窗跳转、即用即走与迷你窗手势</string>
     <string name="pref_group_freeform_window">小窗显示</string>
+    <string name="pref_group_freeform_light_open">轻量打开</string>
     <string name="pref_group_freeform_jump">小窗跳转</string>
     <string name="pref_freeform_enhance_jump_to_settings">跳系统设置走小窗</string>
     <string name="pref_freeform_enhance_jump_text_search">网页搜索走小窗</string>
@@ -665,6 +666,18 @@
     <string name="pref_freeform_enhance_smooth_island_anim">超级岛下拉丝滑动画</string>
     <string name="pref_freeform_enhance_smooth_island_anim_hint">优化松手衔接与弹簧曲线，消除拉伸顿挫</string>
     <string name="pref_freeform_enhance_native_width">与全屏同宽</string>
+    <string name="pref_freeform_enhance_light_open">轻量打开</string>
+    <string name="pref_freeform_enhance_light_open_hint">选择用小窗打开的场景</string>
+    <string name="light_open_header">以下场景跳转时用小窗打开</string>
+    <string name="light_open_not_enabled">先打开「小窗增强」</string>
+    <string name="light_open_tag_beta">实验</string>
+    <string name="light_open_scene_notification">通知下拉</string>
+    <string name="light_open_scene_settings">跳转到设置</string>
+    <string name="light_open_scene_share">分享至应用</string>
+    <string name="light_open_scene_search">网页搜索</string>
+    <string name="light_open_scene_game">游戏内跳转</string>
+    <string name="light_open_scene_in_freeform">小窗内跳转</string>
+    <string name="light_open_scene_cross_app">应用间跳转</string>
     <string name="pref_freeform_enhance_native_width_hint">小窗内按全屏排版，只缩小显示</string>
     <string name="pref_group_freeform_close">轻量小窗</string>
     <string name="pref_group_freeform_mini">迷你小窗手势</string>
