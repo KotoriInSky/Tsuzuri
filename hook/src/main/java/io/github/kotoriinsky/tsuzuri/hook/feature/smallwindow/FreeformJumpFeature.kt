@@ -398,7 +398,16 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             (effectiveCaller != null && isMiuiGameMode(m) && effectiveCaller == underFullPkg)
 
         val nowMs = SystemClock.elapsedRealtime()
-        if ((sourceIsHome || callerIsLauncher) && !targetIsHome && sourceWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) {
+        // 系统进程以启动入口（MAIN + LAUNCHER）拉起的也算「从桌面冷启」：SystemUI 的最近任务 / 系统入口
+        // 拉起 Gemini 时调用方不是桌面（2026-12-08 真机：callerUid=10225 = SystemUI），
+        // 不记的话下一跳 Gemini 壳 → Google 被当成应用间跳转套进小窗。
+        val launcherEntryFromSystem = callerIsSystem &&
+            intent?.action == Intent.ACTION_MAIN &&
+            intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+        if ((sourceIsHome || callerIsLauncher || launcherEntryFromSystem) &&
+            !targetIsHome &&
+            sourceWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM
+        ) {
             recordLauncherLaunch(targetPkg, nowMs)
         }
         val sourceIsLauncherTrampoline = if (
