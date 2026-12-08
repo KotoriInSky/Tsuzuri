@@ -314,6 +314,37 @@ object MiuixKit : FpKit {
     }
 
     @Composable
+    override fun ImageToggleGrid(
+        options: List<FpImageToggle>,
+        onToggle: (index: Int, checked: Boolean) -> Unit,
+        enabled: Boolean,
+    ) {
+        val scheme = MiuixTheme.colorScheme
+        FpImageToggleGridLayout(
+            options = options,
+            onToggle = onToggle,
+            enabled = enabled,
+            colors = FpIllustrationColors(
+                accent = scheme.primary,
+                line = scheme.onSurfaceVariantSummary,
+                fill = scheme.onSurfaceVariantSummary.copy(alpha = 0.18f),
+                surface = scheme.surface,
+            ),
+            cardColor = scheme.secondaryContainer,
+            label = { text, checked ->
+                Text(
+                    text,
+                    color = if (checked) scheme.primary else scheme.onSurface,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            tag = { text -> Text(text, color = scheme.onSurfaceVariantSummary, fontSize = 11.sp, maxLines = 1) },
+        )
+    }
+
+    @Composable
     override fun Toast(message: String) {
         // HyperOS 的 Toast：居中、深色半透明胶囊、白字，不带按钮
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {

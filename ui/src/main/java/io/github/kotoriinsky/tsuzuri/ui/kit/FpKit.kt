@@ -62,6 +62,18 @@ data class FpImageOption(
     val draw: androidx.compose.ui.graphics.drawscope.DrawScope.(FpIllustrationColors) -> Unit,
 )
 
+/**
+ * 图卡多选的一项：与 [FpImageOption] 同一套示意图画法，多一个勾选态与可选角标（如「实验」）。
+ * 用于「按场景开关」类参数（轻量打开）：一张卡一个场景，点整张卡切换。
+ */
+@Immutable
+data class FpImageToggle(
+    val label: String,
+    val checked: Boolean,
+    val tag: String? = null,
+    val draw: androidx.compose.ui.graphics.drawscope.DrawScope.(FpIllustrationColors) -> Unit,
+)
+
 enum class FpTextStyle { TITLE, SUBTITLE, BODY, CAPTION }
 
 /** 底部导航的一项。 */
@@ -419,6 +431,16 @@ interface FpKit {
         options: List<FpImageOption>,
         selectedIndex: Int,
         onSelect: (Int) -> Unit,
+        enabled: Boolean = true,
+    )
+
+    /**
+     * 图卡多选：两列网格，每张 = 示意图 + 标签，勾选 = 主题色描边 + 右上角对勾。
+     * 照 Flyme「轻量打开」的场景卡；外观与 [ImageChoiceRow] 同源。
+     */
+    @Composable fun ImageToggleGrid(
+        options: List<FpImageToggle>,
+        onToggle: (index: Int, checked: Boolean) -> Unit,
         enabled: Boolean = true,
     )
 
