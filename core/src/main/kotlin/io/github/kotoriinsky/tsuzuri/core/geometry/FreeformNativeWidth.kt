@@ -33,4 +33,34 @@ object FreeformNativeWidth {
         val factor = width / target
         return Fit(width = target, height = height / factor, scaleFactor = factor)
     }
+
+    /** 缩放低于这个值视为可疑（窗口小到不可用），不按同宽换算。 */
+    private const val MIN_SCALE = 0.2f
+
+    /**
+     * 「屏上要摆成这么大」→「交给 MIUI 的逻辑矩形 + 缩放」，按同宽口径。
+     *
+     * 自定义摆放（扇形小窗预设、沿用小窗摆放）原本是可见尺寸 ÷ MIUI 默认缩放，
+     * 预设 976 宽 ÷ 0.7 = 1394，逻辑宽度又被撑回比屏宽还宽（2026-12-08 真机：sw429dp）。
+     * 同宽口径下逻辑宽度固定为屏幕短边，缩放 = 可见宽 / 屏宽，原点不动。
+     *
+     * 可见宽比屏宽还宽（缩放 > 1）或缩放过小时返回 null，调用方走原来的补偿。
+     */
+    fun fromVisual(visual: ScreenRect, displayShortSide: Int): ScreenPlacement? {
+        if (displayShortSide <= 0) return null
+        val w = visual.right - visual.left
+        val h = visual.bottom - visual.top
+        if (!(w > 0f) || !(h > 0f)) return null
+        val target = displayShortSide.toFloat()
+        if (w > target + SAME_WIDTH_EPSILON) return null
+        val scale = (w / target).coerceAtMost(1f)
+        if (scale < MIN_SCALE) return null
+        return ScreenPlacement(
+            logical = ScreenRect(visual.left, visual.top, visual.left + target, visual.top + h / scale),
+            scale = scale,
+        )
+    }
+
+    /** [logical] 交给 `setLaunchBounds`，[scale] 写进 MIUI 的 freeformScale；两者相乘 = 屏上那一块。 */
+    data class ScreenPlacement(val logical: ScreenRect, val scale: Float)
 }
