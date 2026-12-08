@@ -374,12 +374,13 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         val targetCls = component?.className
         val action = intent?.action
 
-        // 对话框主题的界面（安装确认、Play 更新提示、各种授权弹框）本来就悬浮在原界面上，
-        // 再套一层小窗只会更小更挤，照系统原样弹出。只看 floating：半透明但铺满的页面
-        // 常是中转页（微信支付等，见 FreeformTrampoline），跳过会让整条跳转退回全屏。
-        if (isFloatingStyle(r)) {
+        // 对话框 / 半透明主题的界面（安装器、Play 更新提示、各种授权弹框、自绘底部面板）
+        // 本来就悬浮在原界面上，再套一层小窗只剩一块灰底，照系统原样弹出。
+        // 代价（用户 2026-12-08 选定）：先经半透明中转页再开正常页面的跳转
+        // （微信 / 支付宝 SDK 入口等）也不再进小窗。
+        if (!fillsScreenByStyle(r)) {
             if (floatingSkips.incrementAndGet() <= LOG_LIMIT) {
-                ctx.log(Log.INFO, "[$TAG] 对话框式界面不走小窗：$targetPkg/${targetCls ?: "?"}")
+                ctx.log(Log.INFO, "[$TAG] 对话框 / 半透明界面不走小窗：$targetPkg/${targetCls ?: "?"}")
             }
             return null
         }
@@ -537,27 +538,30 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
     private val floatingSkips = AtomicInteger()
 
     @Volatile
-    private var windowStyleField: Field? = null
+    private var styleFillsParentField: Field? = null
 
     @Volatile
-    private var windowStyleLooked = false
+    private var styleFillsParentLooked = false
 
     /**
-     * `ActivityRecord.mWindowStyle.isFloating()`：系统建记录时已按主题读好（ActivityRecord 构造，
-     * 同一个 style 还用来算 mOccludesParent）。读不到一律当「不是」，走原来的判定。
+     * `ActivityRecord.mStyleFillsParent`：系统建记录时按主题算好 ——
+     * `!(translucent || floating) || showWallpaper`（ActivityRecord 构造）。
+     * 读不到一律当「铺满」，走原来的判定。
      */
-    private fun isFloatingStyle(record: Any): Boolean = runCatching {
-        if (!windowStyleLooked) {
+    private fun fillsScreenByStyle(record: Any): Boolean = runCatching {
+        if (!styleFillsParentLooked) {
             var c: Class<*>? = record.javaClass
-            while (c != null && windowStyleField == null) {
-                windowStyleField = runCatching { c.getDeclaredField("mWindowStyle").apply { isAccessible = true } }.getOrNull()
+            while (c != null && styleFillsParentField == null) {
+                styleFillsParentField = runCatching {
+                    c.getDeclaredField("mStyleFillsParent").apply { isAccessible = true }
+                }.getOrNull()
                 c = c.superclass
             }
-            windowStyleLooked = true
+            styleFillsParentLooked = true
         }
-        val style = windowStyleField?.get(record) ?: return false
-        style.javaClass.getMethod("isFloating").invoke(style) == true
-    }.getOrDefault(false)
+        val f = styleFillsParentField ?: return true
+        f.getBoolean(record)
+    }.getOrDefault(true)
 
     private fun applyConfiguredPlacement(
         m: Members,
