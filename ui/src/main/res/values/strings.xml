@@ -1035,6 +1035,10 @@
     <string name="pref_screen_text_app_compat_hint">未接入传送门的应用也能识字</string>
     <string name="pref_screen_text_ocr">提取图中文字</string>
     <string name="pref_screen_text_ocr_hint">图片卡片上增加提取文字</string>
+    <string name="pref_screen_text_translate_card">卡片翻译</string>
+    <string name="pref_screen_text_translate_card_hint">翻译不跳网页，弹出卡片</string>
+    <string name="pref_screen_text_edit_card">卡片编辑</string>
+    <string name="pref_screen_text_edit_card_hint">编辑文本不进整页，弹出卡片</string>
     <string name="pref_screen_text_translate">翻译</string>
     <string name="pref_screen_text_translate_hint">用系统翻译整页文字</string>
     <string name="pref_screen_text_copy_text">复制文字</string>
