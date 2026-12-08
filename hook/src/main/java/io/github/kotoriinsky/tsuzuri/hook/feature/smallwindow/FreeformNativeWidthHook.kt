@@ -5,8 +5,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.Catalog
-import io.github.kotoriinsky.tsuzuri.core.FreeformEnhance
-import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.Prefs
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
 import io.github.kotoriinsky.tsuzuri.core.geometry.FreeformNativeWidth
@@ -18,7 +16,8 @@ import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 小窗「与全屏同宽」（[FreeformEnhance.PREF_NATIVE_WIDTH]）—— 照 Flyme 的 dpi 处理方式。
+ * 小窗「与全屏同宽」—— 照 Flyme 的 dpi 处理方式。随 [Catalog.FREEFORM_ENHANCE] 总开关生效，不单独给开关
+ * （用户 2026-12-08：这是小窗本该有的样子，不是一个偏好）。
  *
  * ## 现象（2026-12-08 真机，Xiaomi 17 Pro）
  *
@@ -49,7 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * ## 生效范围
  *
  * 只影响之后新算出的尺寸（新开的小窗、转屏重算）。已经开着的小窗保持原 bounds。
- * 关掉开关或总开关 = 这两个 hook 立刻卸掉，与未安装一致。
+ * 关掉总开关 = 这两个 hook 立刻卸掉，与未安装一致。
  *
  * ## 崩溃面
  *
@@ -71,12 +70,7 @@ internal object FreeformNativeWidthHook : Feature(Catalog.require(Catalog.FREEFO
 
     override fun wanted(prefs: Prefs): Boolean = active(prefs)
 
-    private fun active(prefs: Prefs): Boolean =
-        prefs.isEnabled(Catalog.FREEFORM_ENHANCE) &&
-            prefs.rawBoolean(
-                Keys.pref(Catalog.FREEFORM_ENHANCE, FreeformEnhance.PREF_NATIVE_WIDTH),
-                FreeformEnhance.DEFAULT_NATIVE_WIDTH,
-            )
+    private fun active(prefs: Prefs): Boolean = prefs.isEnabled(Catalog.FREEFORM_ENHANCE)
 
     /** getFreeFormScale 进行中时，由内部的 getPossibleBounds 回填这次的换算结果。 */
     private class ScaleFrame {

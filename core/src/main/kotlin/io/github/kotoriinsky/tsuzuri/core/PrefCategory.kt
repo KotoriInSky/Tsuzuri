@@ -56,7 +56,6 @@ object PrefCategories {
 
         // 内容：显示什么
         "corner_list" to CategoryDecl(PrefCategory.CONTENT),
-        "freeform_window" to CategoryDecl(PrefCategory.CONTENT),
         "freeform_jump" to CategoryDecl(PrefCategory.CONTENT),
         "freeform_close" to CategoryDecl(PrefCategory.CONTENT),
         "freeform_mini" to CategoryDecl(PrefCategory.TRIGGER),

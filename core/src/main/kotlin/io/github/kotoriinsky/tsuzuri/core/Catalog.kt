@@ -1164,14 +1164,6 @@ object Catalog {
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
             prefs = listOf(
-                // 默认关：改的是 MIUI 给小窗的逻辑尺寸，关掉 = 与未安装逐位一致（只影响之后新开的小窗）
-                PrefSpec.Toggle(
-                    key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_NATIVE_WIDTH),
-                    labelKey = "pref.freeform_enhance.native_width",
-                    hintKey = "pref.freeform_enhance.native_width.hint",
-                    default = FreeformEnhance.DEFAULT_NATIVE_WIDTH,
-                    group = "freeform_window",
-                ),
                 // 轻量打开：照 Flyme 按「场景」给开关（docs/111）。场景开关与排除名单在
                 // freeform_light_open 组里（不暴露），由这一页的场景卡片统一编辑；键与 hook 不变。
                 PrefSpec.Screen(
