@@ -168,9 +168,6 @@ sealed interface Dest : top.yukonga.miuix.kmp.nav.core.NavKey {
     /** 自定义屏下指纹图标（预览 + 选图 + 恢复原生）。 */
     data class FodIcon(val spec: PrefSpec.Screen) : Dest
 
-    /** 小窗增强 › 轻量打开：按场景开关小窗跳转（场景卡片 + 排除应用）。 */
-    data class LightOpen(val spec: PrefSpec.Screen) : Dest
-
     /** 下钻页的真值表 —— 决定返回键和底栏是否出现。 */
     val isTopLevel: Boolean
         get() = this is Home || this is Settings

@@ -315,38 +315,6 @@ object M3Kit : FpKit {
     }
 
     @Composable
-    override fun ImageToggleGrid(
-        options: List<FpImageToggle>,
-        onToggle: (index: Int, checked: Boolean) -> Unit,
-        enabled: Boolean,
-    ) {
-        val scheme = MaterialTheme.colorScheme
-        FpImageToggleGridLayout(
-            options = options,
-            onToggle = onToggle,
-            enabled = enabled,
-            colors = FpIllustrationColors(
-                accent = scheme.primary,
-                line = scheme.onSurfaceVariant,
-                fill = scheme.onSurfaceVariant.copy(alpha = 0.18f),
-                surface = scheme.surface,
-            ),
-            cardColor = scheme.surfaceContainerHigh,
-            label = { text, checked ->
-                Text(
-                    text,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (checked) scheme.primary else scheme.onSurface,
-                    maxLines = 1,
-                )
-            },
-            tag = { text ->
-                Text(text, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1)
-            },
-        )
-    }
-
-    @Composable
     override fun Toast(message: String) {
         androidx.compose.material3.Snackbar { Text(message) }
     }
