@@ -28,6 +28,8 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.pawidget.PaWidgetAdmission
 import io.github.kotoriinsky.tsuzuri.hook.feature.pawidget.PaWidgetDetailInject
 import io.github.kotoriinsky.tsuzuri.hook.feature.pawidget.PaWidgetPickerInject
 import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalAppCompat
+import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalTranslateCard
+import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalEditCard
 import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalMediaCapture
 import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalImageActions
 import io.github.kotoriinsky.tsuzuri.hook.feature.portal.PortalImageRegion
@@ -98,6 +100,8 @@ object HookRegistry {
         WidgetUnifiedStyle,
         // 与手势无关，所以放最后 —— 不影响 SwipeEventHub 的优先级
         PortalAppCompat,
+        PortalTranslateCard,
+        PortalEditCard,
         PortalMediaCapture,
         PortalImageActions,
         PortalImageRegion,
