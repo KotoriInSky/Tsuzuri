@@ -1164,47 +1164,56 @@ object Catalog {
             restart = RestartPolicy.HOT,
             maturity = Maturity.EXPERIMENTAL,
             prefs = listOf(
+                // 轻量打开：一个开关（用户 2026-12-08）。各场景键仍在、不暴露（freeform_light_open 组），
+                // 开着时按已存的值生效（默认除「应用间跳转」外都开），关掉 = 全部不走小窗。
+                PrefSpec.Toggle(
+                    key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_LIGHT_OPEN),
+                    labelKey = "pref.freeform_enhance.light_open",
+                    hintKey = "pref.freeform_enhance.light_open.hint",
+                    default = FreeformEnhance.DEFAULT_LIGHT_OPEN,
+                    group = "freeform_jump",
+                ),
                 PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_TO_SETTINGS),
                     labelKey = "pref.freeform_enhance.jump_to_settings",
                     hintKey = null,
                     default = FreeformEnhance.DEFAULT_JUMP_TO_SETTINGS,
-                    group = "freeform_jump",
+                    group = "freeform_light_open",
                 ),
                 PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_TEXT_SEARCH),
                     labelKey = "pref.freeform_enhance.jump_text_search",
                     hintKey = null,
                     default = FreeformEnhance.DEFAULT_JUMP_TEXT_SEARCH,
-                    group = "freeform_jump",
+                    group = "freeform_light_open",
                 ),
                 PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_IN_GAME),
                     labelKey = "pref.freeform_enhance.jump_in_game",
                     hintKey = null,
                     default = FreeformEnhance.DEFAULT_JUMP_IN_GAME,
-                    group = "freeform_jump",
+                    group = "freeform_light_open",
                 ),
                 PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_FROM_FREEFORM),
                     labelKey = "pref.freeform_enhance.jump_from_freeform",
                     hintKey = null,
                     default = FreeformEnhance.DEFAULT_JUMP_FROM_FREEFORM,
-                    group = "freeform_jump",
+                    group = "freeform_light_open",
                 ),
                 PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_SHARE),
                     labelKey = "pref.freeform_enhance.jump_share",
                     hintKey = "pref.freeform_enhance.jump_share.hint",
                     default = FreeformEnhance.DEFAULT_JUMP_SHARE,
-                    group = "freeform_jump",
+                    group = "freeform_light_open",
                 ),
                 PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_TO_THIRD),
                     labelKey = "pref.freeform_enhance.jump_to_third",
                     hintKey = "pref.freeform_enhance.jump_to_third.hint",
                     default = FreeformEnhance.DEFAULT_JUMP_TO_THIRD,
-                    group = "freeform_jump",
+                    group = "freeform_light_open",
                 ),
                 PrefSpec.AppList(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_JUMP_BLOCKLIST),
@@ -1217,7 +1226,7 @@ object Catalog {
                     labelKey = "pref.freeform_enhance.unlock_notif_freeform",
                     hintKey = "pref.freeform_enhance.unlock_notif_freeform.hint",
                     default = FreeformEnhance.DEFAULT_UNLOCK_NOTIF_FREEFORM,
-                    group = "freeform_jump",
+                    group = "freeform_light_open",
                 ),
                 PrefSpec.Toggle(
                     key = p(FREEFORM_ENHANCE, FreeformEnhance.PREF_FOLLOW_FAN_PLACEMENT),

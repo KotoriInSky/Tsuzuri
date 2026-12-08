@@ -13,6 +13,7 @@ import io.github.kotoriinsky.tsuzuri.core.FreeformEnhance
 import io.github.kotoriinsky.tsuzuri.core.FreeformJumpPolicy
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.Prefs
+import io.github.kotoriinsky.tsuzuri.core.geometry.FreeformNativeWidth
 import io.github.kotoriinsky.tsuzuri.core.geometry.ScreenRect
 import io.github.kotoriinsky.tsuzuri.core.geometry.WindowBounds
 import io.github.kotoriinsky.tsuzuri.core.geometry.WindowCascade
@@ -397,7 +398,16 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             (effectiveCaller != null && isMiuiGameMode(m) && effectiveCaller == underFullPkg)
 
         val nowMs = SystemClock.elapsedRealtime()
-        if ((sourceIsHome || callerIsLauncher) && !targetIsHome && sourceWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM) {
+        // 系统进程以启动入口（MAIN + LAUNCHER）拉起的也算「从桌面冷启」：SystemUI 的最近任务 / 系统入口
+        // 拉起 Gemini 时调用方不是桌面（2026-12-08 真机：callerUid=10225 = SystemUI），
+        // 不记的话下一跳 Gemini 壳 → Google 被当成应用间跳转套进小窗。
+        val launcherEntryFromSystem = callerIsSystem &&
+            intent?.action == Intent.ACTION_MAIN &&
+            intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+        if ((sourceIsHome || callerIsLauncher || launcherEntryFromSystem) &&
+            !targetIsHome &&
+            sourceWm != FreeformJumpPolicy.WINDOWING_MODE_FREEFORM
+        ) {
             recordLauncherLaunch(targetPkg, nowMs)
         }
         val sourceIsLauncherTrampoline = if (
@@ -425,6 +435,19 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             }
         } else {
             false
+        }
+
+        // 对话框 / 半透明主题的界面（安装器、Play 更新提示、各种授权弹框、自绘底部面板）
+        // 本来就悬浮在原界面上，再套一层小窗只剩一块灰底，照系统原样弹出。
+        // 必须放在桌面冷启记录与链式跳板传递之后：Gemini 的桌面入口 BardEntryPointActivity
+        // 就是半透明壳，先返回会漏记这次冷启，下一跳 Gemini → Google 就被当成应用间跳转套进小窗。
+        // 代价（用户 2026-12-08 选定）：先经半透明中转页再开正常页面的跳转
+        // （微信 / 支付宝 SDK 入口等）也不再进小窗。
+        if (!fillsScreenByStyle(r)) {
+            if (floatingSkips.incrementAndGet() <= LOG_LIMIT) {
+                ctx.log(Log.INFO, "[$TAG] 对话框 / 半透明界面不走小窗：$targetPkg/${targetCls ?: "?"}")
+            }
+            return null
         }
 
         val req = FreeformJumpPolicy.Request(
@@ -523,6 +546,34 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
     /**
      * 沿用「底角小窗 → 小窗摆放」的预设 / 自定义位置与尺寸（含 `freeformScale` 补偿与防重合阶梯错位）。
      */
+    private val floatingSkips = AtomicInteger()
+
+    @Volatile
+    private var styleFillsParentField: Field? = null
+
+    @Volatile
+    private var styleFillsParentLooked = false
+
+    /**
+     * `ActivityRecord.mStyleFillsParent`：系统建记录时按主题算好 ——
+     * `!(translucent || floating) || showWallpaper`（ActivityRecord 构造）。
+     * 读不到一律当「铺满」，走原来的判定。
+     */
+    private fun fillsScreenByStyle(record: Any): Boolean = runCatching {
+        if (!styleFillsParentLooked) {
+            var c: Class<*>? = record.javaClass
+            while (c != null && styleFillsParentField == null) {
+                styleFillsParentField = runCatching {
+                    c.getDeclaredField("mStyleFillsParent").apply { isAccessible = true }
+                }.getOrNull()
+                c = c.superclass
+            }
+            styleFillsParentLooked = true
+        }
+        val f = styleFillsParentField ?: return true
+        f.getBoolean(record)
+    }.getOrDefault(true)
+
     private fun applyConfiguredPlacement(
         m: Members,
         context: Context,
@@ -566,6 +617,22 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             rect
         } else {
             WindowCascade.avoidFlushOverlap(rect, occupied, screenW, screenH, WindowCascade.DEFAULT_STEP_DP * density)
+        }
+
+        // 与全屏同宽（Flyme 口径）：逻辑宽 = 屏宽，可见大小交给 freeformScale。
+        // 原来的「可见 ÷ MIUI 默认缩放」把逻辑宽撑到 1394 > 屏宽，App 按 sw429dp 排版（2026-12-08 真机）。
+        // 缩放写不进去就走下面原来的补偿：只改 bounds 不改缩放，屏上大小会变。
+        if (prefs.isEnabled(Catalog.FREEFORM_ENHANCE)) {
+            val native = FreeformNativeWidth.fromVisual(finalVisual, minOf(screenW, screenH).roundToInt())
+            val setter = m.setFreeformScale
+            val inj = runCatching { m.getInjector?.invoke(options) }.getOrNull()
+            if (native != null && setter != null && inj != null &&
+                runCatching { setter.invoke(inj, native.scale) }.isSuccess
+            ) {
+                val l = native.logical
+                val logical = Rect(l.left.roundToInt(), l.top.roundToInt(), l.right.roundToInt(), l.bottom.roundToInt())
+                return if (runCatching { options.setLaunchBounds(logical) }.isSuccess) logical else null
+            }
         }
 
         var scale = runCatching {

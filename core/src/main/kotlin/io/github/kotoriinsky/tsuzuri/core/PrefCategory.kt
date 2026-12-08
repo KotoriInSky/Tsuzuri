@@ -57,6 +57,8 @@ object PrefCategories {
         // 内容：显示什么
         "corner_list" to CategoryDecl(PrefCategory.CONTENT),
         "freeform_jump" to CategoryDecl(PrefCategory.CONTENT),
+        // 轻量打开的各场景键：收进一个开关后不再单独暴露，键与备份照旧
+        "freeform_light_open" to CategoryDecl(PrefCategory.CONTENT, exposed = false),
         "freeform_close" to CategoryDecl(PrefCategory.CONTENT),
         "freeform_mini" to CategoryDecl(PrefCategory.TRIGGER),
         "side_content" to CategoryDecl(PrefCategory.CONTENT),

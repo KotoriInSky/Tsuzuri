@@ -65,6 +65,7 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.vpnhotspot.VpnHotspotTethering
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.CornerSmallWindow
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FreeformEnhanceFeature
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FreeformJumpFeature
+import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FreeformNativeWidthHook
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FreeformTrampolinePlacement
 import io.github.kotoriinsky.tsuzuri.hook.feature.widgetstyle.WidgetUnifiedStyle
 import io.github.libxposed.api.XposedModule
@@ -128,6 +129,8 @@ object HookRegistry {
         MultiFreeformWhitelist,
         FreeformEnhanceFeature,
         FreeformJumpFeature,
+        // 小窗与全屏同宽：system_server 与 SystemUI 都从 MiuiMultiWindowUtils 取小窗尺寸，按进程各装一份
+        FreeformNativeWidthHook,
         // 口令上岛是双进程特性（system_server 观察剪贴板 / SystemUI 代发岛通知），
         // 两个实现共用 PASSCODE_ISLAND 一个键 —— HookRegistry 按进程名筛 scope，
         // 每个进程只装属于自己的那一个，互不相见。
