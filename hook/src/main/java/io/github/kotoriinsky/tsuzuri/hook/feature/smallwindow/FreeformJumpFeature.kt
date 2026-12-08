@@ -374,17 +374,6 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         val targetCls = component?.className
         val action = intent?.action
 
-        // 对话框 / 半透明主题的界面（安装器、Play 更新提示、各种授权弹框、自绘底部面板）
-        // 本来就悬浮在原界面上，再套一层小窗只剩一块灰底，照系统原样弹出。
-        // 代价（用户 2026-12-08 选定）：先经半透明中转页再开正常页面的跳转
-        // （微信 / 支付宝 SDK 入口等）也不再进小窗。
-        if (!fillsScreenByStyle(r)) {
-            if (floatingSkips.incrementAndGet() <= LOG_LIMIT) {
-                ctx.log(Log.INFO, "[$TAG] 对话框 / 半透明界面不走小窗：$targetPkg/${targetCls ?: "?"}")
-            }
-            return null
-        }
-
         val callerPkg = m.arLaunchedFromPackage.get(r) as? String
         val callerUid = if (realCallingUid > 0) {
             realCallingUid
@@ -437,6 +426,19 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
             }
         } else {
             false
+        }
+
+        // 对话框 / 半透明主题的界面（安装器、Play 更新提示、各种授权弹框、自绘底部面板）
+        // 本来就悬浮在原界面上，再套一层小窗只剩一块灰底，照系统原样弹出。
+        // 必须放在桌面冷启记录与链式跳板传递之后：Gemini 的桌面入口 BardEntryPointActivity
+        // 就是半透明壳，先返回会漏记这次冷启，下一跳 Gemini → Google 就被当成应用间跳转套进小窗。
+        // 代价（用户 2026-12-08 选定）：先经半透明中转页再开正常页面的跳转
+        // （微信 / 支付宝 SDK 入口等）也不再进小窗。
+        if (!fillsScreenByStyle(r)) {
+            if (floatingSkips.incrementAndGet() <= LOG_LIMIT) {
+                ctx.log(Log.INFO, "[$TAG] 对话框 / 半透明界面不走小窗：$targetPkg/${targetCls ?: "?"}")
+            }
+            return null
         }
 
         val req = FreeformJumpPolicy.Request(
