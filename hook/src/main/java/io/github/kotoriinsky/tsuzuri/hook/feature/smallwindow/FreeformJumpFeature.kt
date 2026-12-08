@@ -374,6 +374,16 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
         val targetCls = component?.className
         val action = intent?.action
 
+        // 对话框主题的界面（安装确认、Play 更新提示、各种授权弹框）本来就悬浮在原界面上，
+        // 再套一层小窗只会更小更挤，照系统原样弹出。只看 floating：半透明但铺满的页面
+        // 常是中转页（微信支付等，见 FreeformTrampoline），跳过会让整条跳转退回全屏。
+        if (isFloatingStyle(r)) {
+            if (floatingSkips.incrementAndGet() <= LOG_LIMIT) {
+                ctx.log(Log.INFO, "[$TAG] 对话框式界面不走小窗：$targetPkg/${targetCls ?: "?"}")
+            }
+            return null
+        }
+
         val callerPkg = m.arLaunchedFromPackage.get(r) as? String
         val callerUid = if (realCallingUid > 0) {
             realCallingUid
@@ -524,6 +534,31 @@ internal object FreeformJumpFeature : Feature(Catalog.require(Catalog.FREEFORM_E
     /**
      * 沿用「底角小窗 → 小窗摆放」的预设 / 自定义位置与尺寸（含 `freeformScale` 补偿与防重合阶梯错位）。
      */
+    private val floatingSkips = AtomicInteger()
+
+    @Volatile
+    private var windowStyleField: Field? = null
+
+    @Volatile
+    private var windowStyleLooked = false
+
+    /**
+     * `ActivityRecord.mWindowStyle.isFloating()`：系统建记录时已按主题读好（ActivityRecord 构造，
+     * 同一个 style 还用来算 mOccludesParent）。读不到一律当「不是」，走原来的判定。
+     */
+    private fun isFloatingStyle(record: Any): Boolean = runCatching {
+        if (!windowStyleLooked) {
+            var c: Class<*>? = record.javaClass
+            while (c != null && windowStyleField == null) {
+                windowStyleField = runCatching { c.getDeclaredField("mWindowStyle").apply { isAccessible = true } }.getOrNull()
+                c = c.superclass
+            }
+            windowStyleLooked = true
+        }
+        val style = windowStyleField?.get(record) ?: return false
+        style.javaClass.getMethod("isFloating").invoke(style) == true
+    }.getOrDefault(false)
+
     private fun applyConfiguredPlacement(
         m: Members,
         context: Context,
