@@ -171,7 +171,7 @@ jobs:
 
       # 校验通过的 release APK 留一份，方便在设备上手工验证时不用重新构建。
       - name: 上传 release APK
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: app-release
           path: app/build/outputs/apk/release/*.apk
@@ -182,7 +182,7 @@ jobs:
       # 的编译错误时很省时间。
       - name: 上传构建报告
         if: failure()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: build-reports
           path: |
