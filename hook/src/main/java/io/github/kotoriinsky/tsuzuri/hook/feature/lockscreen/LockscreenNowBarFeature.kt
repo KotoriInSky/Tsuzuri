@@ -281,11 +281,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                 syncToView()
             },
             onDismissAllNotifications = {
+                val ids = ArrayList<String>()
                 for (c in notifCards.values) {
                     if (c.kind == LockscreenNowBar.CardKind.NOTIFICATION || c.kind == LockscreenNowBar.CardKind.LIVE_ISLAND) {
                         dismissedIds.add(c.id)
+                        ids += c.id
                     }
                 }
+                clearSystemNotifications(ids)
                 syncToView()
             },
             onLayoutBoundsChanged = { avoidBottomPx ->
@@ -1548,16 +1551,33 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     }
 
     private fun dismissCardOrGroup(cardId: String) {
+        val ids = ArrayList<String>()
         if (cardId.startsWith("group:")) {
             val pkg = cardId.removePrefix("group:")
             for (c in notifCards.values) {
                 if (c.kind == LockscreenNowBar.CardKind.NOTIFICATION && c.packageName == pkg) {
                     dismissedIds.add(c.id)
+                    ids += c.id
                 }
             }
         } else {
             dismissedIds.add(cardId)
+            ids += cardId
         }
+        clearSystemNotifications(ids)
+    }
+
+    /**
+     * 在实时窗删除 = 通知中心里同步清掉。走 SystemUI 自己的通知监听向 NMS 发清除，
+     * NMS 只清可清除的通知；常驻 / 不可清除的（进行中的岛、计时）仍只在实时窗隐藏。
+     * 系统随后回调 onNotificationRemoved，卡片表与墓碑照常更新。
+     */
+    private fun clearSystemNotifications(cardIds: Collection<String>) {
+        val keys = cardIds.filter { it.startsWith("notif:") }.map { it.removePrefix("notif:") }
+        if (keys.isEmpty()) return
+        val svc = notifListenerRef?.get()
+        val ok = svc != null && runCatching { svc.cancelNotifications(keys.toTypedArray()) }.isSuccess
+        hookCtx?.log(Log.INFO, "[$TAG] 删除同步清除系统通知：${keys.size} 条 成功=$ok")
     }
 
     // ── 6. 汇聚、同 App 分组合并、刷新视图与顶部超级岛联动 ──────────────────
