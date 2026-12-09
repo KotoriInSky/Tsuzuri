@@ -1542,11 +1542,9 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
 
     private fun launchPendingIntentFromLockscreen(pi: PendingIntent) {
         val cl = hookCtx?.classLoader
-        if (cl != null) {
-            LockscreenCompat.startPendingIntentDismissingKeyguard(cl, pi)
-        } else {
-            runCatching { pi.send() }
-        }
+        val viaStarter = if (cl != null) LockscreenCompat.startPendingIntentDismissingKeyguard(cl, pi) else false
+        if (cl == null) runCatching { pi.send() }
+        hookCtx?.log(Log.INFO, "[$TAG] 点通知打开：${pi.creatorPackage} 解锁后启动=$viaStarter")
     }
 
     private fun dismissCardOrGroup(cardId: String) {

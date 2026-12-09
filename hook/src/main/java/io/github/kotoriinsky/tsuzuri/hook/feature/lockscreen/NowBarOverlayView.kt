@@ -184,6 +184,8 @@ internal class NowBarOverlayView(
     private val fullscreenCardItems = ArrayList<View>()
     private var fullscreenPulling: Boolean = false
     private var pullDownStartY: Float = 0f
+    /** 全屏面板关闭手势方向：true = 上滑退出（列表已到底），false = 顶部下拉。 */
+    private var fullscreenPullUp: Boolean = false
 
     private val expandSpring: MiuiSpring
     private val pillOffsetXSpring: MiuiSpring
@@ -195,6 +197,8 @@ internal class NowBarOverlayView(
     private val stack1Rect = RectF()
     /** 拖动时叠卡往主卡下收拢的进度（0 静止 → 1 完全收拢）。 */
     private var deckLift = 0f
+    /** 叠卡淡出进度（0 正常 → 1 完全隐去），横滑删除时用。 */
+    private var deckFade = 0f
     private var deckLiftAnimator: ValueAnimator? = null
     private val stack2Rect = RectF()
 
@@ -797,6 +801,8 @@ internal class NowBarOverlayView(
         cardShell.scaleX = 1f
         cardShell.scaleY = 1f
         cancelDeckLift()
+        deckLift = 0f
+        deckFade = 0f
 
         if (cards.size > 1) {
             stackCard1.visibility = View.VISIBLE
@@ -921,6 +927,14 @@ internal class NowBarOverlayView(
                     val dx = ev.rawX - downRawX
                     if (dy > touchSlop && dy > abs(dx) * 1.2f && fullscreenScrollView.scrollY <= 0) {
                         fullscreenPulling = true
+                        fullscreenPullUp = false
+                        pullDownStartY = ev.rawY
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        return true
+                    }
+                    if (-dy > touchSlop && -dy > abs(dx) * 1.2f && !fullscreenScrollView.canScrollVertically(1)) {
+                        fullscreenPulling = true
+                        fullscreenPullUp = true
                         pullDownStartY = ev.rawY
                         parent?.requestDisallowInterceptTouchEvent(true)
                         return true
@@ -1001,7 +1015,7 @@ internal class NowBarOverlayView(
                 MotionEvent.ACTION_MOVE -> {
                     velocityTracker?.addMovement(ev)
                     if (fullscreenPulling) {
-                        val dy = (ev.rawY - pullDownStartY).coerceAtLeast(0f)
+                        val dy = pullDistance(ev.rawY)
                         val span = max(dp(260f), height * 0.42f)
                         val liveP = (1f - dy / span).coerceIn(0.12f, 1f)
                         expandSpring.snapTo(liveP, notifyEnd = false)
@@ -1013,14 +1027,17 @@ internal class NowBarOverlayView(
                     velocityTracker?.computeCurrentVelocity(1000)
                     val vy = velocityTracker?.yVelocity ?: 0f
                     recycleVelocityTracker()
-                    val dy = (ev.rawY - pullDownStartY).coerceAtLeast(0f)
+                    val dy = pullDistance(ev.rawY)
+                    // 速度换算到关闭方向（上滑退出时向上为正）
+                    val closeVel = if (fullscreenPullUp) -vy else vy
                     val shouldClose = ev.actionMasked != MotionEvent.ACTION_CANCEL &&
                         fullscreenPulling &&
-                        (dy > dp(88f) || vy > 750f)
+                        (dy > dp(88f) || closeVel > 750f)
                     fullscreenPulling = false
+                    fullscreenPullUp = false
                     if (shouldClose) {
                         val span = max(dp(260f), height * 0.42f)
-                        setFullscreenOpen(false, animate = true, initialVelocity = -(vy / span).coerceIn(0f, 6f))
+                        setFullscreenOpen(false, animate = true, initialVelocity = -(closeVel / span).coerceIn(0f, 6f))
                     } else if (fullscreenOpen) {
                         expandSpring.animateTo(1f, MiuiSpring.OPEN_DAMPING, MiuiSpring.OPEN_RESPONSE)
                     }
@@ -1090,14 +1107,10 @@ internal class NowBarOverlayView(
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 if (draggingAxis == 1) {
-                    val tx = dx * (if (cards.size > 1) 0.58f else 0.72f)
-                    pillOffsetXSpring.snapTo(tx, notifyEnd = false)
+                    pillOffsetXSpring.snapTo(dx * 0.72f, notifyEnd = false)
                     val frac = (abs(dx) / max(1f, activeCardRect.width() * 0.65f)).coerceIn(0f, 1f)
-                    if (cards.size > 1) {
-                        updateStackDeckDragProgress(frac)
-                    } else {
-                        cardShell.alpha = 1f - frac * 0.55f
-                    }
+                    cardShell.alpha = 1f - frac * 0.35f
+                    if (cards.size > 1) updateStackDeckDragProgress(frac, fadeDeck = true)
                 } else if (draggingAxis == 2) {
                     val ty = (dy * 0.34f).coerceIn(-dp(28f), dp(28f))
                     pillOffsetYSpring.snapTo(ty, notifyEnd = false)
@@ -1165,14 +1178,12 @@ internal class NowBarOverlayView(
                     } else {
                         setFullscreenOpen(true, animate = true)
                     }
-                } else if (!cancelled && draggingAxis == 1 && cards.size > 1 && (abs(dx) > dp(22f) || abs(vx) > 380f)) {
-                    // 左右对称翻页（左滑下一卡 / 右滑上一卡）
+                } else if (!cancelled && draggingAxis == 1 &&
+                    (abs(dx) > activeCardRect.width() * 0.28f || (abs(vx) > 900f && abs(dx) > dp(16f)))
+                ) {
+                    // 左右滑出 = 删除当前卡（与通知中心一致）
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    cycleCard(if (dx < 0f) 1 else -1, vertical = false)
-                } else if (!cancelled && draggingAxis == 1 && cards.size == 1 && abs(dx) > activeCardRect.width() * 0.28f) {
-                    val dismissed = currentCard()
-                    springResetPill(vx, vy)
-                    if (dismissed != null) onDismissCard(dismissed.id)
+                    flyOutAndDismissCurrent(if (dx != 0f) dx else vx)
                 } else if (!cancelled && draggingAxis == 2 && cards.size > 1 && (abs(dy) > dp(20f) || abs(vy) > 380f)) {
                     // 上下对称翻页（上滑下一卡 / 下滑上一卡）
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -1194,6 +1205,10 @@ internal class NowBarOverlayView(
         return false
     }
 
+    /** 全屏关闭手势的有效位移（只计关闭方向）。 */
+    private fun pullDistance(rawY: Float): Float =
+        if (fullscreenPullUp) (pullDownStartY - rawY).coerceAtLeast(0f) else (rawY - pullDownStartY).coerceAtLeast(0f)
+
     private fun obtainVelocityTracker(ev: MotionEvent) {
         velocityTracker?.recycle()
         velocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
@@ -1204,11 +1219,59 @@ internal class NowBarOverlayView(
         velocityTracker = null
     }
 
-    private fun updateStackDeckDragProgress(frac: Float) {
+    private fun updateStackDeckDragProgress(frac: Float, fadeDeck: Boolean = false) {
         if (cards.size <= 1) return
         cancelDeckLift()
         deckLift = frac.coerceIn(0f, 1f)
+        deckFade = if (fadeDeck) deckLift else 0f
         syncDeckToCard()
+    }
+
+    private fun deckBaseAlpha(second: Boolean): Float =
+        if (second) lerp(0.56f, 0.30f, dozeAmount) else lerp(0.84f, 0.52f, dozeAmount)
+
+    /**
+     * 横滑删除：只有当前卡飞出，叠卡同步淡出（不露出空白叠卡）；
+     * 数据更新后新卡从叠卡位置弹入。
+     */
+    private fun flyOutAndDismissCurrent(direction: Float) {
+        val card = currentCard() ?: return
+        pillOffsetXSpring.cancel()
+        pillOffsetYSpring.cancel()
+        cancelDeckLift()
+        val target = (if (direction >= 0f) 1f else -1f) * (width.coerceAtLeast(1) * 0.9f)
+        val startX = cardShell.translationX
+        val startAlpha = cardShell.alpha
+        val startFade = deckFade
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 170L
+            interpolator = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
+            addUpdateListener {
+                val k = it.animatedValue as Float
+                cardShell.translationX = lerp(startX, target, k)
+                cardShell.rotation = (cardShell.translationX / max(1f, activeCardRect.width())) * 3.6f
+                cardShell.alpha = lerp(startAlpha, 0f, k)
+                deckFade = lerp(startFade, 1f, k)
+                syncDeckToCard(followCard = false)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    deckLift = 0f
+                    deckFade = 0f
+                    onDismissCard(card.id)
+                    if (cards.isEmpty() || visibility != View.VISIBLE) return
+                    // 新卡从叠卡位置弹入
+                    ensurePillRestored()
+                    cardShell.alpha = 0f
+                    cardShell.animate().alpha(1f).setDuration(160L).start()
+                    pillOffsetYSpring.snapTo(-dp(6f), notifyEnd = false)
+                    pillOffsetYSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
+                    pillScaleSpring.snapTo(0.94f, notifyEnd = false)
+                    pillScaleSpring.animateTo(1f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
+                }
+            })
+            start()
+        }
     }
 
     /**
@@ -1216,36 +1279,43 @@ internal class NowBarOverlayView(
      * 只额外叠加拖动时「往主卡下收」的 deckLift 位移。
      * 枢轴在 [recomputeLayout] 里对准主卡中心，旋转/缩放才是刚体效果。
      */
-    private fun syncDeckToCard() {
+    private fun syncDeckToCard(followCard: Boolean = true) {
         if (cards.size <= 1 || expandSpring.value >= 0.05f) return
-        val tx = cardShell.translationX
-        val ty = cardShell.translationY
-        val rot = cardShell.rotation
-        val sc = cardShell.scaleX
+        val tx = if (followCard) cardShell.translationX else stackCard1.translationX
+        val ty = if (followCard) cardShell.translationY else 0f
+        val rot = if (followCard) cardShell.rotation else stackCard1.rotation
+        val sc = if (followCard) cardShell.scaleX else 1f
+        val keep = (1f - deckFade).coerceIn(0f, 1f)
         stackCard1.translationX = tx
         stackCard1.translationY = ty + dp(5f) * deckLift
         stackCard1.rotation = rot
         stackCard1.scaleX = sc
         stackCard1.scaleY = sc
+        stackCard1.alpha = deckBaseAlpha(second = false) * keep
         if (cards.size >= 3) {
             stackCard2.translationX = tx
             stackCard2.translationY = ty + dp(9f) * deckLift
             stackCard2.rotation = rot
             stackCard2.scaleX = sc
             stackCard2.scaleY = sc
+            stackCard2.alpha = deckBaseAlpha(second = true) * keep
         }
     }
 
     private fun animateDeckLiftToZero() {
         cancelDeckLift()
-        if (deckLift <= 0f) {
+        if (deckLift <= 0f && deckFade <= 0f) {
             syncDeckToCard()
             return
         }
-        deckLiftAnimator = ValueAnimator.ofFloat(deckLift, 0f).apply {
+        val startLift = deckLift
+        val startFade = deckFade
+        deckLiftAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
             duration = 180L
             addUpdateListener {
-                deckLift = it.animatedValue as Float
+                val k = it.animatedValue as Float
+                deckLift = startLift * k
+                deckFade = startFade * k
                 syncDeckToCard()
             }
             start()
