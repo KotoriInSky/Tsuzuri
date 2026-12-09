@@ -17,10 +17,11 @@ object RideReplay {
         val sb = StringBuilder()
         var wall0 = 0L
         var el0 = 0L
+        // 按录制时的时区换算墙上时间；文件头没写时区（旧录制）才退回本机时区
+        var tz: java.util.TimeZone = java.util.TimeZone.getDefault()
         fun clock(t: Long): String {
             if (wall0 == 0L) return "%8.1fs".format(t / 1000.0)
             val ms = wall0 + (t - el0)
-            val tz = java.util.TimeZone.getDefault()
             val local = ms + tz.getOffset(ms)
             val s = (local / 1000) % 86_400
             return "%02d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60)
@@ -36,6 +37,11 @@ object RideReplay {
                 Regex("wall=(\\d+) elapsed=(\\d+)").find(line)?.let {
                     wall0 = it.groupValues[1].toLong()
                     el0 = it.groupValues[2].toLong()
+                }
+                Regex("tz=(\\S+)").find(line)?.let {
+                    val id = it.groupValues[1]
+                    // getTimeZone 对未知 id 静默返回 GMT，先确认是真实存在的时区
+                    if (id in java.util.TimeZone.getAvailableIDs()) tz = java.util.TimeZone.getTimeZone(id)
                 }
                 continue
             }
