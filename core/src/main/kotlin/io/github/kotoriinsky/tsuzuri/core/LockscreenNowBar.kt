@@ -137,6 +137,40 @@ object LockscreenNowBar {
         return fallbackLabel
     }
 
+    private val HTML_TAG = Regex("<[^<>]*>")
+    private val HTML_BREAK = Regex("<\\s*(br|/p|/div)\\s*/?\\s*>", RegexOption.IGNORE_CASE)
+    private val HTML_NUMERIC_ENTITY = Regex("&#(x[0-9a-fA-F]+|[0-9]+);")
+    private val NAMED_ENTITIES = mapOf(
+        "&nbsp;" to " ",
+        "&lt;" to "<",
+        "&gt;" to ">",
+        "&quot;" to "\"",
+        "&apos;" to "'",
+        "&#39;" to "'",
+    )
+
+    /**
+     * 超级岛文本是按 HTML 渲染的（系统侧 `HtmlCompat.fromHtml`），应用常塞 `<font color=…>` 做变色。
+     * 实时窗只要纯文本：去掉标签、还原实体，没有标记的文本原样返回。
+     */
+    fun stripIslandMarkup(raw: String): String {
+        if (raw.indexOf('<') < 0 && raw.indexOf('&') < 0) return raw
+        var s = HTML_BREAK.replace(raw, " ")
+        s = HTML_TAG.replace(s, "")
+        for ((k, v) in NAMED_ENTITIES) s = s.replace(k, v, ignoreCase = true)
+        s = HTML_NUMERIC_ENTITY.replace(s) { m ->
+            val body = m.groupValues[1]
+            val code = if (body.startsWith("x") || body.startsWith("X")) {
+                body.substring(1).toIntOrNull(16)
+            } else {
+                body.toIntOrNull()
+            }
+            if (code != null && Character.isValidCodePoint(code)) String(Character.toChars(code)) else m.value
+        }
+        s = s.replace("&amp;", "&", ignoreCase = true)
+        return s.replace(Regex("\\s+"), " ").trim()
+    }
+
     /**
      * 判断通知文本是否属于时钟计时器 / 秒表 / 录音机活跃任务，便于 SystemUI 侧筛选映射。
      */

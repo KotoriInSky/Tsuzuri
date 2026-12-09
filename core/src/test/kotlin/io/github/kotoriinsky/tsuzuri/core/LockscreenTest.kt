@@ -60,6 +60,15 @@ class LockscreenTest {
         )
     }
 
+    @Test fun islandMarkupIsStrippedToPlainText() {
+        assertEquals("预计 12 分钟送达", LockscreenNowBar.stripIslandMarkup("预计 <font color='#FF6A00'>12</font> 分钟送达"))
+        assertEquals("取餐码 A&B 8", LockscreenNowBar.stripIslandMarkup("<b>取餐码</b><br/>A&amp;B&nbsp;&#56;"))
+        assertEquals("1 < 2", LockscreenNowBar.stripIslandMarkup("1 &lt; 2"))
+        val plain = "普通文本 a<b"
+        assertEquals(plain, LockscreenNowBar.stripIslandMarkup(plain))
+        assertEquals("纯文本", LockscreenNowBar.stripIslandMarkup("纯文本"))
+    }
+
     @Test fun tweaksNeverSuppressBiometricOrTransientErrorIndications() {
         val cfg = LockscreenTweaks.from(emptyPrefs())
         assertFalse(cfg.enabled)
