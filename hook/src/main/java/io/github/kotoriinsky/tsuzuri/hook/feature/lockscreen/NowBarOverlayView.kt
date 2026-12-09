@@ -2702,9 +2702,11 @@ internal class NowBarOverlayView(
             valueThreshold = 0.5f,
             velocityThreshold = 4f,
             onUpdate = { tx ->
-                shell.translationX = tx
+                // 分组摘要卡要连同底下的堆叠影卡一起走，否则影卡留在原地成了残留
+                val target = removalTargetOf(shell)
+                target.translationX = tx
                 val w = max(dp(200f), shell.width.toFloat())
-                shell.alpha = (1f - (abs(tx) / (w * 0.85f))).coerceIn(0.15f, 1f)
+                target.alpha = (1f - (abs(tx) / (w * 0.85f))).coerceIn(0.15f, 1f)
             },
         )
 
@@ -2753,7 +2755,7 @@ internal class NowBarOverlayView(
                         if (!cancelled && (abs(dx) > w * 0.34f || abs(vx) > 780f)) {
                             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             val exitTarget = if (dx >= 0f) w * 1.15f else -w * 1.15f
-                            shell.animate()
+                            removalTargetOf(shell).animate()
                                 .translationX(exitTarget)
                                 .alpha(0f)
                                 .setDuration(180L)
