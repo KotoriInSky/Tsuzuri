@@ -141,6 +141,26 @@ internal object LockscreenCompat {
         return null
     }
 
+    /**
+     * 直接向 NMS 取监听者可见的全部活跃通知 key，绕开 SystemUI 改写过的 `getActiveNotifications()`
+     * （那条路径会过插件过滤、逐条查 ContentProvider，常驻岛会被滤掉）。
+     * 取不到返回 null，调用方应跳过对账。
+     */
+    fun nmsActiveNotificationKeys(listener: Any?): Set<String>? {
+        if (listener == null) return null
+        return runCatching {
+            val nls = android.service.notification.NotificationListenerService::class.java
+            val nm = findNoArgMethod(nls, "getNotificationInterface")?.invoke(listener) ?: return null
+            val wrapper = findField(nls, "mWrapper")?.get(listener) ?: return null
+            val call = nm.javaClass.methods.firstOrNull {
+                it.name == "getActiveNotificationsFromListener" && it.parameterTypes.size == 3
+            } ?: return null
+            val slice = call.invoke(nm, wrapper, null, 0) ?: return null
+            val list = callNoArg(slice, "getList") as? List<*> ?: return null
+            list.mapNotNullTo(HashSet()) { (it as? android.service.notification.StatusBarNotification)?.key }
+        }.getOrNull()
+    }
+
     fun callNoArg(obj: Any?, name: String): Any? {
         if (obj == null) return null
         return runCatching { findNoArgMethod(obj.javaClass, name)?.invoke(obj) }.getOrNull()

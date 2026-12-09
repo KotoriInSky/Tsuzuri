@@ -57,6 +57,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     private const val TAG = "FP-NowBar"
     private const val FLAG_PROMOTED_ONGOING = 0x00004000
     private const val MAX_NORMAL_NOTIFICATION_CARDS = 6
+    private const val MAX_TOMBSTONES = 256
+    private const val RECONCILE_DELAY_MS = 400L
 
     /** 系统后台常驻/调试/互联噪声包黑名单（不作为普通通知展示在锁屏实时窗）。 */
     private val SYSTEM_NOISE_PACKAGES = setOf(
@@ -106,6 +108,9 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     @Volatile private var pendingFocusCardId: String? = null
     private val notifCards = ConcurrentHashMap<String, NowBarCard>()
     private val observedEntryTimes = ConcurrentHashMap<String, Long>()
+    /** 已移除通知的墓碑（key → postTime）：挡住移除后管线迟到的 shouldHide / onEntryUpdated 把卡片补回来。 */
+    private val removedTombstones = ConcurrentHashMap<String, Long>()
+    private val reconcileRunnable = Runnable { reconcileWithActiveNotifications() }
     private val dismissedIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val hiddenIslandViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
@@ -184,6 +189,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         pendingFocusCardId = null
         notifCards.clear()
         observedEntryTimes.clear()
+        removedTombstones.clear()
+        main.removeCallbacks(reconcileRunnable)
         dismissedIds.clear()
         notifListenerRef = null
         activeNotificationsSeeded = false
@@ -852,6 +859,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                         overlayView?.setSurfaceTone(systemDarkMode, 0f, animateTheme = false)
                         restoreTopDynamicIslands()
                         syncToView()
+                        scheduleReconcile(0L)
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         overlayView?.closeFullscreenImmediate()
@@ -861,6 +869,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                             overlayView?.setSurfaceTone(systemDarkMode, 0f, animateTheme = false)
                         }
                         syncToView()
+                        scheduleReconcile(0L)
                     }
                 }
             }
@@ -924,7 +933,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                     }
                 }
                 val rankingMap = chain.args.getOrNull(1) as? NotificationListenerService.RankingMap
-                runCatching { onNotificationPosted(chain.getArg(0) as? StatusBarNotification, rankingMap, isNewEvent = true) }
+                runCatching {
+                    onNotificationPosted(
+                        chain.getArg(0) as? StatusBarNotification,
+                        rankingMap,
+                        isNewEvent = true,
+                        authoritative = true,
+                    )
+                }
                 chain.proceed()
             })
         }
@@ -976,8 +992,9 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val active = runCatching { service.activeNotifications }.getOrNull() ?: return
         val rankingMap = runCatching { service.currentRanking }.getOrNull()
         for (sbn in active) {
-            runCatching { onNotificationPosted(sbn, rankingMap, isNewEvent = false) }
+            runCatching { onNotificationPosted(sbn, rankingMap, isNewEvent = false, authoritative = true) }
         }
+        scheduleReconcile(0L)
         syncToView()
     }
 
@@ -1087,13 +1104,22 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         rankingMap: NotificationListenerService.RankingMap?,
         isNewEvent: Boolean,
         directImportance: Int? = null,
+        authoritative: Boolean = false,
     ) {
         sbn ?: return
         val n = sbn.notification ?: return
         val extras = n.extras ?: Bundle.EMPTY
         val pkg = sbn.packageName.orEmpty()
         val cardId = "notif:${sbn.key}"
-        sbn.key?.let { observedEntryTimes[it] = sbn.postTime }
+        sbn.key?.let { key ->
+            if (authoritative) {
+                removedTombstones.remove(key)
+            } else if (removedTombstones[key] == sbn.postTime) {
+                // 系统已移除这条通知，管线里残留的旧 entry 不再补回
+                return
+            }
+            observedEntryTimes[key] = sbn.postTime
+        }
 
         val isTimerRec = LockscreenNowBar.isTimerOrRecorderPackage(pkg) && (
             (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
@@ -1300,7 +1326,10 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
 
         fun optStr(obj: JSONObject?, key: String): String? =
-            obj?.optString(key, "")?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            obj?.optString(key, "")
+                ?.let { LockscreenNowBar.stripIslandMarkup(it) }
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
 
         val baseInfo = root.optJSONObject("baseInfo") ?: customObj?.optJSONObject("baseInfo")
         val chatInfo = root.optJSONObject("chatInfo") ?: customObj?.optJSONObject("chatInfo")
@@ -1473,12 +1502,42 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
 
     private fun onNotificationRemoved(sbn: StatusBarNotification?) {
         sbn ?: return
-        sbn.key?.let { observedEntryTimes.remove(it) }
+        sbn.key?.let { key ->
+            observedEntryTimes.remove(key)
+            if (removedTombstones.size > MAX_TOMBSTONES) removedTombstones.clear()
+            removedTombstones[key] = sbn.postTime
+        }
         val cardId = "notif:${sbn.key}"
         if (notifCards.remove(cardId) != null) {
             dismissedIds.remove(cardId)
             main.post { syncToView() }
         }
+        scheduleReconcile()
+    }
+
+    private fun scheduleReconcile(delayMs: Long = RECONCILE_DELAY_MS) {
+        main.removeCallbacks(reconcileRunnable)
+        main.postDelayed(reconcileRunnable, delayMs)
+    }
+
+    /**
+     * 与系统活跃通知列表对账：卡片表只靠事件增量维护，漏一次移除就会一直挂着。
+     * 以 NMS 的原始活跃列表为准，丢掉系统里已不存在的卡片。
+     */
+    private fun reconcileWithActiveNotifications() {
+        val keys = LockscreenCompat.nmsActiveNotificationKeys(notifListenerRef?.get()) ?: return
+        // 空列表分不清「真的没有」还是「拿不到」，此时不动卡片（真清空会走移除事件）
+        if (keys.isEmpty()) return
+        val liveIds = keys.mapTo(HashSet(keys.size * 2)) { "notif:$it" }
+        var changed = false
+        for (id in notifCards.keys) {
+            if (id !in liveIds && notifCards.remove(id) != null) {
+                dismissedIds.remove(id)
+                changed = true
+            }
+        }
+        hookCtx?.log(Log.DEBUG, "[$TAG] 对账：系统活跃=${keys.size} 卡片=${notifCards.size} 清理=$changed")
+        if (changed) main.post { syncToView() }
     }
 
     private fun launchPendingIntentFromLockscreen(pi: PendingIntent) {
