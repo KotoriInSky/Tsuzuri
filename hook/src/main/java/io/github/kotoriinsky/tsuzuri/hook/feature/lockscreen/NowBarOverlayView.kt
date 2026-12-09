@@ -193,6 +193,9 @@ internal class NowBarOverlayView(
     private var layoutSolved: LockscreenNowBarLayout? = null
     private val activeCardRect = RectF()
     private val stack1Rect = RectF()
+    /** 拖动时叠卡往主卡下收拢的进度（0 静止 → 1 完全收拢）。 */
+    private var deckLift = 0f
+    private var deckLiftAnimator: ValueAnimator? = null
     private val stack2Rect = RectF()
 
     // ── 双层硬件模糊层级：blurHost(100dp容器模糊) -> 全屏幕层 / 底部胶囊 / 全屏通知中心 ─
@@ -300,6 +303,7 @@ internal class NowBarOverlayView(
                     cardShell.translationX = x
                     val w = max(1f, activeCardRect.width())
                     cardShell.rotation = if (cards.size > 1) (x / w) * 3.6f else 0f
+                    syncDeckToCard()
                 }
             },
         )
@@ -310,6 +314,7 @@ internal class NowBarOverlayView(
             onUpdate = { y ->
                 if (expandSpring.value < 0.05f) {
                     cardShell.translationY = y
+                    syncDeckToCard()
                 }
             },
         )
@@ -321,6 +326,7 @@ internal class NowBarOverlayView(
                 if (expandSpring.value < 0.05f) {
                     cardShell.scaleX = s
                     cardShell.scaleY = s
+                    syncDeckToCard()
                 }
             },
         )
@@ -790,20 +796,19 @@ internal class NowBarOverlayView(
         cardShell.rotation = 0f
         cardShell.scaleX = 1f
         cardShell.scaleY = 1f
+        cancelDeckLift()
 
         if (cards.size > 1) {
             stackCard1.visibility = View.VISIBLE
             stackCard1.alpha = lerp(0.84f, 0.52f, dozeAmount)
-            stackCard1.translationY = 0f
-            stackCard1.scaleX = 1f
+            resetDeckTransform(stackCard1)
         } else {
             stackCard1.visibility = View.GONE
         }
         if (cards.size >= 3) {
             stackCard2.visibility = View.VISIBLE
             stackCard2.alpha = lerp(0.56f, 0.30f, dozeAmount)
-            stackCard2.translationY = 0f
-            stackCard2.scaleX = 1f
+            resetDeckTransform(stackCard2)
         } else {
             stackCard2.visibility = View.GONE
         }
@@ -1089,7 +1094,6 @@ internal class NowBarOverlayView(
                     pillOffsetXSpring.snapTo(tx, notifyEnd = false)
                     val frac = (abs(dx) / max(1f, activeCardRect.width() * 0.65f)).coerceIn(0f, 1f)
                     if (cards.size > 1) {
-                        cardShell.alpha = 1f - frac * 0.20f
                         updateStackDeckDragProgress(frac)
                     } else {
                         cardShell.alpha = 1f - frac * 0.55f
@@ -1202,25 +1206,70 @@ internal class NowBarOverlayView(
 
     private fun updateStackDeckDragProgress(frac: Float) {
         if (cards.size <= 1) return
-        val k = frac.coerceIn(0f, 1f)
-        stackCard1.scaleX = lerp(0.94f, 0.99f, k)
-        stackCard1.translationY = dp(5f) * k
+        cancelDeckLift()
+        deckLift = frac.coerceIn(0f, 1f)
+        syncDeckToCard()
+    }
+
+    /**
+     * 叠卡与主卡是一个整体：平移、旋转、按压缩放全部跟随主卡，
+     * 只额外叠加拖动时「往主卡下收」的 deckLift 位移。
+     * 枢轴在 [recomputeLayout] 里对准主卡中心，旋转/缩放才是刚体效果。
+     */
+    private fun syncDeckToCard() {
+        if (cards.size <= 1 || expandSpring.value >= 0.05f) return
+        val tx = cardShell.translationX
+        val ty = cardShell.translationY
+        val rot = cardShell.rotation
+        val sc = cardShell.scaleX
+        stackCard1.translationX = tx
+        stackCard1.translationY = ty + dp(5f) * deckLift
+        stackCard1.rotation = rot
+        stackCard1.scaleX = sc
+        stackCard1.scaleY = sc
         if (cards.size >= 3) {
-            stackCard2.scaleX = lerp(0.88f, 0.94f, k)
-            stackCard2.translationY = dp(4f) * k
+            stackCard2.translationX = tx
+            stackCard2.translationY = ty + dp(9f) * deckLift
+            stackCard2.rotation = rot
+            stackCard2.scaleX = sc
+            stackCard2.scaleY = sc
         }
+    }
+
+    private fun animateDeckLiftToZero() {
+        cancelDeckLift()
+        if (deckLift <= 0f) {
+            syncDeckToCard()
+            return
+        }
+        deckLiftAnimator = ValueAnimator.ofFloat(deckLift, 0f).apply {
+            duration = 180L
+            addUpdateListener {
+                deckLift = it.animatedValue as Float
+                syncDeckToCard()
+            }
+            start()
+        }
+    }
+
+    private fun cancelDeckLift() {
+        deckLiftAnimator?.cancel()
+        deckLiftAnimator = null
+    }
+
+    private fun resetDeckTransform(v: View) {
+        v.translationX = 0f
+        v.translationY = 0f
+        v.rotation = 0f
+        v.scaleX = 1f
+        v.scaleY = 1f
     }
 
     private fun springResetPill(vx: Float, vy: Float) {
         cardShell.alpha = 1f
         pillOffsetXSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE, initialVelocity = vx * 0.25f)
         pillOffsetYSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE, initialVelocity = vy * 0.25f)
-        if (cards.size > 1) {
-            stackCard1.animate().scaleX(1f).translationY(0f).setDuration(180L).start()
-            if (cards.size >= 3) {
-                stackCard2.animate().scaleX(1f).translationY(0f).setDuration(180L).start()
-            }
-        }
+        if (cards.size > 1) animateDeckLiftToZero()
     }
 
     private fun cycleCard(delta: Int, vertical: Boolean) {
@@ -1240,10 +1289,7 @@ internal class NowBarOverlayView(
         }
         pillScaleSpring.snapTo(0.95f, notifyEnd = false)
         pillScaleSpring.animateTo(1f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
-        stackCard1.animate().scaleX(1f).translationY(0f).setDuration(180L).start()
-        if (cards.size >= 3) {
-            stackCard2.animate().scaleX(1f).translationY(0f).setDuration(180L).start()
-        }
+        animateDeckLiftToZero()
     }
 
     // ── 全屏 HyperOS 4 通知中心展开/收起物理弹簧驱动 ───────────────────────
@@ -2987,6 +3033,8 @@ internal class NowBarOverlayView(
             }
             stackCard1.setCornerRadius((cornerR - dp(2f)).coerceAtLeast(dp(12f)))
             applyShellBounds(stackCard1, l1, t1, w1, targetH)
+            stackCard1.pivotX = w1 * 0.5f
+            stackCard1.pivotY = activeCardRect.centerY() - t1
             stackCard1.updateSdfSize(w1.toFloat(), targetH.toFloat())
         } else {
             stackCard1.visibility = View.GONE
@@ -3004,6 +3052,8 @@ internal class NowBarOverlayView(
             }
             stackCard2.setCornerRadius((cornerR - dp(4f)).coerceAtLeast(dp(10f)))
             applyShellBounds(stackCard2, l2, t2, w2, targetH)
+            stackCard2.pivotX = w2 * 0.5f
+            stackCard2.pivotY = activeCardRect.centerY() - t2
             stackCard2.updateSdfSize(w2.toFloat(), targetH.toFloat())
         } else {
             stackCard2.visibility = View.GONE
