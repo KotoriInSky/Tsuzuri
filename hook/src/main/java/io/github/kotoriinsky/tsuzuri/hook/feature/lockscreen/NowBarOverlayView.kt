@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -22,6 +23,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.VelocityTracker
+import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -919,7 +921,9 @@ internal class NowBarOverlayView(
                     downRawY = ev.rawY
                     pullDownStartY = ev.rawY
                     fullscreenPulling = false
+                    fullscreenPullUp = false
                     obtainVelocityTracker(ev)
+                    parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     velocityTracker?.addMovement(ev)
@@ -1696,7 +1700,8 @@ internal class NowBarOverlayView(
             cardRadius = cardRadius,
             targetCardW = targetCardW,
             groupBadgeText = "${card.groupChildren.size} ▾",
-            onTapOverride = {
+            onTapOverride = null,
+            onBadgeTap = {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 host.setExpanded(true)
             },
@@ -1843,6 +1848,7 @@ internal class NowBarOverlayView(
         targetCardW: Int,
         groupBadgeText: String?,
         onTapOverride: (() -> Unit)?,
+        onBadgeTap: (() -> Unit)? = null,
     ): MiuiCardShellView {
         val redacted = config.privacyRedact && card.sensitive && deviceLocked
         val shell = MiuiCardShellView(context, isStackPeek = false).apply {
@@ -1951,6 +1957,16 @@ internal class NowBarOverlayView(
                     marginStart = dpInt(6f)
                 },
             )
+            if (onBadgeTap != null) {
+                groupPill.setOnClickListener { onBadgeTap() }
+                // 角标很小，热区四周各扩 12dp
+                titleRow.post {
+                    val hit = Rect()
+                    groupPill.getHitRect(hit)
+                    hit.inset(-dpInt(12f), -dpInt(12f))
+                    titleRow.touchDelegate = TouchDelegate(hit, groupPill)
+                }
+            }
         } else {
             val metaLabel = when (card.kind) {
                 LockscreenNowBar.CardKind.TIMER_RECORDER -> if (card.chronometerBase > 0L) {
