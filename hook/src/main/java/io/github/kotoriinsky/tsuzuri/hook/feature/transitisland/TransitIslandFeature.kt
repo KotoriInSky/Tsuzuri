@@ -34,6 +34,7 @@ import android.widget.RemoteViews
 import android.widget.TextView
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
+import io.github.kotoriinsky.tsuzuri.core.LineStripLayout
 import io.github.kotoriinsky.tsuzuri.core.MetroRoutes
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
 import io.github.kotoriinsky.tsuzuri.core.RideRecord
@@ -63,7 +64,6 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
     private const val TAG = "FP-TransitIsland"
     /** 展开态线路条单行最大宽度（dp）。 */
-    private const val STRIP_ROW_MAX_DP = 296f
     private const val LISTENER = "com.android.systemui.statusbar.notification.MiuiNotificationListener"
     private const val LISTENER_AOSP = "com.android.systemui.statusbar.NotificationListener"
     private const val CHANNEL = "tsuzuri_transit_island"
@@ -739,43 +739,31 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         hookCtx?.log(Log.WARN, "$TAG: 构造方案 B 展开态 RemoteViews 失败，退回官方模板", it)
     }.getOrNull()
 
-    /** 用 Canvas 矢量高清绘制横排多色地铁线路圆角胶囊条。 */
     /**
-     * 展开态线路色块条：**不限条数**，一行放不下就换行（以前超过 320dp 的后几条直接丢掉，
-     * 用户看不出少了线路）。行宽按展开卡内容区留余量取 [STRIP_ROW_MAX_DP]。
+     * 展开态线路色块条（Canvas 矢量绘制）：一行放不下就换行，但总高不超过两行——
+     * 再高会把展开卡底部的「亮码 / 关闭」挤出卡片。超出时先缩小色块，
+     * 仍放不下末尾折成「+N」，排版规则见 [LineStripLayout]。
      */
     private fun renderLineBadgesStrip(density: Float, items: List<TransitIsland.LineBadge>): Bitmap {
         val d = density.coerceAtLeast(2f)
-        val rowH = 26f * d
-        val rowGap = 6f * d
-        val padH = 8f * d
-        val gap = 6f * d
-        val radius = 6f * d
-        val maxRowW = STRIP_ROW_MAX_DP * d
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 12f * d
+            textSize = LineStripLayout.TEXT_SP * d
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
+        val plan = LineStripLayout.plan(
+            textW = items.map { textPaint.measureText(it.name) / d },
+            moreTextW = { n -> textPaint.measureText("+$n") / d },
+        )
+        val s = plan.scale
+        val rowH = LineStripLayout.ROW_H * s * d
+        val rowGap = LineStripLayout.ROW_GAP * s * d
+        val padH = LineStripLayout.PAD_H * s * d
+        val radius = 6f * s * d
+        textPaint.textSize = LineStripLayout.TEXT_SP * s * d
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-        // 先排版：每块的 (行, x, 宽)
-        val widths = items.map { (textPaint.measureText(it.name) + padH * 2f).coerceAtMost(maxRowW) }
-        val placed = ArrayList<Triple<Int, Float, Float>>(items.size)
-        var row = 0
-        var x = 0f
-        var usedW = 0f
-        for (w in widths) {
-            if (x > 0f && x + w > maxRowW) {
-                row++
-                x = 0f
-            }
-            placed += Triple(row, x, w)
-            x += w + gap
-            usedW = maxOf(usedW, x - gap)
-        }
-        val rows = row + 1
-        val totalW = (usedW + 2f * d).toInt().coerceAtLeast((60f * d).toInt())
-        val totalH = (rows * rowH + (rows - 1) * rowGap).toInt()
+        val totalW = (plan.width * d + 2f * d).toInt().coerceAtLeast((60f * d).toInt())
+        val totalH = (plan.height * d).toInt().coerceAtLeast(1)
 
         val bmp = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
         // 控件按位图原始尺寸显示（不缩放），密度必须与绘制时一致，否则会被按 160dpi 换算放大
@@ -783,19 +771,28 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val canvas = Canvas(bmp)
         val fm = textPaint.fontMetrics
         val rect = RectF()
-        for (i in items.indices) {
-            val item = items[i]
-            val (r, px, w) = placed[i]
-            val top = r * (rowH + rowGap)
-            val hex = TransitIsland.resolveAccentColor(item.color)
+        for (chip in plan.chips) {
+            val px = chip.x * d
+            val w = chip.w * d
+            val top = chip.row * (rowH + rowGap)
+            val label: String
+            val hex: String
+            if (chip.index >= 0) {
+                val item = items[chip.index]
+                label = item.name
+                hex = TransitIsland.resolveAccentColor(item.color)
+            } else {
+                label = "+${plan.hidden}"
+                hex = "#48484A"
+            }
             bgPaint.color = runCatching { Color.parseColor(hex) }.getOrDefault(0xFF1677FF.toInt())
-            rect.set(px, top + 1f * d, px + w, top + rowH - 1f * d)
+            rect.set(px, top + 1f * s * d, px + w, top + rowH - 1f * s * d)
             canvas.drawRoundRect(rect, radius, radius, bgPaint)
             textPaint.color = if (TransitIsland.isLightHexColor(hex)) 0xFF111111.toInt() else Color.WHITE
             val baseline = top + rowH / 2f - (fm.ascent + fm.descent) / 2f
             canvas.save()
             canvas.clipRect(rect)
-            canvas.drawText(item.name, px + padH, baseline, textPaint)
+            canvas.drawText(label, px + padH, baseline, textPaint)
             canvas.restore()
         }
         return bmp
