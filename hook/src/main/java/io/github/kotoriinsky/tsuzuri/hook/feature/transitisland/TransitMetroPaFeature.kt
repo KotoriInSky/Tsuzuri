@@ -85,6 +85,7 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
                     .putExtra(TransitIsland.EXTRA_METRO_CITY, event.city)
                     .putExtra(TransitIsland.EXTRA_METRO_INTENT_URI, event.intentUri)
                     .putExtra(TransitIsland.EXTRA_METRO_NATIVE_PKG, event.nativePkg)
+                    .putExtra(TransitIsland.EXTRA_METRO_SOURCE, TransitIsland.METRO_SOURCE_AICR)
                 context.sendBroadcast(forward)
                 ctx.log(
                     Log.INFO,

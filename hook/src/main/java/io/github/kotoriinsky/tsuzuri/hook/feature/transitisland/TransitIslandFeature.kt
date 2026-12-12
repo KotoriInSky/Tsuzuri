@@ -83,6 +83,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private const val METRO_ISLAND_ID = 0x5474FF
     private const val MOD_PKG = "io.github.kotoriinsky.tsuzuri"
     private const val SEQ_ASSET = "transit/metro_sequences.json"
+    /** 压着的报站到点后再多等一点，免得和 deferUntil 卡在同一毫秒。 */
+    private const val DEFER_SLACK_MS = 300L
+    private const val DEFER_MAX_HELD = 3
     private const val METRO_AUTO_EXPIRE_MS = 20L * 60L * 1000L
     /** 到达目的地后 25 秒自动超时退出导航岛，避免地图通知滞留状态栏。 */
     private const val NAV_ARRIVED_EXPIRE_MS = 25_000L
@@ -128,6 +131,19 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     /** 乘车中站序匹配：拦误报 + 给出下一站。只在 [rideLock] 内访问。 */
     private var rideTracker: RideTracker? = null
     private val rideLock = Any()
+    /**
+     * 被站序压着（小爱报站太密）的报站，按到达顺序到点依次重送、各自再过站序；
+     * 期间有新报站被接受就全部作废。只在主线程访问。
+     */
+    private val deferredMetroIntents = ArrayList<Intent>()
+    private var deferredMetroRelease: Runnable? = null
+
+    private data class Tracked(val verdict: RideTracker.Verdict, val next: String?, val deferUntil: Long)
+    private val DROP_VERDICTS = setOf(
+        RideTracker.Verdict.REJECT_ORDER,
+        RideTracker.Verdict.REJECT_SPEED,
+        RideTracker.Verdict.SAME,
+    )
     @Volatile private var dismissedMetroStation: String = ""
     @Volatile private var dismissedUntilMs: Long = 0L
     private val metroExpireRunnable = Runnable { cancelMetroIsland() }
@@ -872,20 +888,42 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                             lastMetroIntentUri,
                             lastDomesticGeoCity,
                         )
-                        trackStation(station, effectiveRiding, now, city)
+                        val gated = intent.getStringExtra(TransitIsland.EXTRA_METRO_SOURCE) == TransitIsland.METRO_SOURCE_AICR &&
+                            !intent.getBooleanExtra(TransitIsland.EXTRA_METRO_RELEASED, false)
+                        trackStation(station, effectiveRiding, now, city, gated)
                     }
+                    if (tracked?.verdict == RideTracker.Verdict.DEFER) {
+                        val delay = (tracked.deferUntil - now).coerceAtLeast(0L) + DEFER_SLACK_MS
+                        hookCtx?.log(Log.INFO, "$TAG: 小爱报站太密，压 ${delay}ms 再判 station=$station current=$activeMetroStation")
+                        markRide(host, "metro_drop", mapOf("station" to station, "why" to "DEFER", "current" to activeMetroStation))
+                        deferredMetroIntents += Intent(intent).putExtra(TransitIsland.EXTRA_METRO_RELEASED, true)
+                        while (deferredMetroIntents.size > DEFER_MAX_HELD) deferredMetroIntents.removeAt(0)
+                        deferredMetroRelease?.let { main.removeCallbacks(it) }
+                        val receiver = this
+                        val release = Runnable {
+                            val batch = deferredMetroIntents.toList()
+                            deferredMetroIntents.clear()
+                            deferredMetroRelease = null
+                            for (held in batch) receiver.onReceive(context, held)
+                        }
+                        deferredMetroRelease = release
+                        main.postDelayed(release, delay)
+                        return
+                    }
+                    // 压着的那条只让「被接受的新报站」作废：被拒的误报不能把压着的真站顶掉
+                    if (tracked != null && tracked.verdict !in DROP_VERDICTS) cancelDeferredMetro()
                     if (tracked == null) {
                         if (effectiveRiding && !rideTrail.accept(station)) {
                             hookCtx?.log(Log.INFO, "$TAG: 乘车中回跳到已过站，按误报丢弃 station=$station current=$activeMetroStation")
                             markRide(host, "metro_drop", mapOf("station" to station, "why" to "trail", "current" to activeMetroStation))
                             return
                         }
-                    } else if (tracked.first == RideTracker.Verdict.REJECT_ORDER ||
-                        tracked.first == RideTracker.Verdict.REJECT_SPEED ||
-                        (effectiveRiding && tracked.first == RideTracker.Verdict.SAME)
+                    } else if (tracked.verdict == RideTracker.Verdict.REJECT_ORDER ||
+                        tracked.verdict == RideTracker.Verdict.REJECT_SPEED ||
+                        (effectiveRiding && tracked.verdict == RideTracker.Verdict.SAME)
                     ) {
-                        hookCtx?.log(Log.INFO, "$TAG: 乘车中站序对不上，按误报丢弃 station=$station verdict=${tracked.first} current=$activeMetroStation")
-                        markRide(host, "metro_drop", mapOf("station" to station, "why" to tracked.first.name, "current" to activeMetroStation))
+                        hookCtx?.log(Log.INFO, "$TAG: 乘车中站序对不上，按误报丢弃 station=$station verdict=${tracked.verdict} current=$activeMetroStation")
+                        markRide(host, "metro_drop", mapOf("station" to station, "why" to tracked.verdict.name, "current" to activeMetroStation))
                         return
                     }
                     // 仅屏蔽同一站（离开本站前不重复弹出）；到达新站时正常触发，不跨站误杀
@@ -925,7 +963,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         cityName = cityName,
                         riding = effectiveRiding,
                         silentUpdate = effectiveRiding || activeMetroStation.isNotEmpty(),
-                        nextStation = tracked?.second,
+                        nextStation = tracked?.next,
                     )
                 }
             }
@@ -1079,16 +1117,16 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
      * 站序匹配：进站（未上车）从这站起算；乘车中返回取舍结果与下一站。
      * 停站序列还没加载好返回 null，调用方退回 [rideTrail]。
      */
-    private fun trackStation(station: String, riding: Boolean, now: Long, city: String): Pair<RideTracker.Verdict, String?>? {
+    private fun trackStation(station: String, riding: Boolean, now: Long, city: String, gated: Boolean): Tracked? {
         val routes = metroRoutes ?: return null
         return runCatching {
             synchronized(rideLock) {
                 val tracker = rideTracker ?: RideTracker(routes).also { rideTracker = it }
                 if (!riding) tracker.reset()
-                val verdict = tracker.onStation(station, now, city)
+                val verdict = tracker.onStation(station, now, city, gated = riding && gated)
                 val next = if (riding) tracker.display().next else null
-                hookCtx?.log(Log.INFO, "$TAG: 站序 station=$station city=$city verdict=$verdict next=${next.orEmpty()} cands=${tracker.display().candidates}")
-                verdict to next
+                hookCtx?.log(Log.INFO, "$TAG: 站序 station=$station city=$city gated=$gated verdict=$verdict next=${next.orEmpty()} cands=${tracker.display().candidates}")
+                Tracked(verdict, next, tracker.deferUntil)
             }
         }.onFailure {
             synchronized(rideLock) { rideTracker = null }
@@ -1114,7 +1152,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         }, "tsuzuri-metro-routes").start()
     }
 
+    private fun cancelDeferredMetro() {
+        deferredMetroRelease?.let { main.removeCallbacks(it) }
+        deferredMetroRelease = null
+        deferredMetroIntents.clear()
+    }
+
     private fun cancelMetroIsland(notifyAnchor: Boolean = true) {
+        main.post { cancelDeferredMetro() }
         activeMetroStation = ""
         activeMetroRiding = false
         rideTrail.reset()

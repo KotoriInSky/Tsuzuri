@@ -77,6 +77,11 @@ object TransitIsland {
     const val EXTRA_METRO_NATIVE_PKG = "native_pkg"
     /** 是否处于乘车中态（true 时胶囊左侧固定「乘坐中」、右侧显示当前站点，且静默更新不弹大卡）。 */
     const val EXTRA_METRO_RIDING = "riding"
+    /** 报站来源：负一屏转发的小爱建议记为 [METRO_SOURCE_AICR]（Geek 围栏，SystemUI 端按最小间隔压着）。 */
+    const val EXTRA_METRO_SOURCE = "source"
+    const val METRO_SOURCE_AICR = "aicr"
+    /** SystemUI 内部：被压着的报站到点重送时带上，不再压。 */
+    const val EXTRA_METRO_RELEASED = "released"
 
     /** 支持的地图与出行导航包名集合。 */
     val MAP_PACKAGES: Set<String> = setOf(
