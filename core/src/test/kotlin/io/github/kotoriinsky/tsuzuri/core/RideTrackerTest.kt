@@ -170,6 +170,44 @@ class RideTrackerTest {
     }
 
     @Test
+    fun `小爱报站间隔不足 140 秒先压着：12-11 实录花神庙压下，南京南照常接上`() {
+        val t = tracker()
+        fun v(s: String, hms: String) = t.onStation(s, at(hms), "nanjing", gated = true)
+        assertEquals(RideTracker.Verdict.START, v("三山街站", "13:59:02"))
+        assertEquals(RideTracker.Verdict.ACCEPT, v("安德门站", "14:06:34"))
+        assertEquals(RideTracker.Verdict.ACCEPT, v("软件大道站", "14:11:35"))
+        // 软件大道之后 76 s 就报花神庙
+        assertEquals(RideTracker.Verdict.DEFER, v("花神庙站", "14:12:51"))
+        assertEquals(at("14:13:55"), t.deferUntil)
+        // 到点前南京南先来了：按漏一站接受，压着的花神庙作废
+        assertEquals(RideTracker.Verdict.ACCEPT, v("南京南站", "14:15:26"))
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, v("安德门站", "14:22:29"))
+        assertEquals(RideTracker.Verdict.TRANSFER, v("宏运大道站", "14:23:30"))
+        assertEquals("胜太西路站", t.display().next)
+    }
+
+    @Test
+    fun `压着的报站到点再送：仍要过站序，顺的接受、回跳的照样拒`() {
+        val t = tracker()
+        t.onStation("宏运大道站", 0, "nanjing")
+        t.onStation("胜太西路站", 200_000, "nanjing", gated = true)
+        assertEquals(RideTracker.Verdict.DEFER, t.onStation("天元西路站", 300_000, "nanjing", gated = true))
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("天元西路站", t.deferUntil, "nanjing"))
+        assertEquals("九龙湖站", t.display().next)
+
+        assertEquals(RideTracker.Verdict.DEFER, t.onStation("宏运大道站", 400_000, "nanjing", gated = true))
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("宏运大道站", t.deferUntil, "nanjing"))
+    }
+
+    @Test
+    fun `不设 gated 的来源（我们自己的围栏）不受间隔限制`() {
+        val t = tracker()
+        t.onStation("宏运大道站", 0, "nanjing")
+        t.onStation("胜太西路站", 120_000, "nanjing")
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("天元西路站", 180_000, "nanjing"))
+    }
+
+    @Test
     fun `换乘站漏报：被拒的站之后紧接着来一站能接上，就改认这两站`() {
         val t = tracker()
         t.onStation("软件大道站", 0, "nanjing")

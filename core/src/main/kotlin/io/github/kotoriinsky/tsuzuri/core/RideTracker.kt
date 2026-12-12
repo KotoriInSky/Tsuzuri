@@ -45,6 +45,12 @@ class RideTracker(
          * 不到这个间隔的先当待定，下一站能接在它后面再改认。
          */
         val minTurnBackMs: Long = 240_000L,
+        /**
+         * 小爱建议（Geek 围栏）两次报站的最小间隔。ColorOS 对同一个 Geek SDK 用 140 s
+         * （metis `metroJikeMinEnterIntervalMs`）；我们抓到的误报都在上一报站后 1:44–1:47。
+         * 只对 `gated = true` 的报站生效，不到间隔返回 [Verdict.DEFER]，由调用方到点再送一次。
+         */
+        val minGatedIntervalMs: Long = 140_000L,
     )
 
     enum class Verdict {
@@ -66,6 +72,8 @@ class RideTracker(
         TRANSFER,
         /** 序列里没有这一站：只显示站名，不做推算。 */
         UNKNOWN,
+        /** 离上次确认太近（[Config.minGatedIntervalMs]）：先压着，到 [deferUntil] 再送一次。 */
+        DEFER,
     }
 
     data class Display(
@@ -106,6 +114,9 @@ class RideTracker(
 
     val active: Boolean get() = current.isNotEmpty()
 
+    /** 被 [Verdict.DEFER] 压着的报站最早什么时候可以再送（与 onStation 的 t 同一时基）。 */
+    val deferUntil: Long get() = confirmedAt + cfg.minGatedIntervalMs
+
     fun reset() {
         cands = emptyList()
         current = ""
@@ -118,10 +129,19 @@ class RideTracker(
         clearPending()
     }
 
-    fun onStation(name: String, t: Long, city: String = ""): Verdict {
+    /**
+     * @param gated 来源是小爱建议（Geek 围栏）：离上次确认不到 [Config.minGatedIntervalMs] 先压着。
+     *   到点后调用方以 `gated = false` 再送一次，这时仍要过站序判断。
+     */
+    fun onStation(name: String, t: Long, city: String = "", gated: Boolean = false): Verdict {
         val key = MetroRoutes.norm(name)
         if (key.isEmpty()) return Verdict.SAME
         if (!active) return start(name, t, city)
+        if (gated && t - confirmedAt < cfg.minGatedIntervalMs &&
+            key != confirmedStop?.key && key != MetroRoutes.norm(current)
+        ) {
+            return Verdict.DEFER
+        }
         if (cands.isEmpty()) return onUnknownLine(name, t, city)
         // 已确认的站再报一次（小爱重复推送 / 迟到的同站）：忽略
         if (key == confirmedStop?.key || key == MetroRoutes.norm(current) && cands.all { it.pos == it.confirmed }) {
