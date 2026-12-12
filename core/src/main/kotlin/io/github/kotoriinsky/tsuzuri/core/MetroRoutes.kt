@@ -25,9 +25,15 @@ class MetroRoutes(val sequences: List<Seq>) {
             else -> null
         }
 
-        /** 方向文案：环线取「顺时针 / 内圈」之类，普通线取终点站。 */
-        val heading: String
-            get() = if (loop) loopLabel(name) else "开往 ${stops.last().name}"
+        /**
+         * 方向文案：环线取「顺时针 / 内圈」之类，普通线取终点站。
+         * 环线名里没写方向（郑州 5 号线、哈尔滨 3 号线、济南云巴、香港轻铁 705/706）
+         * 就按站点坐标的绕行方向算顺 / 逆时针，免得把整串线路名当方向显示。
+         */
+        val heading: String by lazy {
+            if (loop) loopLabel(name) ?: if (signedArea(stops) > 0) "逆时针" else "顺时针"
+            else "开往 ${stops.last().name}"
+        }
     }
 
     private val byKey: Map<String, List<Pair<Int, Int>>> = buildMap<String, MutableList<Pair<Int, Int>>> {
@@ -55,11 +61,19 @@ class MetroRoutes(val sequences: List<Seq>) {
             return s.removeSuffix("站")
         }
 
-        fun loopLabel(name: String): String {
-            for (label in listOf("顺时针", "逆时针", "内圈", "外圈", "内环", "外环")) {
-                if (name.contains(label)) return label
+        /** 环线名里写明的方向；没写返回 null。 */
+        fun loopLabel(name: String): String? =
+            listOf("顺时针", "逆时针", "内圈", "外圈", "内环", "外环").firstOrNull { name.contains(it) }
+
+        /** 站点连成的多边形有向面积（x = 经度，y = 纬度）：正 = 逆时针绕行。 */
+        fun signedArea(stops: List<Stop>): Double {
+            var sum = 0.0
+            for (i in stops.indices) {
+                val a = stops[i]
+                val b = stops[(i + 1) % stops.size]
+                sum += a.lon * b.lat - b.lon * a.lat
             }
-            return name.substringAfterLast('：').substringAfterLast(':').trim().ifEmpty { "环线" }
+            return sum / 2
         }
 
         fun parseJson(raw: String): MetroRoutes {

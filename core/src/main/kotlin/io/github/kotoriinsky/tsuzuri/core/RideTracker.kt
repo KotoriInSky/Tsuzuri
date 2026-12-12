@@ -13,6 +13,9 @@ import kotlin.math.sqrt
  * - 报站 → 在候选的序列里往前找这一站；找到就收窄候选，找不到就当误报（可自我纠正）
  * - 停站（加速度检测）→ 每个候选推算到自己序列的下一站；快车与普通车在这里自然分开
  * - 显示只在所有候选一致时给出下一站；不一致退回「开往 X」或环线方向
+ * - 换乘 / 折返：新站是当前站在**别的序列**上的紧邻下一站，就换到那些序列
+ * - 换乘站漏报：被拒的站之后紧接着又来一站、两站在某条序列上前后相接，就改认这两站
+ * - 序列里查不到的线路：退回 [RideStationTrail]，只拦回跳两站以前的误报
  *
  * 纯函数状态机，时间都由调用方给（毫秒，单调递增即可）。
  */
@@ -51,8 +54,10 @@ class RideTracker(
         REJECT_ORDER,
         /** 两站距离 / 间隔时间不合理。 */
         REJECT_SPEED,
-        /** 被拒的站反复出现，改为以它重新起算。 */
+        /** 被拒的站反复出现，或下一站能接在被拒的站后面：改为以它重新起算。 */
         RESET,
+        /** 当前站在别的序列上的紧邻下一站：换乘，或往回坐了一站。 */
+        TRANSFER,
         /** 序列里没有这一站：只显示站名，不做推算。 */
         UNKNOWN,
     }
@@ -88,6 +93,10 @@ class RideTracker(
     private var pendingKey = ""
     private var pendingFirst = 0L
     private var pendingCount = 0
+    /** 被拒的站作为起点时的候选：下一站若能接在它后面，就说明是我们错了（漏报了换乘站）。 */
+    private var pendingCands: List<Cand> = emptyList()
+    /** 线路不在序列里时的兜底。 */
+    private val trail = RideStationTrail()
 
     val active: Boolean get() = current.isNotEmpty()
 
@@ -99,6 +108,7 @@ class RideTracker(
         confirmedCount = 0
         atStation = true
         detectorSeen = false
+        trail.reset()
         clearPending()
     }
 
@@ -106,6 +116,7 @@ class RideTracker(
         val key = MetroRoutes.norm(name)
         if (key.isEmpty()) return Verdict.SAME
         if (!active) return start(name, t, city)
+        if (cands.isEmpty()) return onUnknownLine(name, t, city)
         // 已确认的站再报一次（小爱重复推送 / 迟到的同站）：忽略
         if (key == confirmedStop?.key || key == MetroRoutes.norm(current) && cands.all { it.pos == it.confirmed }) {
             return Verdict.SAME
@@ -119,7 +130,9 @@ class RideTracker(
                 Hit(Cand(c.seq, i, maxOf(i, c.pos)), skip = maxOf(0, i - c.pos), exact = i <= c.pos && c.pos != c.confirmed)
             }
         }
-        if (hits.isEmpty()) return reject(name, t, city, Verdict.REJECT_ORDER)
+        if (hits.isEmpty()) {
+            return transfer(key, name, t) ?: followPending(key, name, t) ?: reject(name, t, city, Verdict.REJECT_ORDER)
+        }
         // 有停站检测时，优先保留不需要「漏一站」就能解释的候选：快车与普通车在这里分开。
         // 没有检测时漏报和快车无法区分，全部保留（下一站显示会因此退回「开往」）
         val minSkip = hits.minOf { it.skip }
@@ -175,17 +188,70 @@ class RideTracker(
         cands.map { routes.sequences[it.seq].heading }.distinct().size == 1
 
     private fun start(name: String, t: Long, city: String): Verdict {
+        cands = startCands(name, city)
+        val stop = cands.firstOrNull()?.let { seqAt(it.seq, it.pos) }
+        confirmedCount = 0
+        trail.reset(name)
+        confirm(name, stop, t)
+        atStation = true
+        return if (cands.isEmpty()) Verdict.UNKNOWN else Verdict.START
+    }
+
+    private fun startCands(name: String, city: String): List<Cand> {
         val hits = routes.find(name, city)
-        cands = hits.mapNotNull { (si, pi) ->
+        return hits.mapNotNull { (si, pi) ->
             val seq = routes.sequences[si]
             // 终点站不能作为「乘车中」的起点方向（除非环线）
             if (!seq.loop && pi == seq.stops.lastIndex) null else Cand(si, pi, pi)
         }.ifEmpty { hits.map { (si, pi) -> Cand(si, pi, pi) } }
-        val stop = cands.firstOrNull()?.let { seqAt(it.seq, it.pos) }
-        confirmedCount = 0
+    }
+
+    /**
+     * 新站是当前确认站在别的序列上的**紧邻**下一站：换乘（南京南 1 号线 → 3 号线宏运大道），
+     * 或真的往回坐了一站。只认紧邻：回跳两站以前正是小爱最常见的误报，不能借这条路放过去。
+     */
+    private fun transfer(key: String, name: String, t: Long): Verdict? {
+        val from = confirmedStop ?: return null
+        val city = routes.sequences[cands.first().seq].city
+        val next = routes.find(from.name, city).mapNotNull { (si, pi) ->
+            if (seqAt(si, pi + 1)?.key == key) Cand(si, pi + 1, pi + 1) else null
+        }.distinct()
+        if (next.isEmpty()) return null
+        val stop = seqAt(next.first().seq, next.first().pos)!!
+        if (tooFast(stop, t)) return null
+        cands = next
         confirm(name, stop, t)
-        atStation = true
-        return if (cands.isEmpty()) Verdict.UNKNOWN else Verdict.START
+        return Verdict.TRANSFER
+    }
+
+    /** 上一个被拒的站之后，这一站正好接在它后面：多半是漏报了换乘站，以这两站重新起算。 */
+    private fun followPending(key: String, name: String, t: Long): Verdict? {
+        if (pendingCands.isEmpty() || key == pendingKey) return null
+        val follow = pendingCands.mapNotNull { c ->
+            (c.pos + 1..c.pos + cfg.maxSkip).firstOrNull { i -> seqAt(c.seq, i)?.key == key }?.let { Cand(c.seq, it, it) }
+        }.distinct()
+        if (follow.isEmpty()) return null
+        cands = follow
+        confirmedCount = 1
+        confirm(name, seqAt(follow.first().seq, follow.first().pos), t)
+        return Verdict.RESET
+    }
+
+    /** 线路不在序列里：查得到就从这站起算，查不到只按站名轨迹拦回跳。 */
+    private fun onUnknownLine(name: String, t: Long, city: String): Verdict {
+        if (MetroRoutes.norm(name) == MetroRoutes.norm(current)) return Verdict.SAME
+        if (routes.find(name, city).isNotEmpty()) {
+            start(name, t, city)
+            return Verdict.RESET
+        }
+        if (!trail.accept(name)) return Verdict.REJECT_ORDER
+        current = name
+        confirmedStop = null
+        confirmedAt = t
+        confirmedCount++
+        if (!detectorSeen) atStation = true
+        clearPending()
+        return Verdict.UNKNOWN
     }
 
     private fun confirm(name: String, stop: MetroRoutes.Stop?, t: Long) {
@@ -208,6 +274,7 @@ class RideTracker(
             pendingKey = key
             pendingFirst = t
             pendingCount = 1
+            pendingCands = startCands(name, city)
         }
         if (pendingCount >= cfg.pendingRepeat || (pendingCount > 1 && t - pendingFirst >= cfg.pendingMs)) {
             start(name, t, city)
@@ -220,6 +287,7 @@ class RideTracker(
         pendingKey = ""
         pendingFirst = 0L
         pendingCount = 0
+        pendingCands = emptyList()
     }
 
     private fun tooFast(stop: MetroRoutes.Stop, t: Long): Boolean {

@@ -141,6 +141,98 @@ class RideTrackerTest {
         assertEquals("诚信大道站", t.display().next)
     }
 
+    /** hh:mm:ss → 毫秒。 */
+    private fun at(hms: String): Long = hms.split(':').map { it.toLong() }.let { (h, m, s) -> ((h * 60 + m) * 60 + s) * 1000 }
+
+    @Test
+    fun `南京 12-11 实录：1 号线南京南换乘 3 号线，两次回跳误报被拒，漏报九龙湖仍接得上`() {
+        val t = tracker()
+        // aicr debug_log 的进站时刻
+        assertEquals(RideTracker.Verdict.START, t.onStation("三山街站", at("13:59:02"), "nanjing"))
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("安德门站", at("14:06:34"), "nanjing"))
+        t.onStation("软件大道站", at("14:11:35"), "nanjing")
+        t.onStation("花神庙站", at("14:12:51"), "nanjing")
+        t.onStation("南京南站", at("14:15:26"), "nanjing")
+        assertEquals("双龙大道站", t.display().next)
+        // 南京南之后又报安德门：往回 4 站
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("安德门站", at("14:22:29"), "nanjing"))
+        // 换乘 3 号线：宏运大道是南京南在 3 号线上的下一站
+        assertEquals(RideTracker.Verdict.TRANSFER, t.onStation("宏运大道站", at("14:23:30"), "nanjing"))
+        assertEquals("胜太西路站", t.display().next)
+        assertEquals("开往 秣陵站", t.display().heading)
+        t.onStation("胜太西路站", at("14:25:33"), "nanjing")
+        t.onStation("天元西路站", at("14:29:03"), "nanjing")
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("宏运大道站", at("14:30:47"), "nanjing"))
+        assertEquals("九龙湖站", t.display().next)
+        // 九龙湖没报，直接报诚信大道
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("诚信大道站", at("14:35:46"), "nanjing"))
+        assertEquals("东大九龙湖校区站", t.display().next)
+    }
+
+    @Test
+    fun `换乘站漏报：被拒的站之后紧接着来一站能接上，就改认这两站`() {
+        val t = tracker()
+        t.onStation("软件大道站", 0, "nanjing")
+        t.onStation("花神庙站", 120_000, "nanjing")
+        // 南京南没报，直接到了 3 号线宏运大道
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("宏运大道站", 600_000, "nanjing"))
+        assertEquals(RideTracker.Verdict.RESET, t.onStation("胜太西路站", 750_000, "nanjing"))
+        assertEquals("天元西路站", t.display().next)
+        assertEquals("开往 秣陵站", t.display().heading)
+    }
+
+    @Test
+    fun `往回坐一站：按折返接受`() {
+        val t = tracker()
+        t.onStation("宏运大道站", 0, "nanjing")
+        t.onStation("胜太西路站", 120_000, "nanjing")
+        assertEquals(RideTracker.Verdict.TRANSFER, t.onStation("宏运大道站", 600_000, "nanjing"))
+        assertEquals("南京南站", t.display().next)
+    }
+
+    @Test
+    fun `北京 2 号线：积水潭到西直门跨过序列首尾，下一站接着走`() {
+        val t = tracker()
+        t.onStation("鼓楼大街站", 0, "beijing")
+        t.onStation("积水潭站", 120_000, "beijing")
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("西直门站", 240_000, "beijing"))
+        assertEquals("车公庄站", t.display().next)
+        assertEquals("外环", t.display().heading)
+    }
+
+    @Test
+    fun `郑州 5 号线名字里没写方向：按坐标给顺逆时针，不把线路名当方向`() {
+        val t = tracker()
+        t.onStation("月季公园站", 0, "zhengzhou")
+        t.onStation("沙口路站", 120_000, "zhengzhou")
+        assertEquals("海滩寺站", t.display().next)
+        val heading = t.display().heading
+        assertTrue(heading == "顺时针" || heading == "逆时针", "heading=$heading")
+    }
+
+    @Test
+    fun `环线坐标绕向与名字里写的顺逆时针一致`() {
+        val named = routes.sequences.filter { it.loop && (it.name.contains("顺时针") || it.name.contains("逆时针")) }
+        assertTrue(named.isNotEmpty())
+        for (s in named) {
+            val geo = if (MetroRoutes.signedArea(s.stops) > 0) "逆时针" else "顺时针"
+            assertTrue(s.name.contains(geo), "${s.name} 算出 $geo")
+        }
+        for (s in routes.sequences.filter { it.loop }) {
+            assertTrue(s.heading.length <= 3, "${s.name} 的方向文案是 ${s.heading}")
+        }
+    }
+
+    @Test
+    fun `序列里没有的线路：只拦回跳两站以前的误报`() {
+        val t = tracker()
+        assertEquals(RideTracker.Verdict.UNKNOWN, t.onStation("甲站", 0, "nanjing"))
+        assertEquals(RideTracker.Verdict.UNKNOWN, t.onStation("乙站", 120_000, "nanjing"))
+        assertEquals(RideTracker.Verdict.UNKNOWN, t.onStation("丙站", 240_000, "nanjing"))
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("甲站", 360_000, "nanjing"))
+        assertEquals("丙站", t.display().current)
+    }
+
     @Test
     fun `序列里没有的站：只显示站名`() {
         val t = tracker()
