@@ -39,6 +39,12 @@ class RideTracker(
         val pendingRepeat: Int = 2,
         /** 被拒的站隔这么久还在报，就改为接受。 */
         val pendingMs: Long = 90_000L,
+        /**
+         * 报回上一站至少要隔这么久才直接认作折返。真折返要下车、换站台、等车再坐一站，
+         * 几分钟起步；小爱的回跳误报多在上一报站后 1 分 45 秒左右（12-07 / 12-11 实录）。
+         * 不到这个间隔的先当待定，下一站能接在它后面再改认。
+         */
+        val minTurnBackMs: Long = 240_000L,
     )
 
     enum class Verdict {
@@ -208,10 +214,13 @@ class RideTracker(
 
     /**
      * 新站是当前确认站在别的序列上的**紧邻**下一站：换乘（南京南 1 号线 → 3 号线宏运大道），
-     * 或真的往回坐了一站。只认紧邻：回跳两站以前正是小爱最常见的误报，不能借这条路放过去。
+     * 或真的往回坐了一站（要隔够 [Config.minTurnBackMs]）。只认紧邻：回跳两站以前
+     * 正是小爱最常见的误报，不能借这条路放过去。
      */
     private fun transfer(key: String, name: String, t: Long): Verdict? {
         val from = confirmedStop ?: return null
+        val turnBack = cands.any { seqAt(it.seq, it.confirmed - 1)?.key == key }
+        if (turnBack && t - confirmedAt < cfg.minTurnBackMs) return null
         val city = routes.sequences[cands.first().seq].city
         val next = routes.find(from.name, city).mapNotNull { (si, pi) ->
             if (seqAt(si, pi + 1)?.key == key) Cand(si, pi + 1, pi + 1) else null

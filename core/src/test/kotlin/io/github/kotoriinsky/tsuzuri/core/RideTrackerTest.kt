@@ -191,6 +191,27 @@ class RideTrackerTest {
     }
 
     @Test
+    fun `报回上一站太快（1 分 44 秒）：当误报，不翻方向`() {
+        val t = tracker()
+        t.onStation("胜太西路站", 0, "nanjing")
+        t.onStation("天元西路站", 200_000, "nanjing")
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("胜太西路站", 304_000, "nanjing"))
+        assertEquals("九龙湖站", t.display().next)
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("九龙湖站", 400_000, "nanjing"))
+        assertEquals("诚信大道站", t.display().next)
+    }
+
+    @Test
+    fun `很快就真的往回坐：报回上一站先待定，再报一站接得上就改认反方向`() {
+        val t = tracker()
+        t.onStation("胜太西路站", 0, "nanjing")
+        t.onStation("天元西路站", 200_000, "nanjing")
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("胜太西路站", 330_000, "nanjing"))
+        assertEquals(RideTracker.Verdict.RESET, t.onStation("宏运大道站", 480_000, "nanjing"))
+        assertEquals("南京南站", t.display().next)
+    }
+
+    @Test
     fun `北京 2 号线：积水潭到西直门跨过序列首尾，下一站接着走`() {
         val t = tracker()
         t.onStation("鼓楼大街站", 0, "beijing")
