@@ -34,9 +34,11 @@ import android.widget.RemoteViews
 import android.widget.TextView
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
+import io.github.kotoriinsky.tsuzuri.core.MetroRoutes
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
 import io.github.kotoriinsky.tsuzuri.core.RideRecord
 import io.github.kotoriinsky.tsuzuri.core.RideStationTrail
+import io.github.kotoriinsky.tsuzuri.core.RideTracker
 import io.github.kotoriinsky.tsuzuri.core.TransitIsland
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
@@ -79,6 +81,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private const val OP_CLOSE_NAV = "close_nav"
     private const val BASE_NAV_ID = 0x547400
     private const val METRO_ISLAND_ID = 0x5474FF
+    private const val MOD_PKG = "io.github.kotoriinsky.tsuzuri"
+    private const val SEQ_ASSET = "transit/metro_sequences.json"
     private const val METRO_AUTO_EXPIRE_MS = 20L * 60L * 1000L
     /** 到达目的地后 25 秒自动超时退出导航岛，避免地图通知滞留状态栏。 */
     private const val NAV_ARRIVED_EXPIRE_MS = 25_000L
@@ -116,8 +120,14 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     @Volatile private var lastDomesticGeoCity: String = ""
     @Volatile private var activeMetroStation: String = ""
     @Volatile private var activeMetroRiding: Boolean = false
-    /** 本程已到站轨迹：丢掉小爱建议乘车中「回跳两站以前」的误报。 */
+    /** 本程已到站轨迹：丢掉小爱建议乘车中「回跳两站以前」的误报。停站序列没加载好时用。 */
     private val rideTrail = RideStationTrail()
+    /** 停站序列（docs/109）：后台加载，加载好之前退回 [rideTrail]。 */
+    @Volatile private var metroRoutes: MetroRoutes? = null
+    @Volatile private var routesLoading = false
+    /** 乘车中站序匹配：拦误报 + 给出下一站。只在 [rideLock] 内访问。 */
+    private var rideTracker: RideTracker? = null
+    private val rideLock = Any()
     @Volatile private var dismissedMetroStation: String = ""
     @Volatile private var dismissedUntilMs: Long = 0L
     private val metroExpireRunnable = Runnable { cancelMetroIsland() }
@@ -219,6 +229,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         activeMetroStation = ""
         activeMetroRiding = false
         rideTrail.reset()
+        synchronized(rideLock) { rideTracker?.reset() }
         dismissedMetroStation = ""
         dismissedUntilMs = 0L
         main.post {
@@ -476,6 +487,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         cityName: String = "",
         riding: Boolean = false,
         silentUpdate: Boolean = false,
+        nextStation: String? = null,
     ) {
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(nm)
@@ -503,11 +515,21 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val providerAppBitmap = if (reminderOnly) null else resolveAppBitmap(host, iconPkg)
         val icon = Icon.createWithBitmap(badgeBitmap)
         val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO).put("picDark", PIC_METRO)
-        val leftCapsule = if (riding) "乘坐中" else station
-        val rightCapsule = if (riding) station else TransitIsland.compactCapsuleLines(lines)
+        // 乘车中报到一站就算已过这站：站序能定出下一站时直接显示下一站
+        val next = nextStation?.takeIf { riding && it.isNotBlank() }
+        val leftCapsule = when {
+            next != null -> "下一站"
+            riding -> "乘坐中"
+            else -> station
+        }
+        val rightCapsule = when {
+            next != null -> next
+            riding -> station
+            else -> TransitIsland.compactCapsuleLines(lines)
+        }
         val cardSubtitle = lines.ifBlank { detail }
-        // 展开态标题只给当前站点，保持极简聚焦
-        val expandTitle = station
+        // 展开态标题只给一个站，保持极简聚焦
+        val expandTitle = if (next != null) "下一站 $next" else station
         val shouldFloat = !riding && !silentUpdate
 
         val bigIsland = JSONObject()
@@ -568,7 +590,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .put("notifyId", "com.android.systemui.$CHANNEL.$METRO_ISLAND_ID")
             .put("content", cardSubtitle)
             .put("ticker", "$leftCapsule · $rightCapsule")
-            .put("aodTitle", station)
+            .put("aodTitle", expandTitle)
             .put("tickerPic", PIC_METRO)
             .put("tickerPicDark", PIC_METRO)
             .put("aodPic", PIC_METRO)
@@ -653,7 +675,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 scheduleCapsuleMarquee(host, leftCapsule, rightCapsule)
                 hookCtx?.log(
                     Log.INFO,
-                    "$TAG: 已挂出地铁岛 station=$station riding=$riding float=$shouldFloat badges=${lineItems.size} reminderOnly=$reminderOnly provider=$provider",
+                    "$TAG: 已挂出地铁岛 station=$station next=${next.orEmpty()} riding=$riding float=$shouldFloat badges=${lineItems.size} reminderOnly=$reminderOnly provider=$provider",
                 )
             }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁岛失败", it) }
@@ -842,9 +864,31 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         markRide(host, "metro_drop", mapOf("station" to station, "why" to "same"))
                         return
                     }
-                    if (effectiveRiding && !rideTrail.accept(station)) {
-                        hookCtx?.log(Log.INFO, "$TAG: 乘车中回跳到已过站，按误报丢弃 station=$station current=$activeMetroStation")
-                        markRide(host, "metro_drop", mapOf("station" to station, "why" to "trail", "current" to activeMetroStation))
+                    val topicEarly = intent.getStringExtra(TransitIsland.EXTRA_METRO_TOPIC).orEmpty().trim()
+                    val tracked = if (topicEarly == TransitIsland.TOPIC_METRO_OVERSEAS) {
+                        null
+                    } else {
+                        val city = TransitIsland.inferDomesticCityId(
+                            intent.getStringExtra(TransitIsland.EXTRA_METRO_CITY).orEmpty().trim(),
+                            station,
+                            intent.getStringExtra(TransitIsland.EXTRA_METRO_LINES).orEmpty(),
+                            lastMetroIntentUri,
+                            lastDomesticGeoCity,
+                        )
+                        trackStation(station, effectiveRiding, now, city)
+                    }
+                    if (tracked == null) {
+                        if (effectiveRiding && !rideTrail.accept(station)) {
+                            hookCtx?.log(Log.INFO, "$TAG: 乘车中回跳到已过站，按误报丢弃 station=$station current=$activeMetroStation")
+                            markRide(host, "metro_drop", mapOf("station" to station, "why" to "trail", "current" to activeMetroStation))
+                            return
+                        }
+                    } else if (tracked.first == RideTracker.Verdict.REJECT_ORDER ||
+                        tracked.first == RideTracker.Verdict.REJECT_SPEED ||
+                        (effectiveRiding && tracked.first == RideTracker.Verdict.SAME)
+                    ) {
+                        hookCtx?.log(Log.INFO, "$TAG: 乘车中站序对不上，按误报丢弃 station=$station verdict=${tracked.first} current=$activeMetroStation")
+                        markRide(host, "metro_drop", mapOf("station" to station, "why" to tracked.first.name, "current" to activeMetroStation))
                         return
                     }
                     // 仅屏蔽同一站（离开本站前不重复弹出）；到达新站时正常触发，不跨站误杀
@@ -884,6 +928,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         cityName = cityName,
                         riding = effectiveRiding,
                         silentUpdate = effectiveRiding || activeMetroStation.isNotEmpty(),
+                        nextStation = tracked?.second,
                     )
                 }
             }
@@ -894,6 +939,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 }
                 host.registerReceiver(rcv, filter, Context.RECEIVER_EXPORTED)
                 metroReceiver = rcv
+                loadMetroRoutesAsync(host)
             }.onFailure { hookCtx?.log(Log.WARN, "$TAG: 注册地铁围栏接收器失败", it) }
         }
 
@@ -1032,10 +1078,50 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         }
     }
 
+    /**
+     * 站序匹配：进站（未上车）从这站起算；乘车中返回取舍结果与下一站。
+     * 停站序列还没加载好返回 null，调用方退回 [rideTrail]。
+     */
+    private fun trackStation(station: String, riding: Boolean, now: Long, city: String): Pair<RideTracker.Verdict, String?>? {
+        val routes = metroRoutes ?: return null
+        return runCatching {
+            synchronized(rideLock) {
+                val tracker = rideTracker ?: RideTracker(routes).also { rideTracker = it }
+                if (!riding) tracker.reset()
+                val verdict = tracker.onStation(station, now, city)
+                val next = if (riding) tracker.display().next else null
+                hookCtx?.log(Log.INFO, "$TAG: 站序 station=$station city=$city verdict=$verdict next=${next.orEmpty()} cands=${tracker.display().candidates}")
+                verdict to next
+            }
+        }.onFailure {
+            synchronized(rideLock) { rideTracker = null }
+            hookCtx?.log(Log.WARN, "$TAG: 站序匹配异常，本程退回站名轨迹", it)
+        }.getOrNull()
+    }
+
+    private fun loadMetroRoutesAsync(host: Context) {
+        if (metroRoutes != null || routesLoading) return
+        routesLoading = true
+        Thread({
+            runCatching {
+                val mod = host.createPackageContext(MOD_PKG, Context.CONTEXT_IGNORE_SECURITY)
+                val text = mod.assets.open(SEQ_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                MetroRoutes.parseJson(text)
+            }.onSuccess {
+                metroRoutes = it
+                hookCtx?.log(Log.INFO, "$TAG: 停站序列已加载 seqs=${it.sequences.size}")
+            }.onFailure {
+                hookCtx?.log(Log.WARN, "$TAG: 加载停站序列失败，乘车中只按站名轨迹拦回跳", it)
+            }
+            routesLoading = false
+        }, "tsuzuri-metro-routes").start()
+    }
+
     private fun cancelMetroIsland(notifyAnchor: Boolean = true) {
         activeMetroStation = ""
         activeMetroRiding = false
         rideTrail.reset()
+        synchronized(rideLock) { rideTracker?.reset() }
         main.removeCallbacks(metroExpireRunnable)
         if (notifyAnchor) {
             hostContext?.let { notifyDomesticAnchor(it, active = false, station = "") }
