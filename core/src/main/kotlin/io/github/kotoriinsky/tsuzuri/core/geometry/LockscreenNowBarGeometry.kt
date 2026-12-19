@@ -44,6 +44,10 @@ data class LockscreenNowBarLayout(
     val notificationMaxBottomPx: Float,
     /** 下半屏实时预览台的裁剪视口（整屏坐标系）。 */
     val previewViewport: ScreenRect,
+    /** 主岛左侧活动缩略图标圆形矩形；无则 null。 */
+    val leftSideIconRect: ScreenRect? = null,
+    /** 主岛右侧活动缩略图标圆形矩形；无则 null。 */
+    val rightSideIconRect: ScreenRect? = null,
 )
 
 /**
@@ -70,6 +74,14 @@ object LockscreenNowBarGeometry {
     const val SHORTCUT_SAFE_GAP_DP = 10f
     const val NOTIFICATION_GAP_DP = 14f
     const val BOTTOM_TEXT_MARGIN_DP = 18f
+    /** 两侧活动缩略图标最大直径（dp）。 */
+    const val SIDE_ICON_MAX_DP = 36f
+    /** 缩略图标直径占胶囊高度的比例。 */
+    const val SIDE_ICON_HEIGHT_RATIO = 0.72f
+    /** 缩略图标与主岛的间隔（dp）。 */
+    const val SIDE_ICON_GAP_DP = 6f
+    /** 主岛为两侧图标让位后的最小宽度（dp）。 */
+    const val MIN_COLLAPSED_WIDTH_DP = 112f
 
     fun defaultShortcuts(screenWidthPx: Float, screenHeightPx: Float, density: Float): ShortcutMetrics {
         val sw = max(1f, screenWidthPx)
@@ -95,6 +107,7 @@ object LockscreenNowBarGeometry {
         alignShortcuts: Boolean = LockscreenNowBar.DEFAULT_ALIGN_SHORTCUTS,
         sensor: FingerSensor = FingerprintQuickGeometry.resolveFingerSensor(screenWidthPx, screenHeightPx),
         shortcuts: ShortcutMetrics = defaultShortcuts(screenWidthPx, screenHeightPx, density),
+        sideIcons: LockscreenNowBar.SideIconDemand = LockscreenNowBar.SideIconDemand.NONE,
     ): LockscreenNowBarLayout {
         val sw = max(1f, screenWidthPx)
         val sh = max(1f, screenHeightPx)
@@ -116,11 +129,48 @@ object LockscreenNowBarGeometry {
                 SHORTCUT_SAFE_GAP_DP * 2f * d
             ).coerceAtLeast(collapsedH * 2.2f)
 
-        val collapsedW = if (alignShortcuts) {
+        val baseCollapsedW = if (alignShortcuts) {
             min(requestedW, shortcutSafeSpan)
         } else {
             requestedW
         }
+
+        // 两侧活动缩略图标：直径随胶囊高度收，主岛为它们让位，整组（图标 + 主岛 + 图标）居中，
+        // 总宽不超过原本的主岛宽度，因此不会压到左右锁屏快捷按钮。
+        val sideIconDiameter = min(SIDE_ICON_MAX_DP * d, collapsedH * SIDE_ICON_HEIGHT_RATIO)
+        val sideIconGap = SIDE_ICON_GAP_DP * d
+        val minPillW = MIN_COLLAPSED_WIDTH_DP * d
+        fun pillWidthWithIconSides(sides: Int): Float =
+            baseCollapsedW - sides * (sideIconDiameter + sideIconGap)
+
+        var placedSideCount = 0
+        var collapsedW = baseCollapsedW
+        when (sideIcons) {
+            LockscreenNowBar.SideIconDemand.NONE -> Unit
+            LockscreenNowBar.SideIconDemand.RIGHT -> {
+                val oneW = pillWidthWithIconSides(1)
+                if (oneW >= minPillW) {
+                    placedSideCount = 1
+                    collapsedW = oneW
+                }
+            }
+            LockscreenNowBar.SideIconDemand.BOTH -> {
+                val twoW = pillWidthWithIconSides(2)
+                val oneW = pillWidthWithIconSides(1)
+                when {
+                    twoW >= minPillW -> {
+                        placedSideCount = 2
+                        collapsedW = twoW
+                    }
+                    oneW >= minPillW -> {
+                        placedSideCount = 1
+                        collapsedW = oneW
+                    }
+                }
+            }
+        }
+        val showLeftIcon = placedSideCount == 2
+        val showRightIcon = placedSideCount >= 1
 
         val collapsedBottom = if (alignShortcuts) {
             (shortcuts.centerY + collapsedH * 0.5f).coerceIn(collapsedH, sh)
@@ -132,15 +182,40 @@ object LockscreenNowBarGeometry {
             (sh - bottomMargin).coerceIn(collapsedH, sh)
         }
         val collapsedTop = max(0f, collapsedBottom - collapsedH)
-        val collapsedLeft = (sw - collapsedW) * 0.5f
+        val groupWidth = collapsedW + placedSideCount * (sideIconDiameter + sideIconGap)
+        val groupLeft = (sw - groupWidth) * 0.5f
+        val collapsedLeft = if (showLeftIcon) groupLeft + sideIconDiameter + sideIconGap else groupLeft
         val collapsedRect = ScreenRect(
             left = collapsedLeft,
             top = collapsedTop,
             right = collapsedLeft + collapsedW,
             bottom = collapsedBottom,
         )
+        val sideIconCenterY = (collapsedTop + collapsedBottom) * 0.5f
+        val sideIconTop = sideIconCenterY - sideIconDiameter * 0.5f
+        val leftSideIconRect = if (showLeftIcon) {
+            ScreenRect(
+                left = groupLeft,
+                top = sideIconTop,
+                right = groupLeft + sideIconDiameter,
+                bottom = sideIconTop + sideIconDiameter,
+            )
+        } else {
+            null
+        }
+        val rightSideIconRect = if (showRightIcon) {
+            val rightLeft = collapsedRect.right + sideIconGap
+            ScreenRect(
+                left = rightLeft,
+                top = sideIconTop,
+                right = rightLeft + sideIconDiameter,
+                bottom = sideIconTop + sideIconDiameter,
+            )
+        } else {
+            null
+        }
 
-        val expandedW = min(sw - 20f * d, sw * EXPANDED_WIDTH_RATIO).coerceAtLeast(collapsedW)
+        val expandedW = min(sw - 20f * d, sw * EXPANDED_WIDTH_RATIO).coerceAtLeast(baseCollapsedW)
         val expandedH = EXPANDED_HEIGHT_DP * d
         val expandedBottom = collapsedBottom
         val expandedTop = max(0f, expandedBottom - expandedH)
@@ -199,6 +274,8 @@ object LockscreenNowBarGeometry {
             overlapsFingerSensor = overlapsSensor,
             notificationMaxBottomPx = notifMaxBottom,
             previewViewport = previewViewport,
+            leftSideIconRect = leftSideIconRect,
+            rightSideIconRect = rightSideIconRect,
         )
     }
 }

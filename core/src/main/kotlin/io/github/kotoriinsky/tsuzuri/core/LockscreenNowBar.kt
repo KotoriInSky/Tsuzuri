@@ -62,7 +62,7 @@ object LockscreenNowBar {
     const val DEFAULT_AVOID_NOTIFICATIONS = true
 
     enum class CardKind(val priority: Int) {
-        /** 正在进行中的倒计时 / 秒表 / 录音。 */
+        /** 正在进行中的倒计时 / 秒表 / 录音 / 录屏 / 闹钟。 */
         TIMER_RECORDER(80),
         /** 系统或 Tsuzuri 投影的实况卡片（出行导航 / Live Updates / 验证码）。 */
         LIVE_ISLAND(70),
@@ -70,6 +70,32 @@ object LockscreenNowBar {
         MEDIA(60),
         /** 普通锁屏通知（即时消息、提醒等）。 */
         NOTIFICATION(50),
+    }
+
+    /** 主岛两侧活动缩略图的占位需求。 */
+    enum class SideIconDemand {
+        /** 两侧都不显示。 */
+        NONE,
+        /** 只显示右侧。 */
+        RIGHT,
+        /** 两侧都显示。 */
+        BOTH,
+    }
+
+    /**
+     * 主岛两侧缩略图标所指向的卡片下标（下标指向完整卡片列表）。
+     * 左侧只在当前卡是活动且除它以外还有 ≥ 2 个活动时出现，因此不会出现「只有左侧」的组合。
+     */
+    data class SideIcons(
+        val leftIndex: Int? = null,
+        val rightIndex: Int? = null,
+    ) {
+        val demand: SideIconDemand
+            get() = when {
+                leftIndex != null && rightIndex != null -> SideIconDemand.BOTH
+                rightIndex != null -> SideIconDemand.RIGHT
+                else -> SideIconDemand.NONE
+            }
     }
 
     data class Config(
@@ -172,11 +198,74 @@ object LockscreenNowBar {
     }
 
     /**
-     * 判断通知文本是否属于时钟计时器 / 秒表 / 录音机活跃任务，便于 SystemUI 侧筛选映射。
+     * 与超级岛相关的「持续活动」类型：只有这三类会作为主岛两侧的缩略图标候选，
+     * 普通通知 [CardKind.NOTIFICATION] 仍留在叠卡里。
+     */
+    fun isSideIconActivity(kind: CardKind): Boolean = when (kind) {
+        CardKind.MEDIA, CardKind.TIMER_RECORDER, CardKind.LIVE_ISLAND -> true
+        CardKind.NOTIFICATION -> false
+    }
+
+    /**
+     * 按现有卡片顺序挑选主岛两侧的活动缩略图标。
+     *
+     * - 只从 [isSideIconActivity] 的卡片里选；
+     * - 当前卡是活动时：左侧 = 上一个活动、右侧 = 下一个活动（循环取）；
+     *   除它以外没有别的活动 → 都不显示；只有 1 个别的活动 → 只显示右侧；≥ 2 个 → 两侧都显示且左右不同；
+     * - 当前卡是普通通知时：有活动就只在右侧显示第一个活动。
+     */
+    fun selectSideIcons(kinds: List<CardKind>, currentIndex: Int): SideIcons {
+        if (currentIndex !in kinds.indices) return SideIcons()
+        val activities = kinds.indices.filter { isSideIconActivity(kinds[it]) }
+        if (activities.isEmpty()) return SideIcons()
+        if (currentIndex !in activities) {
+            return SideIcons(leftIndex = null, rightIndex = activities.first())
+        }
+        val pos = activities.indexOf(currentIndex)
+        val total = activities.size
+        if (total <= 1) return SideIcons()
+        if (total == 2) {
+            return SideIcons(leftIndex = null, rightIndex = activities[(pos + 1) % total])
+        }
+        return SideIcons(
+            leftIndex = activities[(pos - 1 + total) % total],
+            rightIndex = activities[(pos + 1) % total],
+        )
+    }
+
+    /** 闹钟分类常量（`android.app.Notification.CATEGORY_ALARM`，core 不依赖 Android）。 */
+    const val CATEGORY_ALARM = "alarm"
+
+    /** 桌面时钟包名：响铃中 / 稍后提醒通知按闹钟接入实时窗。 */
+    const val PKG_DESK_CLOCK = "com.android.deskclock"
+
+    /** 录屏常驻通知包名（设备实测存在，不带岛参数时也要能进实时窗）。 */
+    const val PKG_SCREEN_RECORDER = "com.miui.screenrecorder"
+
+    /**
+     * 判断通知来源是否属于计时器 / 秒表 / 录音机 / 录屏机，便于 SystemUI 侧筛选映射。
      */
     fun isTimerOrRecorderPackage(pkg: String): Boolean =
-        pkg == "com.android.deskclock" ||
+        pkg == PKG_DESK_CLOCK ||
             pkg == "com.google.android.deskclock" ||
             pkg == "com.android.soundrecorder" ||
-            pkg == "com.miui.soundrecorder"
+            pkg == "com.miui.soundrecorder" ||
+            pkg == PKG_SCREEN_RECORDER
+
+    /**
+     * 判断一条通知是否应归入 [CardKind.TIMER_RECORDER]。
+     *
+     * 计时器 / 秒表 / 录音 / 录屏：常驻（ongoing）或带计时器（showChronometer）才算活跃任务；
+     * 闹钟：`com.android.deskclock` 的响铃中 / 稍后提醒通知（`CATEGORY_ALARM`）即使不是常驻也归入。
+     */
+    fun isTimerOrRecorderNotification(
+        packageName: String,
+        ongoing: Boolean,
+        showChronometer: Boolean,
+        category: String?,
+    ): Boolean {
+        if (!isTimerOrRecorderPackage(packageName)) return false
+        if (ongoing || showChronometer) return true
+        return packageName == PKG_DESK_CLOCK && category == CATEGORY_ALARM
+    }
 }

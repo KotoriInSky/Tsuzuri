@@ -148,4 +148,288 @@ class LockscreenTest {
         assertTrue(aligned.collapsedRect.left >= shortcuts.leftCenterX + shortcuts.iconRadiusPx)
         assertTrue(aligned.collapsedRect.right <= shortcuts.rightCenterX - shortcuts.iconRadiusPx)
     }
+
+    // ── 主岛两侧活动缩略图标：选取规则 ──────────────────────────────────
+
+    private val media = LockscreenNowBar.CardKind.MEDIA
+    private val timer = LockscreenNowBar.CardKind.TIMER_RECORDER
+    private val live = LockscreenNowBar.CardKind.LIVE_ISLAND
+    private val notif = LockscreenNowBar.CardKind.NOTIFICATION
+
+    @Test fun sideIconSelectionOnlyPicksActivityKinds() {
+        assertTrue(LockscreenNowBar.isSideIconActivity(media))
+        assertTrue(LockscreenNowBar.isSideIconActivity(timer))
+        assertTrue(LockscreenNowBar.isSideIconActivity(live))
+        assertFalse(LockscreenNowBar.isSideIconActivity(notif))
+    }
+
+    @Test fun sideIconSelectionSkipsNormalNotifications() {
+        // 当前是媒体卡，计时与实况在列表里的下标分别是 1 与 3，普通通知不参与
+        val kinds = listOf(media, timer, notif, live, notif)
+        val sel = LockscreenNowBar.selectSideIcons(kinds, 0)
+        assertEquals(timer, kinds[sel.rightIndex!!])
+        assertEquals(live, kinds[sel.leftIndex!!])
+    }
+
+    @Test fun sideIconSelectionIsCyclicByCardOrder() {
+        val kinds = listOf(media, timer, live)
+        // 当前训练卡在中间：左 = 前一个活动，右 = 后一个活动
+        val middle = LockscreenNowBar.selectSideIcons(kinds, 1)
+        assertEquals(0, middle.leftIndex)
+        assertEquals(2, middle.rightIndex)
+        // 当前在首位：左侧循环回到最后一个活动
+        val first = LockscreenNowBar.selectSideIcons(kinds, 0)
+        assertEquals(2, first.leftIndex)
+        assertEquals(1, first.rightIndex)
+    }
+
+    @Test fun sideIconSelectionHidesBothWhenNoOtherActivity() {
+        val onlyOne = LockscreenNowBar.selectSideIcons(listOf(notif, media, notif), 1)
+        assertNull(onlyOne.leftIndex)
+        assertNull(onlyOne.rightIndex)
+        assertEquals(LockscreenNowBar.SideIconDemand.NONE, onlyOne.demand)
+
+        val noActivity = LockscreenNowBar.selectSideIcons(listOf(notif, notif), 0)
+        assertNull(noActivity.leftIndex)
+        assertNull(noActivity.rightIndex)
+    }
+
+    @Test fun sideIconSelectionShowsOnlyRightWhenOneOtherActivity() {
+        val kinds = listOf(timer, media, notif)
+        val sel = LockscreenNowBar.selectSideIcons(kinds, 1)
+        assertNull(sel.leftIndex)
+        assertEquals(0, sel.rightIndex)
+        assertEquals(LockscreenNowBar.SideIconDemand.RIGHT, sel.demand)
+
+        // 两位活动的循环：下一个就是另一个活动（右侧），左侧不显示
+        val twoKinds = listOf(media, timer)
+        val atFirst = LockscreenNowBar.selectSideIcons(twoKinds, 0)
+        assertNull(atFirst.leftIndex)
+        assertEquals(1, atFirst.rightIndex)
+        val atSecond = LockscreenNowBar.selectSideIcons(twoKinds, 1)
+        assertNull(atSecond.leftIndex)
+        assertEquals(0, atSecond.rightIndex)
+    }
+
+    @Test fun sideIconSelectionShowsBothDistinctForAtLeastTwoOthers() {
+        val kinds = listOf(media, timer, live, timer)
+        val sel = LockscreenNowBar.selectSideIcons(kinds, 0)
+        assertEquals(LockscreenNowBar.SideIconDemand.BOTH, sel.demand)
+        assertTrue(sel.leftIndex != null && sel.rightIndex != null)
+        assertTrue(sel.leftIndex != sel.rightIndex)
+    }
+
+    @Test fun sideIconSelectionForNormalNotificationShowsFirstActivityOnRight() {
+        val kinds = listOf(notif, live, notif, media)
+        val sel = LockscreenNowBar.selectSideIcons(kinds, 0)
+        assertNull(sel.leftIndex)
+        assertEquals(1, sel.rightIndex)
+        assertEquals(LockscreenNowBar.SideIconDemand.RIGHT, sel.demand)
+    }
+
+    // ── 主岛两侧活动缩略图标：几何 ──────────────────────────────────────
+
+    @Test fun sideIconGeometryIsUnchangedWhenNoDemand() {
+        val base = LockscreenNowBarGeometry.solve(screenWidthPx = 1220f, screenHeightPx = 2656f, density = 3.25f)
+        val explicitNone = LockscreenNowBarGeometry.solve(
+            screenWidthPx = 1220f,
+            screenHeightPx = 2656f,
+            density = 3.25f,
+            sideIcons = LockscreenNowBar.SideIconDemand.NONE,
+        )
+        assertEquals(base, explicitNone)
+        assertNull(base.leftSideIconRect)
+        assertNull(base.rightSideIconRect)
+    }
+
+    @Test fun sideIconGeometryPlacesBothSidesAndCentersWholeGroup() {
+        val d = 3.25f
+        val sw = 1220f
+        val base = LockscreenNowBarGeometry.solve(
+            screenWidthPx = sw,
+            screenHeightPx = 2656f,
+            density = d,
+            widthPercent = 68f,
+            heightDp = 50f,
+            alignShortcuts = false,
+        )
+        val both = LockscreenNowBarGeometry.solve(
+            screenWidthPx = sw,
+            screenHeightPx = 2656f,
+            density = d,
+            widthPercent = 68f,
+            heightDp = 50f,
+            alignShortcuts = false,
+            sideIcons = LockscreenNowBar.SideIconDemand.BOTH,
+        )
+        val left = both.leftSideIconRect!!
+        val right = both.rightSideIconRect!!
+        val pill = both.collapsedRect
+        // 直径 = min(36dp, 胶囊高度 × 0.72)
+        val expectedD = minOf(36f * d, pill.height * 0.72f)
+        assertEquals(expectedD, left.width, 0.01f)
+        assertEquals(left.width, left.height, 0.01f)
+        assertEquals(expectedD, right.width, 0.01f)
+        // 与主岛间隔 6dp
+        assertEquals(6f * d, pill.left - left.right, 0.01f)
+        assertEquals(6f * d, right.left - pill.right, 0.01f)
+        // 整组总宽不超过原来的主岛宽，且整组居中
+        assertEquals(base.collapsedRect.width, pill.width + left.width + right.width + 12f * d, 0.01f)
+        assertEquals(sw * 0.5f, (left.left + right.right) * 0.5f, 0.01f)
+        // 图标与主岛垂直居中对齐
+        val pillCy = (pill.top + pill.bottom) * 0.5f
+        assertEquals(pillCy, (left.top + left.bottom) * 0.5f, 0.01f)
+        assertEquals(pillCy, (right.top + right.bottom) * 0.5f, 0.01f)
+        // 让位后主岛宽度不小于 112dp
+        assertTrue(pill.width >= 112f * d - 0.01f)
+    }
+
+    @Test fun sideIconGeometryCapsDiameterAt36dp() {
+        val d = 3.25f
+        val both = LockscreenNowBarGeometry.solve(
+            screenWidthPx = 1220f,
+            screenHeightPx = 2656f,
+            density = d,
+            widthPercent = 68f,
+            heightDp = 64f,
+            alignShortcuts = false,
+            sideIcons = LockscreenNowBar.SideIconDemand.BOTH,
+        )
+        val icon = both.rightSideIconRect!!
+        assertEquals(36f * d, icon.width, 0.01f)
+    }
+
+    @Test fun sideIconGeometryOnlyRightWhenBothDoNotFit() {
+        val d = 3.25f
+        val sw = 1220f
+        val base = LockscreenNowBarGeometry.solve(
+            screenWidthPx = sw,
+            screenHeightPx = 2656f,
+            density = d,
+            widthPercent = 44f,
+            heightDp = 50f,
+            alignShortcuts = false,
+        )
+        val solved = LockscreenNowBarGeometry.solve(
+            screenWidthPx = sw,
+            screenHeightPx = 2656f,
+            density = d,
+            widthPercent = 44f,
+            heightDp = 50f,
+            alignShortcuts = false,
+            sideIcons = LockscreenNowBar.SideIconDemand.BOTH,
+        )
+        assertNull(solved.leftSideIconRect)
+        val right = solved.rightSideIconRect!!
+        assertTrue(solved.collapsedRect.width >= 112f * d - 0.01f)
+        assertEquals(base.collapsedRect.width, solved.collapsedRect.width + right.width + 6f * d, 0.01f)
+        assertEquals(sw * 0.5f, (solved.collapsedRect.left + right.right) * 0.5f, 0.01f)
+    }
+
+    @Test fun sideIconGeometryDropsBothWhenEvenRightDoesNotFit() {
+        val d = 3.25f
+        val base = LockscreenNowBarGeometry.solve(
+            screenWidthPx = 1000f,
+            screenHeightPx = 2656f,
+            density = d,
+            widthPercent = 44f,
+            heightDp = 50f,
+            alignShortcuts = false,
+        )
+        val solved = LockscreenNowBarGeometry.solve(
+            screenWidthPx = 1000f,
+            screenHeightPx = 2656f,
+            density = d,
+            widthPercent = 44f,
+            heightDp = 50f,
+            alignShortcuts = false,
+            sideIcons = LockscreenNowBar.SideIconDemand.BOTH,
+        )
+        assertNull(solved.leftSideIconRect)
+        assertNull(solved.rightSideIconRect)
+        assertEquals(base, solved)
+    }
+
+    @Test fun sideIconGeometryRightOnlyRequestPlacesSingleIconOnRight() {
+        val d = 3.25f
+        val sw = 1220f
+        val base = LockscreenNowBarGeometry.solve(
+            screenWidthPx = sw,
+            screenHeightPx = 2656f,
+            density = d,
+            widthPercent = 68f,
+            heightDp = 50f,
+            alignShortcuts = false,
+        )
+        val solved = LockscreenNowBarGeometry.solve(
+            screenWidthPx = sw,
+            screenHeightPx = 2656f,
+            density = d,
+            widthPercent = 68f,
+            heightDp = 50f,
+            alignShortcuts = false,
+            sideIcons = LockscreenNowBar.SideIconDemand.RIGHT,
+        )
+        assertNull(solved.leftSideIconRect)
+        val right = solved.rightSideIconRect!!
+        assertEquals(base.collapsedRect.width, solved.collapsedRect.width + right.width + 6f * d, 0.01f)
+        assertEquals(sw * 0.5f, solved.collapsedRect.left + (solved.collapsedRect.width + right.width + 6f * d) * 0.5f, 0.01f)
+    }
+
+    // ── 录屏与闹钟识别 ──────────────────────────────────────────────────
+
+    @Test fun screenRecorderAndAlarmAreRecognizedAsTimerOrRecorder() {
+        assertTrue(LockscreenNowBar.isTimerOrRecorderPackage("com.miui.screenrecorder"))
+        // 录屏常驻通知即便不带计时器也归入
+        assertTrue(
+            LockscreenNowBar.isTimerOrRecorderNotification(
+                packageName = "com.miui.screenrecorder",
+                ongoing = true,
+                showChronometer = false,
+                category = null,
+            ),
+        )
+        assertFalse(
+            LockscreenNowBar.isTimerOrRecorderNotification(
+                packageName = "com.miui.screenrecorder",
+                ongoing = false,
+                showChronometer = false,
+                category = null,
+            ),
+        )
+        // 闹钟：CATEGORY_ALARM 或 ongoing
+        assertTrue(
+            LockscreenNowBar.isTimerOrRecorderNotification(
+                packageName = "com.android.deskclock",
+                ongoing = false,
+                showChronometer = false,
+                category = "alarm",
+            ),
+        )
+        assertTrue(
+            LockscreenNowBar.isTimerOrRecorderNotification(
+                packageName = "com.android.deskclock",
+                ongoing = true,
+                showChronometer = false,
+                category = null,
+            ),
+        )
+        assertFalse(
+            LockscreenNowBar.isTimerOrRecorderNotification(
+                packageName = "com.android.deskclock",
+                ongoing = false,
+                showChronometer = false,
+                category = "reminder",
+            ),
+        )
+        // 非时钟应用的 alarm 分类不当闹钟；普通应用即使 ongoing 也不收
+        assertFalse(
+            LockscreenNowBar.isTimerOrRecorderNotification(
+                packageName = "com.tencent.mm",
+                ongoing = true,
+                showChronometer = true,
+                category = "alarm",
+            ),
+        )
+    }
 }
