@@ -54,6 +54,24 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         val walkGraceMs: Long = 2_000L,
         /** 加速度采样断档超过 3 秒就重置走路判定（加速度采样 21–102 ms）。 */
         val maxAccelGapMs: Long = 3_000L,
+        /**
+         * 平坦段起点距上一次被接受的发车（DEPART 的事件时间）不足这么久的不算停站。
+         * 依据 12-19 122542：三次隧道误判里的 230493、230809 距发车仅 16 秒；真停站 ≥36 秒。
+         */
+        val minStopAfterDepartMs: Long = 30_000L,
+        /**
+         * 平坦段所在行驶段的比值 ratio =（平坦段起始 20 秒中位数 − 行驶最低值）/ 行驶极差；
+         * 低于此值视为停在气压低谷，不按 25 秒判停，要平满 [lowRunDwellMs]。
+         * 12-19 122542 三次隧道误判比值 0.09 / −0.01 / 0.06，真停站多数 ≥0.53。
+         */
+        val lowRunRatio: Double = 0.3,
+        /** 停在气压低谷的平坦段要平满这么久才判停：误判只平 45 / 36 / 27 秒，真停站 ≥61 秒（天元西路比值 0.03、平 100 秒）。 */
+        val lowRunDwellMs: Long = 60_000L,
+        /**
+         * 行驶段极差小于此值时分母太小、比值无意义，按「不在低谷」兜底（不除零、不误拒）。
+         * 12-19 两趟真停站里最接近的是某次隧道 0.39 hPa，仍大于此值。
+         */
+        val minRunRangeHpa: Double = 0.25,
     )
 
     private enum class State { IDLE, MOVING, STOPPED }
@@ -61,6 +79,8 @@ class PressureStopDetector(private val cfg: Config = Config()) {
     private companion object {
         const val SMOOTH_CAPACITY = 64
         const val ACCEL_CAPACITY = 256
+        const val FLAT_LEVEL_MAX = 20
+        const val FLAT_LEVEL_WINDOW_MS = 20_000L
     }
 
     // 1 秒桶中位数平滑后的环形缓冲
@@ -83,6 +103,18 @@ class PressureStopDetector(private val cfg: Config = Config()) {
     private var activeSince = -1L
     private var platform = false
     private var stopQuietSince = -1L
+
+    // 上一次被接受的 DEPART 时间（事件时间，即气压开始不乱的时候）与之后行驶段的气压极值
+    private var lastDepartAt = -1L
+    private var runMin = 0.0
+    private var runMax = 0.0
+    private var runActive = false
+    // 当前平坦段起始 20 秒的气压中位数取样（固定 20 个，不缓存整段）
+    private val flatLevels = DoubleArray(FLAT_LEVEL_MAX)
+    private val flatScratch = DoubleArray(FLAT_LEVEL_MAX)
+    private var flatLevelCount = 0
+    private var flatRunMin = 0.0
+    private var flatRunMax = 0.0
 
     // 加速度环形缓冲
     private val accelTs = LongArray(ACCEL_CAPACITY)
@@ -109,6 +141,8 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         state = State.IDLE
         flatSince = -1L; activeSince = -1L
         platform = false; stopQuietSince = -1L
+        lastDepartAt = -1L; runMin = 0.0; runMax = 0.0; runActive = false
+        flatLevelCount = 0; flatRunMin = 0.0; flatRunMax = 0.0
         lastRange = 0.0
         accelHead = 0; accelSize = 0
         lastAccelT = -1L
@@ -195,6 +229,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
             // 样本不够（空缺 / 刚开始）：既不当作平，也不当作动，先中断累计
             flatSince = -1L
             activeSince = -1L
+            flatLevelCount = 0
             lastRange = 0.0
             return null
         }
@@ -203,9 +238,19 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         val flat = range < cfg.flatRangeHpa
         if (flat) {
             activeSince = -1L
-            if (flatSince < 0) flatSince = ts
+            if (flatSince < 0) {
+                // 记录本段行驶的极值快照（不含之后平坦段内部），用于算「停在低谷」
+                flatSince = ts
+                flatLevelCount = 0
+                flatRunMin = runMin
+                flatRunMax = runMax
+            }
+            if (ts - flatSince <= FLAT_LEVEL_WINDOW_MS && flatLevelCount < flatLevels.size) {
+                flatLevels[flatLevelCount++] = med
+            }
         } else {
             flatSince = -1L
+            flatLevelCount = 0
             if (state == State.STOPPED && platform && isWalkingAt(ts)) {
                 // 站台模式下期间在走路：不算发车
                 activeSince = -1L
@@ -213,11 +258,18 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                 activeSince = ts
             }
         }
+        // 行驶段最低 / 最高值：被拒的平坦段不重置，继续累计（「行驶算连续的」）
+        if (runActive) {
+            if (med < runMin) runMin = med
+            if (med > runMax) runMax = med
+        }
 
         when (state) {
             State.IDLE -> {
                 if (!flat && activeSince >= 0 && ts - activeSince >= cfg.departConfirmMs) {
                     state = State.MOVING
+                    lastDepartAt = activeSince
+                    runMin = med; runMax = med; runActive = true
                     return StopDetector.Event(StopDetector.Kind.DEPART, activeSince, ts)
                 }
             }
@@ -230,12 +282,23 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                         state = State.STOPPED
                         platform = true
                         stopQuietSince = flatSince
+                        runActive = false
                     }
-                } else if (flat && flatSince >= 0 && ts - flatSince >= cfg.minDwellMs) {
-                    state = State.STOPPED
-                    platform = false
-                    stopQuietSince = flatSince
-                    return StopDetector.Event(StopDetector.Kind.STOP, flatSince, ts)
+                } else if (flat && flatSince >= 0) {
+                    val sinceDepart = if (lastDepartAt >= 0) flatSince - lastDepartAt else Long.MAX_VALUE
+                    if (sinceDepart >= cfg.minStopAfterDepartMs) {
+                        val span = flatRunMax - flatRunMin
+                        val level = medianOfFlatLevels()
+                        val ratio = if (span < cfg.minRunRangeHpa) 1.0 else (level - flatRunMin) / span
+                        val need = if (ratio < cfg.lowRunRatio) cfg.lowRunDwellMs else cfg.minDwellMs
+                        if (ts - flatSince >= need) {
+                            state = State.STOPPED
+                            platform = false
+                            stopQuietSince = flatSince
+                            runActive = false
+                            return StopDetector.Event(StopDetector.Kind.STOP, flatSince, ts)
+                        }
+                    }
                 }
             }
             State.STOPPED -> {
@@ -245,11 +308,31 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                 ) {
                     state = State.MOVING
                     platform = false
+                    lastDepartAt = activeSince
+                    runMin = med; runMax = med; runActive = true
                     return StopDetector.Event(StopDetector.Kind.DEPART, activeSince, ts)
                 }
             }
         }
         return null
+    }
+
+    /** 平坦段起始 20 秒气压的中位数；最多 20 个数，固定内存。 */
+    private fun medianOfFlatLevels(): Double {
+        val n = flatLevelCount
+        if (n <= 0) return 0.0
+        if (n == 1) return flatLevels[0]
+        System.arraycopy(flatLevels, 0, flatScratch, 0, n)
+        for (i in 1 until n) {
+            val v = flatScratch[i]
+            var j = i - 1
+            while (j >= 0 && flatScratch[j] > v) {
+                flatScratch[j + 1] = flatScratch[j]
+                j--
+            }
+            flatScratch[j + 1] = v
+        }
+        return if (n % 2 == 1) flatScratch[n / 2] else (flatScratch[n / 2 - 1] + flatScratch[n / 2]) / 2.0
     }
 
     private fun updatePlatform(t: Long) {
