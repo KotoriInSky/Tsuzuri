@@ -47,7 +47,7 @@ import org.json.JSONObject
 /**
  * 锁屏实时窗（One UI 7/8 交互 + 小米原生深浅色/全屏息屏同步，SystemUI 侧，[Catalog.LOCKSCREEN_NOWBAR]）。
  *
- * - 统一聚合 4 类锁屏实时内容：媒体播放、计时/秒表/录音、系统/Tsuzuri 实况岛、普通锁屏通知（不含冗余充电卡片）；
+ * - 统一聚合 4 类锁屏实时内容：媒体播放、计时/秒表/录音/录屏/闹钟、系统/Tsuzuri 实况岛、普通锁屏通知（不含冗余充电卡片）；
  * - 自动对齐 `keyguard_shortcut_container` 左右快捷方式中心且不遮挡快捷按钮；
  * - 深浅色与息屏行为与小米原生 `NotifiFullAodController` / `UI_MODE_NIGHT_YES` 完全一致，
  *   并在全屏息屏（Full AOD）期间挂载在 `KeyguardRootView` 保持可见并平滑渐变到低亮暗底。
@@ -60,21 +60,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     private const val MAX_TOMBSTONES = 256
     private const val RECONCILE_DELAY_MS = 400L
 
-    /** 系统后台常驻/调试/互联噪声包黑名单（不作为普通通知展示在锁屏实时窗）。 */
-    private val SYSTEM_NOISE_PACKAGES = setOf(
-        "android",
-        "com.android.shell",
-        "com.android.systemui",
-        "com.miui.securitycenter",
-        "com.miui.powerkeeper",
-        "com.miui.daemon",
-        "com.miui.notification",
-        "com.xiaomi.mirror",
-        "com.milink.service",
-        "com.xiaomi.mi_connect_service",
-        "com.xiaomi.aicr",
-        "com.android.providers.downloads",
-    )
+    /** 系统后台常驻/调试/互联噪声包黑名单（与 core 分类规则共用同一份）。 */
+    private val SYSTEM_NOISE_PACKAGES = LockscreenNowBar.SYSTEM_NOISE_PACKAGES
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -108,9 +95,13 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     @Volatile private var pendingFocusCardId: String? = null
     private val notifCards = ConcurrentHashMap<String, NowBarCard>()
     private val observedEntryTimes = ConcurrentHashMap<String, Long>()
+    /** 卡片首次出现时间（内容刷新不变，用于同级活动稳定排序）。 */
+    private val cardFirstSeenAt = ConcurrentHashMap<String, Long>()
     /** 已移除通知的墓碑（key → postTime）：挡住移除后管线迟到的 shouldHide / onEntryUpdated 把卡片补回来。 */
     private val removedTombstones = ConcurrentHashMap<String, Long>()
     private val reconcileRunnable = Runnable { reconcileWithActiveNotifications() }
+    /** 主岛快捷按钮上次触发时刻，用于 800ms 防重复。 */
+    @Volatile private var lastActionDispatchAt = 0L
     private val dismissedIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val hiddenIslandViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
@@ -189,12 +180,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         pendingFocusCardId = null
         notifCards.clear()
         observedEntryTimes.clear()
+        cardFirstSeenAt.clear()
         removedTombstones.clear()
         main.removeCallbacks(reconcileRunnable)
         dismissedIds.clear()
         notifListenerRef = null
         activeNotificationsSeeded = false
         focusNotificationsSeeded = false
+        lastActionDispatchAt = 0L
         cachedShortcuts = null
         fullAodActive = false
         fullAodAnimating = false
@@ -724,6 +717,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                             if (activeMediaController?.sessionToken == preferred.sessionToken) {
                                 activeMediaController = null
                                 mediaCard = null
+                                cardFirstSeenAt.remove("media")
                                 syncToView()
                             }
                         }
@@ -737,6 +731,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             updateMediaCard(preferred)
         } else {
             mediaCard = null
+            cardFirstSeenAt.remove("media")
             syncToView()
         }
     }
@@ -745,6 +740,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val state = controller.playbackState
         if (!isPausedOrActiveState(state)) {
             mediaCard = null
+            cardFirstSeenAt.remove("media")
             syncToView()
             return
         }
@@ -787,15 +783,21 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             NowBarAction("下一首", NowBarIconKind.NEXT) { runCatching { controls.skipToNext() } },
         )
 
+        val mediaFirstSeen = cardFirstSeenAt["media"] ?: System.currentTimeMillis().also {
+            cardFirstSeenAt["media"] = it
+        }
         mediaCard = NowBarCard(
             id = "media",
             kind = LockscreenNowBar.CardKind.MEDIA,
+            activityLevel = LockscreenNowBar.ActivityLevel.MEDIA,
+            firstSeenAt = mediaFirstSeen,
             packageName = controller.packageName,
             title = title,
             subtitle = artist,
             sourceAppName = appLabel,
             accentColor = accent,
             icon = art,
+            sourceAppIcon = appIcon,
             appBadgeIcon = appBadge,
             progress = progress,
             isPlaying = playing,
@@ -1124,10 +1126,10 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             observedEntryTimes[key] = sbn.postTime
         }
 
-        val isTimerRec = LockscreenNowBar.isTimerOrRecorderPackage(pkg) && (
-            (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
-                extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
-            )
+        val ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val foregroundService = (n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+        val groupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val showChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
         val isFocusIsland = !extras.getString("miui.focus.param").isNullOrBlank() ||
             !extras.getString("miui.focus.param.custom").isNullOrBlank() ||
             extras.containsKey("miui.focus.rv")
@@ -1138,17 +1140,33 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val isChargingSystemIsland = !isTsuzuriIsland &&
             pkg in SYSTEM_NOISE_PACKAGES &&
             isChargingOrUsbNoise(extras)
+        val persistentKind = LockscreenNowBar.classifyPersistentActivity(
+            packageName = pkg,
+            ongoing = ongoing,
+            foregroundService = foregroundService,
+            groupSummary = groupSummary,
+            showChronometer = showChronometer,
+            category = n.category,
+            isFocusIsland = isFocusIsland,
+            isPromoted = isPromoted,
+            isTsuzuriIsland = isTsuzuriIsland,
+        )
 
         val kind = when {
             isChargingSystemIsland -> {
-                if (notifCards.remove(cardId) != null) main.post { syncToView() }
+                if (notifCards.remove(cardId) != null) {
+                    cardFirstSeenAt.remove(cardId)
+                    main.post { syncToView() }
+                }
                 return
             }
-            isTimerRec -> LockscreenNowBar.CardKind.TIMER_RECORDER
-            isFocusIsland || isPromoted || isTsuzuriIsland -> LockscreenNowBar.CardKind.LIVE_ISLAND
+            persistentKind != null -> persistentKind
             isEligibleNormalNotification(sbn, n, extras, rankingMap, directImportance) -> LockscreenNowBar.CardKind.NOTIFICATION
             else -> {
-                if (notifCards.remove(cardId) != null) main.post { syncToView() }
+                if (notifCards.remove(cardId) != null) {
+                    cardFirstSeenAt.remove(cardId)
+                    main.post { syncToView() }
+                }
                 return
             }
         }
@@ -1198,15 +1216,18 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         } else {
             null
         }
+        val appIconBitmap = loadAppIconBitmap(targetPkg, 112)
         val iconBitmap = if (focusPicBitmap != null && (targetPkg == PasscodeIsland.SYSTEM_UI_PACKAGE || targetPkg == "io.github.kotoriinsky.tsuzuri")) {
             focusPicBitmap
         } else {
-            loadAppIconBitmap(targetPkg, 112) ?: focusPicBitmap
+            appIconBitmap ?: focusPicBitmap
         }
         val rightAvatarBitmap = extractNotificationLargeIcon(n, hostContext)
         val bigPictureBitmap = extractNotificationBigPicture(extras, hostContext)
 
-        val actions = extractNotificationAndFocusActions(n, extras)
+        val extractedActions = extractNotificationActions(n, extras, kind, pkg, n.category)
+        val actions = extractedActions.actions
+        val quickAction = extractedActions.quickAction
 
         val badgeText = focusPayload?.badge?.takeIf { it.isNotBlank() && it != title }?.take(10)
             ?: extras.getCharSequence("android.shortCriticalText")?.toString()?.trim()?.takeIf { it.isNotBlank() }?.take(10)
@@ -1219,9 +1240,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
 
         val contentIntent = n.contentIntent
+        val firstSeen = cardFirstSeenAt[cardId] ?: System.currentTimeMillis().also {
+            cardFirstSeenAt[cardId] = it
+        }
         val card = NowBarCard(
             id = cardId,
             kind = kind,
+            activityLevel = LockscreenNowBar.activityLevel(kind, pkg, n.category),
+            firstSeenAt = firstSeen,
             packageName = targetPkg,
             title = title,
             subtitle = body,
@@ -1230,6 +1256,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             badgeText = badgeText,
             accentColor = accent,
             icon = iconBitmap,
+            sourceAppIcon = appIconBitmap,
             rightIcon = rightAvatarBitmap,
             bigPicture = bigPictureBitmap,
             sensitive = sensitive,
@@ -1237,6 +1264,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             chronometerBase = chronoBase,
             chronometerCountDown = chronoDown,
             actions = actions,
+            quickAction = quickAction,
             onContentTap = contentIntent?.let { pi -> { launchPendingIntentFromLockscreen(pi) } },
             updatedAt = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis(),
         )
@@ -1415,28 +1443,113 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         return null
     }
 
-    private fun extractNotificationAndFocusActions(n: Notification, extras: Bundle): List<NowBarAction> {
-        val out = ArrayList<NowBarAction>(3)
+    private data class ActionDraft(
+        val label: String,
+        val onClick: () -> Unit,
+        val quickEligible: Boolean,
+    )
+
+    private data class ExtractedActionSet(
+        val actions: List<NowBarAction>,
+        val quickAction: NowBarAction?,
+    )
+
+    /**
+     * 统一抽取通知自带按钮、超级岛按钮与 CallStyle 挂断 / 接听 / 拒绝意图。
+     *
+     * - 展开页按钮：合成通话按钮优先（挂断 / 接听 / 拒绝），其余沿用通知与焦点动作顺序；
+     * - 主岛快捷按钮：过滤掉 `isAuthenticationRequired`、带 RemoteInput、没有 `actionIntent` 的按钮后由 core 选。
+     */
+    private fun extractNotificationActions(
+        n: Notification,
+        extras: Bundle,
+        kind: LockscreenNowBar.CardKind,
+        pkg: String,
+        category: String?,
+    ): ExtractedActionSet {
+        val drafts = ArrayList<ActionDraft>(5)
         val seenLabels = HashSet<String>()
-        fun appendAction(act: Notification.Action?) {
+
+        fun appendDraft(labelRaw: String?, pi: PendingIntent?, quickEligibleHint: Boolean = true) {
+            val label = labelRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            if (!seenLabels.add(label)) return
+            val eligible = quickEligibleHint && pi != null
+            drafts += ActionDraft(
+                label = label,
+                onClick = { dispatchActionPendingIntent(pi) },
+                quickEligible = eligible,
+            )
+        }
+
+        fun appendSystemAction(act: Notification.Action?) {
             act ?: return
-            if (out.size >= 3) return
             val label = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return
             if (!seenLabels.add(label)) return
             val pi: PendingIntent? = act.actionIntent
-            out += NowBarAction(label = label, iconKind = NowBarIconKind.TEXT) {
-                runCatching { pi?.send() }
-            }
+            val noRemote = act.remoteInputs.isNullOrEmpty() && act.dataOnlyRemoteInputs.isNullOrEmpty()
+            val authRequired = runCatching { act.isAuthenticationRequired() }.getOrDefault(false)
+            drafts += ActionDraft(
+                label = label,
+                onClick = { dispatchActionPendingIntent(pi) },
+                quickEligible = pi != null && !authRequired && noRemote,
+            )
         }
-        n.actions?.forEach { appendAction(it) }
+
+        // CallStyle 的挂断 / 来电接听 / 拒绝不在 n.actions 里，需要另取 extra 并合并进展开页
+        @Suppress("DEPRECATION")
+        val hangUpIntent: PendingIntent? = extras.getParcelable(Notification.EXTRA_HANG_UP_INTENT)
+        @Suppress("DEPRECATION")
+        val answerIntent: PendingIntent? = extras.getParcelable(Notification.EXTRA_ANSWER_INTENT)
+        @Suppress("DEPRECATION")
+        val declineIntent: PendingIntent? = extras.getParcelable(Notification.EXTRA_DECLINE_INTENT)
+        val callType = extras.getInt(Notification.EXTRA_CALL_TYPE, Notification.CallStyle.CALL_TYPE_UNKNOWN)
+        val incomingCall = callType == Notification.CallStyle.CALL_TYPE_INCOMING ||
+            answerIntent != null || declineIntent != null
+        val isCall = category == LockscreenNowBar.CATEGORY_CALL || hangUpIntent != null ||
+            answerIntent != null || declineIntent != null
+        if (isCall) {
+            if (answerIntent != null) appendDraft("接听", answerIntent)
+            if (declineIntent != null) appendDraft("拒绝", declineIntent)
+            if (hangUpIntent != null) appendDraft("挂断", hangUpIntent)
+        }
+
+        n.actions?.forEach { appendSystemAction(it) }
         val focusActs = extras.getBundle("miui.focus.actions")
         if (focusActs != null) {
             for (k in focusActs.keySet().orEmpty()) {
                 @Suppress("DEPRECATION")
-                appendAction(focusActs.getParcelable(k))
+                appendSystemAction(focusActs.getParcelable(k))
             }
         }
-        return out
+
+        val quickCandidates = drafts.filter { it.quickEligible }
+        val selection = LockscreenNowBar.selectQuickAction(
+            kind = kind,
+            packageName = pkg,
+            category = category,
+            buttonLabels = quickCandidates.map { it.label },
+            incomingCall = incomingCall,
+        )
+        val quickAction = selection?.let { sel ->
+            val draft = quickCandidates.getOrNull(sel.buttonIndex) ?: return@let null
+            val iconKind = when (sel.icon) {
+                LockscreenNowBar.QuickActionIcon.PAUSE -> NowBarIconKind.PAUSE
+                LockscreenNowBar.QuickActionIcon.RESUME -> NowBarIconKind.PLAY
+                LockscreenNowBar.QuickActionIcon.STOP -> NowBarIconKind.STOP
+                LockscreenNowBar.QuickActionIcon.HANG_UP -> NowBarIconKind.HANG_UP
+                LockscreenNowBar.QuickActionIcon.SNOOZE -> NowBarIconKind.SNOOZE
+            }
+            NowBarAction(
+                label = draft.label,
+                iconKind = iconKind,
+                onClick = { runQuickActionOnce(draft.onClick) },
+                longPress = sel.longPress,
+            )
+        }
+        return ExtractedActionSet(
+            actions = drafts.take(4).map { NowBarAction(label = it.label, iconKind = NowBarIconKind.TEXT, onClick = it.onClick) },
+            quickAction = quickAction,
+        )
     }
 
     private fun isChargingOrUsbNoise(extras: Bundle): Boolean {
@@ -1511,6 +1624,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             removedTombstones[key] = sbn.postTime
         }
         val cardId = "notif:${sbn.key}"
+        cardFirstSeenAt.remove(cardId)
         if (notifCards.remove(cardId) != null) {
             dismissedIds.remove(cardId)
             main.post { syncToView() }
@@ -1536,11 +1650,31 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         for (id in notifCards.keys) {
             if (id !in liveIds && notifCards.remove(id) != null) {
                 dismissedIds.remove(id)
+                cardFirstSeenAt.remove(id)
                 changed = true
             }
         }
         hookCtx?.log(Log.DEBUG, "[$TAG] 对账：系统活跃=${keys.size} 卡片=${notifCards.size} 清理=$changed")
         if (changed) main.post { syncToView() }
+    }
+
+    /** 主岛快捷按钮 800ms 内不重复触发；展开页按钮不限（如连点「+1 分钟」）。 */
+    private fun runQuickActionOnce(action: () -> Unit) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastActionDispatchAt < 800L) return
+        lastActionDispatchAt = now
+        action()
+    }
+
+    /** 触发通知按钮：`isActivity` 的走锁屏解锁后启动，其余沿用 `send()`；不自行猜状态，等通知刷新。 */
+    private fun dispatchActionPendingIntent(pi: PendingIntent?) {
+        pi ?: return
+        if (pi.isActivity) {
+            launchPendingIntentFromLockscreen(pi)
+        } else {
+            runCatching { pi.send() }
+            hookCtx?.log(Log.INFO, "[$TAG] 通知按钮动作已发送：${pi.creatorPackage}")
+        }
     }
 
     private fun launchPendingIntentFromLockscreen(pi: PendingIntent) {
@@ -1639,10 +1773,18 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                 addAll(normalNotifs)
             }
                 .filterNot { it.id in dismissedIds }
-                .sortedWith(
-                    compareByDescending<NowBarCard> { it.kind.priority }
-                        .thenByDescending { it.updatedAt },
-                )
+                .sortedWith { a, b ->
+                    LockscreenNowBar.compareCardOrder(
+                        aLevel = a.activityLevel,
+                        aFirstSeenMs = a.firstSeenAt,
+                        aUpdatedAtMs = a.updatedAt,
+                        aId = a.id,
+                        bLevel = b.activityLevel,
+                        bFirstSeenMs = b.firstSeenAt,
+                        bUpdatedAtMs = b.updatedAt,
+                        bId = b.id,
+                    )
+                }
         }
 
         val rawFocusId = pendingFocusCardId
