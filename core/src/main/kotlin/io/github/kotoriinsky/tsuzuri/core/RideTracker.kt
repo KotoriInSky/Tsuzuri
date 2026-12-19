@@ -355,10 +355,39 @@ class RideTracker(
             pendingCands = startCands(name, city)
         }
         if (pendingCount >= cfg.pendingRepeat || (pendingCount > 1 && t - pendingFirst >= cfg.pendingMs)) {
+            // 已有停站检测、方向已确认、同一站又远在身后（超过 maxSkip 站）：小爱误报（12-19 122542
+            // 两次报 5 站外的大明路），不能把整趟站序清掉重算。真换向 / 换线走 transfer 或 followPending。
+            if (detectorSeen && directionConfirmed() && behindDistance(key) > cfg.maxSkip) return why
             start(name, t, city)
             return Verdict.RESET
         }
         return why
+    }
+
+    /** 方向已确认：所有候选同一方向，且已确认过两站或只剩单向可走（与 display.heading 同口径）。 */
+    private fun directionConfirmed(): Boolean {
+        if (cands.isEmpty()) return false
+        val headings = cands.map { routes.sequences[it.seq].heading }.distinct()
+        return headings.size == 1 && (confirmedCount >= 2 || isOneWay())
+    }
+
+    /** 该站在当前确认位置之前第几站；不在身后（或不是候选序列上的站）返回 Int.MAX_VALUE。 */
+    private fun behindDistance(key: String): Int {
+        if (key.isEmpty()) return Int.MAX_VALUE
+        var best = Int.MAX_VALUE
+        for (c in cands) {
+            val seq = routes.sequences[c.seq]
+            val limit = if (seq.loop) seq.stops.size - 1 else c.confirmed
+            var d = 1
+            while (d <= limit) {
+                if (seq.at(c.confirmed - d)?.key == key) {
+                    if (d < best) best = d
+                    break
+                }
+                d++
+            }
+        }
+        return best
     }
 
     private fun clearPending() {

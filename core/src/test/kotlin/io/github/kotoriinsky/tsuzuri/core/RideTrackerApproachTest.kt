@@ -68,6 +68,77 @@ class RideTrackerApproachTest {
     }
 
     @Test
+    fun `已有停站检测且方向确认时，远在身后的同一站连报两次不 RESET`() {
+        val t = tracker()
+        t.onStation("雨花门站", 0, "nanjing")
+        t.onDepart(30_000)
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("卡子门站", 60_000, "nanjing"))
+        t.onStop(120_000) // 卡子门
+        t.onDepart(150_000)
+        t.onStop(300_000) // 大明路（无报站，靠停站推算）
+        t.onDepart(330_000)
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("南京南站", 500_000, "nanjing"))
+        t.onStop(560_000) // 南京南
+        t.onDepart(600_000)
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("宏运大道站", 650_000, "nanjing"))
+        t.onStop(700_000)
+        t.onDepart(730_000)
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("胜太西路站", 780_000, "nanjing"))
+        t.onStop(850_000) // 胜太西路
+        // 小爱两次报 5 站外的大明路：第一次待定，第二次也不能清掉站序
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("大明路站", 900_000, "nanjing"))
+        t.onDepart(920_000)
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("大明路站", 980_000, "nanjing"))
+        assertEquals("胜太西路站", t.display().current)
+        assertEquals("天元西路站", t.display().next)
+        // 后面的正常报站照常接上
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("天元西路站", 1_040_000, "nanjing"))
+        assertEquals("九龙湖站", t.display().next)
+    }
+
+    @Test
+    fun `已有停站检测时真折返仍按 TRANSFER 重新起算`() {
+        val t = tracker()
+        t.onStation("宏运大道站", 0, "nanjing")
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("胜太西路站", 120_000, "nanjing"))
+        t.onDepart(150_000)
+        assertEquals("天元西路站", t.onStop(200_000))
+        t.onDepart(230_000)
+        assertEquals(RideTracker.Verdict.CONFIRM, t.onStation("天元西路站", 350_000, "nanjing"))
+        // 真往回坐一站：隔够 minTurnBackMs（240 秒），按 TRANSFER 翻方向
+        assertEquals(RideTracker.Verdict.TRANSFER, t.onStation("胜太西路站", 700_000, "nanjing"))
+        assertEquals("宏运大道站", t.display().next)
+    }
+
+    @Test
+    fun `已有停站检测时真换向靠 followPending 重新起算`() {
+        val t = tracker()
+        t.onStation("宏运大道站", 0, "nanjing")
+        t.onStation("胜太西路站", 120_000, "nanjing")
+        t.onDepart(150_000)
+        t.onStop(200_000) // 天元西路
+        t.onDepart(230_000)
+        assertEquals(RideTracker.Verdict.CONFIRM, t.onStation("天元西路站", 350_000, "nanjing"))
+        t.onDepart(380_000)
+        // 太快报回上一站先待定；紧接着报再前一站接上了 → 真的往回坐
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("胜太西路站", 400_000, "nanjing"))
+        assertEquals(RideTracker.Verdict.RESET, t.onStation("宏运大道站", 560_000, "nanjing"))
+        assertEquals("南京南站", t.display().next)
+    }
+
+    @Test
+    fun `已有停站检测时真换线仍按 TRANSFER 重新起算`() {
+        val t = tracker()
+        assertEquals(RideTracker.Verdict.START, t.onStation("软件大道站", 0, "nanjing"))
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("花神庙站", 120_000, "nanjing"))
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("南京南站", 240_000, "nanjing"))
+        t.onDepart(260_000)
+        // 1 号线南京南换 3 号线：宏运大道是南京南在 3 号线上的下一站
+        assertEquals(RideTracker.Verdict.TRANSFER, t.onStation("宏运大道站", 600_000, "nanjing"))
+        assertEquals("胜太西路站", t.display().next)
+    }
+
+    @Test
     fun `没有任何停站开动事件时：不出现快到，行为与旧版一致`() {
         val t = tracker()
         t.onStation("宏运大道站", 0, "nanjing")
