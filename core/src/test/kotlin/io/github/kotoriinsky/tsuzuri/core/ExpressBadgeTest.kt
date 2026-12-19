@@ -39,6 +39,27 @@ class ExpressBadgeTest {
     }
 
     @Test
+    fun `取码岛每个快递来源都有图形徽标，认不出的按品类`() {
+        // 快餐 / 外卖来源没有专门徽标，按品类给；其余来源必须有自己的
+        val byCategory = setOf("meituan-locker", "meituan", "kfc")
+        val sources = PickupRules.builtin.sources
+        assertTrue(sources.isNotEmpty())
+        for (s in sources) {
+            val b = ExpressBadge.forPickup(s.name, s.glyph)
+            if (s.id in byCategory) {
+                assertEquals(ExpressBadge.BY_CATEGORY[s.glyph], b, s.id)
+            } else {
+                assertTrue(b in ExpressBadge.BY_CARRIER.values, "${s.id}（${s.name}）没有专门徽标")
+            }
+        }
+        for (g in PickupIsland.Glyph.entries) {
+            assertEquals(ExpressBadge.BY_CATEGORY.getValue(g), ExpressBadge.forPickup("没见过的店", g))
+        }
+        assertEquals(ExpressBadge.forCarrier("京东物流"), ExpressBadge.forPickup("京东快递", PickupIsland.Glyph.PARCEL))
+        assertEquals(ExpressBadge.forCarrier("圆通速递"), ExpressBadge.forPickup("圆通快递", PickupIsland.Glyph.PARCEL))
+    }
+
+    @Test
     fun `颜色格式与字数`() {
         val color = Regex("""^#[0-9A-F]{6}$""")
         for (b in ExpressBadge.all) {
@@ -150,7 +171,8 @@ class ExpressBadgeTest {
                 "{${shapeJson(m.shape)},\"role\":${q(m.role.name)},\"fill\":${m.fill},\"sw\":${n(m.stroke)},\"a\":${n(m.alpha)},\"dot\":${n(m.dot)}}"
             } + "]"
         }
-        val rows = ExpressBadge.BY_CARRIER.entries.map { it.key to it.value } + ("通用" to ExpressBadge.GENERIC)
+        val rows = ExpressBadge.BY_CARRIER.entries.map { it.key to it.value } +
+            ExpressBadge.BY_CATEGORY.entries.map { "品类·${it.key.id}" to it.value } + ("通用" to ExpressBadge.GENERIC)
         val badges = rows.joinToString(",\n") { (name, b) ->
             "  {\"carrier\":${q(name)},\"text\":${q(b.text)},\"bg\":${q(b.background)},\"fg\":${q(b.foreground)}," +
                 "\"accent\":${q(b.accent)},\"glyph\":${q(b.glyph.name)}}"

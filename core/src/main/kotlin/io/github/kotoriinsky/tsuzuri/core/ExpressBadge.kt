@@ -214,6 +214,109 @@ object ExpressBadge {
             fill(c(16.2f, 7.8f, 1.8f), Role.CUT),
             line(p("M8 12.5 L11.5 16"), THIN, Role.CUT),
         )),
+
+        /** 智能柜：大小不一的柜格，其中一格亮起（点缀色）= 你的件在这格。格子全等时像「应用列表」，所以大小错开。 */
+        LOCKER(listOf(
+            fill(r(3.5f, 3.5f, 8f, 10f, 1.2f)),
+            fill(r(3.5f, 14.9f, 8f, 5.6f, 1.2f)),
+            fill(r(12.9f, 3.5f, 7.6f, 5f, 1.2f)),
+            fill(r(12.9f, 9.9f, 7.6f, 5f, 1.2f), Role.ACCENT),
+            fill(r(12.9f, 16.3f, 7.6f, 4.2f, 1.2f)),
+            fill(c(9.4f, 8.5f, 0.9f), Role.CUT),
+            fill(c(9.4f, 17.7f, 0.9f), Role.CUT),
+            fill(c(18.4f, 6f, 0.9f), Role.CUT),
+            fill(c(18.4f, 12.4f, 0.9f), Role.CUT),
+            fill(c(18.4f, 18.4f, 0.9f), Role.CUT),
+        )),
+
+        /** 带遮阳棚的门店：驿站。棚边四瓣两色相间，下面一窗一门。 */
+        STOREFRONT(listOf(
+            fill(r(5f, 10f, 14f, 10.5f, 1.2f), alpha = 0.85f),
+            fill(r(3.2f, 8f, 17.6f, 4.2f), Role.CUT),
+            fill(r(3.5f, 3.8f, 17f, 4.6f, 1f)),
+            fill(c(5.625f, 8.4f, 2.1f)),
+            fill(c(9.875f, 8.4f, 2.1f), Role.ACCENT),
+            fill(c(14.125f, 8.4f, 2.1f)),
+            fill(c(18.375f, 8.4f, 2.1f), Role.ACCENT),
+            fill(r(7.2f, 14.2f, 4.2f, 3.4f, 0.6f), Role.CUT),
+            fill(r(13.2f, 14.2f, 3.6f, 6.3f, 0.6f), Role.CUT),
+        )),
+
+        /** 小屋 + 镂空的心：像回家取件。 */
+        HOME_HEART(listOf(
+            fill(p("M12 3.6 L20.6 11 L18.6 11 L18.6 20 L5.4 20 L5.4 11 L3.4 11 Z"), round = ROUND),
+            fill(p("M12 17.6 C8.4 15.2 7.4 13.6 7.4 12.2 C7.4 10.7 8.5 9.7 9.8 9.7 C10.8 9.7 11.6 10.3 12 11.2 C12.4 10.3 13.2 9.7 14.2 9.7 C15.5 9.7 16.6 10.7 16.6 12.2 C16.6 13.6 15.6 15.2 12 17.6 Z"), Role.CUT),
+        )),
+
+        /** 手提袋里露出半个纸箱：顺路买菜顺路取件。 */
+        TOTE(listOf(
+            fill(r(7.4f, 3.2f, 9.2f, 9f, 1.2f), Role.ACCENT),
+            line(p("M12 3.2 L12 6"), THIN, Role.CUT),
+            line(p("M4 9.4 L20 9.4"), LINE, Role.CUT),
+            fill(p("M5 10.4 L19 10.4 L20 20.2 L4 20.2 Z"), round = ROUND),
+            line(p("M9.2 13.6 L14.8 13.6"), LINE, Role.CUT),
+        )),
+
+        /** 配送小车：车厢 + 点缀色车头 + 两个车轮。 */
+        VAN(listOf(
+            fill(r(2.4f, 6f, 11.8f, 11f, 1.4f)),
+            fill(p("M15.8 9.2 L18.4 9.2 L21 12.8 L21 16.4 L15.8 16.4 Z"), Role.ACCENT, round = ROUND),
+            fill(c(7f, 17f, 3f), Role.CUT),
+            fill(c(17.4f, 17f, 3f), Role.CUT),
+            fill(c(7f, 17f, 1.9f)),
+            fill(c(17.4f, 17f, 1.9f)),
+        )),
+
+        /** 两条线路在中间交汇：中转。 */
+        JUNCTION(listOf(
+            line(p("M3.8 17.8 C9.5 17.8 14.5 6.2 20.2 6.2"), LINE, alpha = 0.5f),
+            line(p("M3.8 6.2 C9.5 6.2 14.5 17.8 20.2 17.8"), LINE),
+            fill(c(12f, 12f, 4.2f), Role.CUT),
+            fill(c(12f, 12f, 2.8f), Role.ACCENT),
+        )),
+
+        /** 三道由浅到深的流线：「韵」。 */
+        WAVES(listOf(
+            line(p("M4 7 C6.7 4.6 9.3 4.6 12 7 C14.7 9.4 17.3 9.4 20 7"), LINE, alpha = 0.35f),
+            line(p("M4 12 C6.7 9.6 9.3 9.6 12 12 C14.7 14.4 17.3 14.4 20 12"), LINE, alpha = 0.65f),
+            line(p("M4 17 C6.7 14.6 9.3 14.6 12 17 C14.7 19.4 17.3 19.4 20 17"), LINE, Role.ACCENT),
+        )),
+
+        /** 三个叠放的纸箱：代收点。 */
+        STACK(listOf(
+            fill(r(7.4f, 3.6f, 9.2f, 7.8f, 1.2f), Role.ACCENT),
+            fill(r(2.8f, 12.8f, 8.5f, 7.6f, 1.2f)),
+            fill(r(12.7f, 12.8f, 8.5f, 7.6f, 1.2f)),
+            line(p("M12 3.6 L12 6.2"), THIN, Role.CUT),
+            line(p("M7.05 12.8 L7.05 15.4"), THIN, Role.CUT),
+            line(p("M16.95 12.8 L16.95 15.4"), THIN, Role.CUT),
+        )),
+
+        /** 热食碗 + 两缕热气：餐食品类。 */
+        BOWL(listOf(
+            fill(p("M3.8 11.6 L20.2 11.6 C20.2 15.4 18 18.2 15 19.4 L9 19.4 C6 18.2 3.8 15.4 3.8 11.6 Z"), round = ROUND),
+            line(p("M9.2 8.4 C7.8 6.9 10.6 5.7 9.2 4.2"), THIN, Role.ACCENT),
+            line(p("M14.8 8.4 C13.4 6.9 16.2 5.7 14.8 4.2"), THIN, Role.ACCENT),
+        )),
+
+        /** 带吸管的外带杯：饮品品类。 */
+        CUP(listOf(
+            line(p("M12.4 6 L13.8 2.4"), THIN, Role.ACCENT),
+            fill(r(5f, 5.4f, 14f, 2.8f, 1.2f)),
+            fill(p("M7 9.8 L17 9.8 L15.8 20.4 L8.2 20.4 Z"), round = ROUND),
+            fill(r(5.6f, 12.4f, 12.8f, 4f), Role.CUT),
+            fill(r(7.5f, 12.4f, 9f, 4f, 0.4f), Role.ACCENT),
+        )),
+
+        /** 带撕口的票券：券码 / 排号品类。 */
+        TICKET(listOf(
+            fill(r(2.8f, 6f, 18.4f, 12f, 2f)),
+            fill(c(15f, 6f, 1.7f), Role.CUT),
+            fill(c(15f, 18f, 1.7f), Role.CUT),
+            line(p("M15 9.6 L15 14.6"), THIN, Role.CUT, dot = DOT),
+            line(p("M6.2 10.4 L11.2 10.4"), THIN, Role.CUT),
+            line(p("M6.2 13.6 L9.4 13.6"), THIN, Role.CUT),
+        )),
     }
 
     /**
@@ -255,11 +358,43 @@ object ExpressBadge {
         "亚马逊物流" to Badge("亚", "#33425A", accent = "#FF9900", glyph = Glyph.CONVEYOR),
         "云途物流" to Badge("云", "#1E5CB3", accent = "#8FD8FF", glyph = Glyph.CLOUD),
         "国际件" to Badge("国际", "#0F7F86", accent = "#FFE08A", glyph = Glyph.COMPASS),
+        // 取码岛的短信来源：驿站 / 快递柜 / 代收点（docs/107 §7 的来源名）
+        "菜鸟驿站" to Badge("菜", "#1672E0", accent = "#FFC53D", glyph = Glyph.STOREFRONT),
+        "丰巢" to Badge("丰", "#1F9D55", accent = "#FFD54A", glyph = Glyph.LOCKER),
+        "妈妈驿站" to Badge("妈", "#E8557F", glyph = Glyph.HOME_HEART),
+        "兔喜生活" to Badge("兔", "#F26B21", accent = "#FFE08A", glyph = Glyph.TOTE),
+        "驿小哥" to Badge("驿", "#0A8F96", accent = "#FFD166", glyph = Glyph.VAN),
+        "多多代收点" to Badge("多", "#D9362B", accent = "#FFE08A", glyph = Glyph.STACK),
+        "中通快递" to Badge("中", "#1D4FA8", accent = "#7FD1FF", glyph = Glyph.JUNCTION),
+        "韵达快递" to Badge("韵", "#F5B400", "#2B2B2B", glyph = Glyph.WAVES),
     )
+
+    /** 同一家在短信签名里的另一种叫法 → 上表的键。 */
+    private val ALIASES: Map<String, String> = mapOf(
+        "京东快递" to "京东物流",
+        "圆通快递" to "圆通速递",
+        "菜鸟" to "菜鸟驿站",
+        "拼多多" to "多多代收点",
+    )
+
+    /** 归一成徽标表里的名字；表里没有的原样返回（仍可按 App 名称找官方 App）。 */
+    fun canonical(name: String): String = ALIASES[name] ?: name
 
     val GENERIC = Badge("快", "#5B7CFF", glyph = Glyph.TAG)
 
     fun forCarrier(name: String?): Badge = name?.let(BY_CARRIER::get) ?: GENERIC
+
+    /** 取码岛认不出品牌时按品类给的徽标：任何情况下都不再退回「灰底单字」。 */
+    internal val BY_CATEGORY: Map<PickupIsland.Glyph, Badge> = mapOf(
+        PickupIsland.Glyph.PARCEL to Badge("件", "#5B7CFF", accent = "#FFD166", glyph = Glyph.PARCEL),
+        PickupIsland.Glyph.FOOD to Badge("餐", "#E5672E", accent = "#FFE08A", glyph = Glyph.BOWL),
+        PickupIsland.Glyph.DRINK to Badge("饮", "#8A5A3C", accent = "#F2C078", glyph = Glyph.CUP),
+        PickupIsland.Glyph.TICKET to Badge("券", "#7B61FF", glyph = Glyph.TICKET),
+    )
+
+    /** 取码岛来源的徽标：先认品牌，认不出按品类。 */
+    fun forPickup(brand: String, category: PickupIsland.Glyph): Badge =
+        BY_CARRIER[canonical(brand)] ?: BY_CATEGORY.getValue(category)
 
     // ── 真 logo：承运商官方 App 的图标（2026-10-22 用户：「不侵权的同时用 logo」）──
     //
@@ -271,6 +406,9 @@ object ExpressBadge {
     val KNOWN_APPS: Map<String, List<String>> = mapOf(
         "顺丰速运" to listOf("com.sf.activity"),
         "京东物流" to listOf("com.jd.jdlogistic"),
+        // 取码岛来源（2026-12-19 `pm list packages`）
+        "菜鸟驿站" to listOf("com.cainiao.wireless"),
+        "多多代收点" to listOf("com.xunmeng.pinduoduo"),
     )
 
     /**
@@ -287,7 +425,7 @@ object ExpressBadge {
     }
 
     /** 所有徽标（单测用：颜色格式、字数）。 */
-    val all: Collection<Badge> get() = BY_CARRIER.values + GENERIC
+    val all: Collection<Badge> get() = BY_CARRIER.values + BY_CATEGORY.values + GENERIC
 
     // ── path 解析（core 里做，单测能覆盖；hook 侧只负责把命令搬进 android.graphics.Path）──
 
