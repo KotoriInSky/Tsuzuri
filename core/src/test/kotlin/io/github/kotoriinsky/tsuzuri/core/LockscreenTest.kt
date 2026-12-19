@@ -432,4 +432,494 @@ class LockscreenTest {
             ),
         )
     }
+
+    // ── 持续通知类别收取 ──────────────────────────────────────────────
+
+    private fun classify(
+        pkg: String = "com.example.app",
+        ongoing: Boolean = false,
+        fgs: Boolean = false,
+        groupSummary: Boolean = false,
+        chrono: Boolean = false,
+        category: String? = null,
+        focus: Boolean = false,
+        promoted: Boolean = false,
+        tsuzuri: Boolean = false,
+    ) = LockscreenNowBar.classifyPersistentActivity(
+        packageName = pkg,
+        ongoing = ongoing,
+        foregroundService = fgs,
+        groupSummary = groupSummary,
+        showChronometer = chrono,
+        category = category,
+        isFocusIsland = focus,
+        isPromoted = promoted,
+        isTsuzuriIsland = tsuzuri,
+    )
+
+    @Test fun persistentCategoryRulesAcceptFourOngoingCategoriesOnly() {
+        // 常驻或前台服务：call / navigation / workout → 实况岛，stopwatch → 计时
+        assertEquals(LockscreenNowBar.CardKind.LIVE_ISLAND, classify(category = "call", ongoing = true))
+        assertEquals(LockscreenNowBar.CardKind.LIVE_ISLAND, classify(category = "navigation", fgs = true))
+        assertEquals(LockscreenNowBar.CardKind.LIVE_ISLAND, classify(category = "workout", ongoing = true))
+        assertEquals(LockscreenNowBar.CardKind.TIMER_RECORDER, classify(category = "stopwatch", fgs = true))
+
+        // 不区分应用名：任意包名的这四类常驻通知都能进
+        assertEquals(
+            LockscreenNowBar.CardKind.LIVE_ISLAND,
+            classify(pkg = "com.random.vendor.caller", category = "call", ongoing = true),
+        )
+
+        // 不是常驻也不是前台服务 → 不按类别收
+        assertNull(classify(category = "call"))
+        assertNull(classify(category = "navigation"))
+        assertNull(classify(category = "workout"))
+        assertNull(classify(category = "stopwatch"))
+
+        // GROUP_SUMMARY 一律不收，哪怕带类别 / 岛参数 / 常驻
+        assertNull(classify(category = "call", ongoing = true, groupSummary = true))
+        assertNull(classify(category = "stopwatch", fgs = true, groupSummary = true))
+        assertNull(classify(focus = true, groupSummary = true))
+        assertNull(classify(promoted = true, ongoing = true, groupSummary = true))
+    }
+
+    @Test fun persistentCategoryRulesBlockNoiseAndPlainOngoingNotifications() {
+        // SYSTEM_NOISE_PACKAGES 不因类别放行
+        for (noise in listOf("android", "com.miui.powerkeeper", "com.xiaomi.mirror", "com.android.providers.downloads")) {
+            assertTrue(noise in LockscreenNowBar.SYSTEM_NOISE_PACKAGES)
+            assertNull(classify(pkg = noise, category = "call", ongoing = true))
+            assertNull(classify(pkg = noise, category = "stopwatch", fgs = true))
+        }
+
+        // 没有这四类、也没有岛参数的常驻 / 前台服务通知照旧全部挡掉（保活、互联、同步、下载等）
+        assertNull(classify(pkg = "com.example.keepalive", ongoing = true))
+        assertNull(classify(pkg = "com.example.sync", fgs = true))
+        assertNull(classify(pkg = "com.example.download", ongoing = true, fgs = true, category = "progress"))
+        assertNull(classify(pkg = "com.example.service", ongoing = true, category = "service"))
+    }
+
+    @Test fun existingIslandAndTimerRulesStillWork() {
+        // 原有计时 / 闹钟 / 录音 / 录屏规则不变
+        assertEquals(
+            LockscreenNowBar.CardKind.TIMER_RECORDER,
+            classify(pkg = "com.android.deskclock", category = "alarm", ongoing = false),
+        )
+        assertEquals(
+            LockscreenNowBar.CardKind.TIMER_RECORDER,
+            classify(pkg = "com.miui.screenrecorder", ongoing = true),
+        )
+        assertEquals(
+            LockscreenNowBar.CardKind.TIMER_RECORDER,
+            classify(pkg = "com.miui.soundrecorder", chrono = true),
+        )
+        // 原有超级岛 / 实况 / Tsuzuri 规则不变（包括系统包上的 Tsuzuri 岛）
+        assertEquals(LockscreenNowBar.CardKind.LIVE_ISLAND, classify(focus = true))
+        assertEquals(LockscreenNowBar.CardKind.LIVE_ISLAND, classify(promoted = true))
+        assertEquals(
+            LockscreenNowBar.CardKind.LIVE_ISLAND,
+            classify(pkg = "com.android.systemui", tsuzuri = true),
+        )
+    }
+
+    // ── 急缓级别与排序 ────────────────────────────────────────────────
+
+    @Test fun activityLevelMatchesUrgencyOrder() {
+        assertEquals(LockscreenNowBar.ActivityLevel.ALARM, LockscreenNowBar.activityLevel(timer, "com.android.deskclock", "alarm"))
+        assertEquals(LockscreenNowBar.ActivityLevel.CALL, LockscreenNowBar.activityLevel(live, "com.android.phone", "call"))
+        assertEquals(LockscreenNowBar.ActivityLevel.NAVIGATION, LockscreenNowBar.activityLevel(live, "com.autonavi", "navigation"))
+        assertEquals(LockscreenNowBar.ActivityLevel.TIMER, LockscreenNowBar.activityLevel(timer, "com.android.deskclock", "stopwatch"))
+        assertEquals(LockscreenNowBar.ActivityLevel.TIMER, LockscreenNowBar.activityLevel(timer, "com.miui.soundrecorder", null))
+        assertEquals(LockscreenNowBar.ActivityLevel.TIMER, LockscreenNowBar.activityLevel(timer, "com.miui.screenrecorder", null))
+        assertEquals(LockscreenNowBar.ActivityLevel.TIMER, LockscreenNowBar.activityLevel(live, "com.example.fit", "workout"))
+        assertEquals(LockscreenNowBar.ActivityLevel.OTHER_ISLAND, LockscreenNowBar.activityLevel(live, "com.example.express", null))
+        assertEquals(LockscreenNowBar.ActivityLevel.MEDIA, LockscreenNowBar.activityLevel(media, "com.example.music", null))
+        assertEquals(LockscreenNowBar.ActivityLevel.NOTIFICATION, LockscreenNowBar.activityLevel(notif, "com.example.chat", null))
+        // 急缓顺序：闹钟 → 通话 → 导航 → 计时类 → 其他超级岛 → 媒体 → 普通通知
+        val order = listOf(LockscreenNowBar.ActivityLevel.ALARM, LockscreenNowBar.ActivityLevel.CALL, LockscreenNowBar.ActivityLevel.NAVIGATION, LockscreenNowBar.ActivityLevel.TIMER, LockscreenNowBar.ActivityLevel.OTHER_ISLAND, LockscreenNowBar.ActivityLevel.MEDIA, LockscreenNowBar.ActivityLevel.NOTIFICATION)
+        assertEquals(order, order.sortedBy { it.urgency })
+        assertTrue(LockscreenNowBar.ActivityLevel.ALARM.isUrgent && LockscreenNowBar.ActivityLevel.CALL.isUrgent)
+        assertFalse(LockscreenNowBar.ActivityLevel.NAVIGATION.isUrgent || LockscreenNowBar.ActivityLevel.TIMER.isUrgent)
+    }
+
+    @Test fun cardOrderIsStableForSameLevelActivitiesAndUsesUpdatedAtForNormal() {
+        // 同级活动按首次出现时间倒序；内容刷新改变 updatedAt 不影响顺序
+        val older = LockscreenNowBar.compareCardOrder(LockscreenNowBar.ActivityLevel.TIMER, 100L, 9999L, "a", LockscreenNowBar.ActivityLevel.TIMER, 200L, 1L, "b")
+        assertTrue(older > 0, "首次出现更早的应排在后面（倒序）")
+        val refreshed = LockscreenNowBar.compareCardOrder(LockscreenNowBar.ActivityLevel.TIMER, 100L, 1L, "a", LockscreenNowBar.ActivityLevel.TIMER, 200L, 9999L, "b")
+        assertEquals(older, refreshed, "内容刷新不能改变同级顺序")
+        // 级别优先于时间
+        val urgent = LockscreenNowBar.compareCardOrder(LockscreenNowBar.ActivityLevel.ALARM, 1L, 1L, "z", LockscreenNowBar.ActivityLevel.MEDIA, 9999L, 9999L, "a")
+        assertTrue(urgent < 0)
+        // 普通通知按更新时间倒序
+        val newerNotif = LockscreenNowBar.compareCardOrder(LockscreenNowBar.ActivityLevel.NOTIFICATION, 1L, 300L, "a", LockscreenNowBar.ActivityLevel.NOTIFICATION, 9999L, 100L, "b")
+        assertTrue(newerNotif < 0)
+    }
+
+    // ── 主岛占用状态机 ────────────────────────────────────────────────
+
+    private fun occ(id: String, level: LockscreenNowBar.ActivityLevel) =
+        LockscreenNowBar.OccupancyCard(id, level)
+
+    private fun occCards(vararg items: Pair<String, LockscreenNowBar.ActivityLevel>) =
+        items.map { occ(it.first, it.second) }
+
+    @Test fun occupancyNormalNotificationBehaviorUnchangedWhenNoActivity() {
+        val sm = LockscreenNowBar.IslandOccupancy()
+        sm.update(occCards("n1" to LockscreenNowBar.ActivityLevel.NOTIFICATION), nowMs = 0L)
+        assertEquals("n1", sm.activeId)
+        sm.update(occCards("n1" to LockscreenNowBar.ActivityLevel.NOTIFICATION, "n2" to LockscreenNowBar.ActivityLevel.NOTIFICATION), "n2", nowMs = 100L)
+        assertEquals("n2", sm.activeId)
+        assertNull(sm.returnDeadlineMs, "没有活动时不自动返回")
+        assertFalse(sm.onPeekTimeout(10_000L))
+        assertEquals("n2", sm.activeId)
+    }
+
+    @Test fun occupancyNormalNotificationPeeksAndReturnsAfterFiveSeconds() {
+        val sm = LockscreenNowBar.IslandOccupancy()
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "n1" to LockscreenNowBar.ActivityLevel.NOTIFICATION), nowMs = 0L)
+        assertEquals("m", sm.activeId)
+        // 有活动时来普通通知：露出 5 秒
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "n1" to LockscreenNowBar.ActivityLevel.NOTIFICATION), "n1", nowMs = 1000L)
+        assertEquals("n1", sm.activeId)
+        assertEquals("m", sm.returnToId)
+        assertEquals(6000L, sm.returnDeadlineMs)
+        // 露出期间又来新的普通通知：显示最新的、重新计 5 秒，回去目标不变
+        sm.update(
+            occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "n1" to LockscreenNowBar.ActivityLevel.NOTIFICATION, "n2" to LockscreenNowBar.ActivityLevel.NOTIFICATION),
+            "n2",
+            nowMs = 3000L,
+        )
+        assertEquals("n2", sm.activeId)
+        assertEquals("m", sm.returnToId)
+        assertEquals(8000L, sm.returnDeadlineMs)
+        // 未到截止不切
+        assertFalse(sm.onPeekTimeout(7999L))
+        assertEquals("n2", sm.activeId)
+        // 到点回到原卡
+        assertTrue(sm.onPeekTimeout(8000L))
+        assertEquals("m", sm.activeId)
+        assertNull(sm.returnToId)
+        assertNull(sm.returnDeadlineMs)
+    }
+
+    @Test fun occupancyAlarmOrCallBlocksNormalNotificationPeek() {
+        val sm = LockscreenNowBar.IslandOccupancy()
+        sm.update(occCards("alarm" to LockscreenNowBar.ActivityLevel.ALARM, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION), nowMs = 0L)
+        sm.update(occCards("alarm" to LockscreenNowBar.ActivityLevel.ALARM, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION), "n", nowMs = 100L)
+        assertEquals("alarm", sm.activeId)
+        assertNull(sm.returnToId)
+
+        val sm2 = LockscreenNowBar.IslandOccupancy()
+        sm2.update(occCards("call" to LockscreenNowBar.ActivityLevel.CALL, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION), nowMs = 0L)
+        sm2.update(occCards("call" to LockscreenNowBar.ActivityLevel.CALL, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION), "n", nowMs = 100L)
+        assertEquals("call", sm2.activeId)
+        assertNull(sm2.returnToId)
+    }
+
+    @Test fun occupancyNewActivityRulesByLevelAndManualSelection() {
+        val sm = LockscreenNowBar.IslandOccupancy()
+        // 当前媒体，来导航（更急）→ 立即占
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "nav" to LockscreenNowBar.ActivityLevel.NAVIGATION), "nav", nowMs = 0L)
+        assertEquals("nav", sm.activeId)
+        // 当前导航，来计时（更缓）→ 不占
+        sm.update(
+            occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "nav" to LockscreenNowBar.ActivityLevel.NAVIGATION, "t" to LockscreenNowBar.ActivityLevel.TIMER),
+            "t",
+            nowMs = 100L,
+        )
+        assertEquals("nav", sm.activeId)
+        // 当前导航，来通话（更急）→ 占
+        sm.update(
+            occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "nav" to LockscreenNowBar.ActivityLevel.NAVIGATION, "t" to LockscreenNowBar.ActivityLevel.TIMER, "call" to LockscreenNowBar.ActivityLevel.CALL),
+            "call",
+            nowMs = 200L,
+        )
+        assertEquals("call", sm.activeId)
+        // 当前通话时来了普通通知不露出
+        sm.update(
+            occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "call" to LockscreenNowBar.ActivityLevel.CALL, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION),
+            "n",
+            nowMs = 300L,
+        )
+        assertEquals("call", sm.activeId)
+        // 同 id 活动内容刷新不算新活动：通话刷新不抢（即使当前是手动选的媒体）
+        sm.onManualSelect("m")
+        assertEquals("m", sm.activeId)
+        sm.update(
+            occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "call" to LockscreenNowBar.ActivityLevel.CALL),
+            "call",
+            nowMs = 400L,
+        )
+        assertEquals("m", sm.activeId, "同一 id 内容刷新不能抢主岛")
+        // 手动选过时，非急的新活动不占主岛
+        sm.update(
+            occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "call" to LockscreenNowBar.ActivityLevel.CALL, "nav2" to LockscreenNowBar.ActivityLevel.NAVIGATION),
+            "nav2",
+            nowMs = 500L,
+        )
+        assertEquals("m", sm.activeId)
+        // 急的活动到来：立即占主岛并让手动选择失效
+        sm.update(
+            occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "call" to LockscreenNowBar.ActivityLevel.CALL, "alarm" to LockscreenNowBar.ActivityLevel.ALARM),
+            "alarm",
+            nowMs = 600L,
+        )
+        assertEquals("alarm", sm.activeId)
+        assertNull(sm.manualId)
+    }
+
+    @Test fun occupancyManualSelectionSurvivesNormalPeekAndClearsOnRemoval() {
+        val sm = LockscreenNowBar.IslandOccupancy()
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "t" to LockscreenNowBar.ActivityLevel.TIMER, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION), nowMs = 0L)
+        sm.onManualSelect("t")
+        assertEquals("t", sm.activeId)
+        assertTrue(sm.isPeeking.not())
+        // 普通通知仍可露出 5 秒，之后回到用户选的
+        sm.update(
+            occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "t" to LockscreenNowBar.ActivityLevel.TIMER, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION),
+            "n",
+            nowMs = 1000L,
+        )
+        assertEquals("n", sm.activeId)
+        assertEquals("t", sm.returnToId)
+        assertTrue(sm.onPeekTimeout(6000L))
+        assertEquals("t", sm.activeId)
+        // 用户选的卡消失：手动选择失效并落到级别最高
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION), nowMs = 7000L)
+        assertNull(sm.manualId)
+        assertEquals("m", sm.activeId)
+    }
+
+    @Test fun occupancyUserInteractCancelsAutoReturn() {
+        val sm = LockscreenNowBar.IslandOccupancy()
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION), nowMs = 0L)
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION), "n", nowMs = 1000L)
+        assertEquals("n", sm.activeId)
+        sm.onUserInteract()
+        assertNull(sm.returnDeadlineMs)
+        assertNull(sm.returnToId)
+        assertFalse(sm.onPeekTimeout(99999L))
+        assertEquals("n", sm.activeId, "用户碰了主岛后取消自动返回，停在当前卡")
+    }
+
+    @Test fun occupancyFallsBackToHighestLevelWhenActiveDisappears() {
+        val sm = LockscreenNowBar.IslandOccupancy()
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "t" to LockscreenNowBar.ActivityLevel.TIMER), nowMs = 0L)
+        sm.onManualSelect("t")
+        assertEquals("t", sm.activeId)
+        // t 消失：不是沿用旧下标，落到剩下里级别最高的 m
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "n" to LockscreenNowBar.ActivityLevel.NOTIFICATION), nowMs = 100L)
+        assertEquals("m", sm.activeId)
+        assertNull(sm.manualId)
+    }
+
+    // ── 主岛快捷按钮选择 ──────────────────────────────────────────────
+
+    private fun quick(
+        kind: LockscreenNowBar.CardKind = timer,
+        pkg: String = "com.android.deskclock",
+        category: String? = null,
+        labels: List<String>,
+        incoming: Boolean = false,
+    ) = LockscreenNowBar.selectQuickAction(kind, pkg, category, labels, incoming)
+
+    @Test fun quickActionTimerPauseAndResumeMatching() {
+        val pause = quick(labels = listOf(" 暂停 ", "完成"))!!
+        assertEquals(0, pause.buttonIndex)
+        assertEquals(LockscreenNowBar.QuickActionIcon.PAUSE, pause.icon)
+        assertFalse(pause.longPress)
+        assertEquals(" 暂停 ", pause.label)
+
+        // 继续 / 恢复 / 开始 都可作恢复，且整串/前缀都认
+        for (label in listOf("继续", "恢复", "开始", "Resume", "开始计时")) {
+            val r = quick(labels = listOf(label))!!
+            assertEquals(LockscreenNowBar.QuickActionIcon.RESUME, r.icon, label)
+            assertFalse(r.longPress)
+        }
+        // 同时有暂停和开始时选暂停
+        val both = quick(labels = listOf("开始", "暂停"))!!
+        assertEquals(LockscreenNowBar.QuickActionIcon.PAUSE, both.icon)
+        assertEquals(1, both.buttonIndex)
+        // 整串相等优先于关键词开头
+        val exact = quick(labels = listOf("暂停一下", "暂停"))!!
+        assertEquals(1, exact.buttonIndex)
+        // 不做任意位置包含匹配
+        assertNull(quick(labels = listOf("这是一个暂停演示", "关闭")))
+    }
+
+    @Test fun quickActionScreenRecorderStopIsLongPress() {
+        for (label in listOf("停止", "结束", "完成", "结束录制")) {
+            val sel = quick(kind = timer, pkg = "com.miui.screenrecorder", labels = listOf(label))!!
+            assertEquals(LockscreenNowBar.QuickActionIcon.STOP, sel.icon, label)
+            assertTrue(sel.longPress)
+        }
+        // 录屏同时有结束和完成时，整串相等优先（同为精确取靠前按钮）
+        val sel = quick(pkg = "com.miui.screenrecorder", labels = listOf("完成", "结束"))!!
+        assertEquals(0, sel.buttonIndex)
+    }
+
+    @Test fun quickActionAlarmSnoozeClickAndDismissOnlyHasNoButton() {
+        val snooze = quick(pkg = "com.android.deskclock", category = "alarm", labels = listOf("关闭", "稍后提醒"))!!
+        assertEquals(1, snooze.buttonIndex)
+        assertEquals(LockscreenNowBar.QuickActionIcon.SNOOZE, snooze.icon)
+        assertFalse(snooze.longPress)
+        for (label in listOf("再响", "小睡", "延后", "Snooze")) {
+            assertEquals(
+                LockscreenNowBar.QuickActionIcon.SNOOZE,
+                quick(pkg = "com.android.deskclock", category = "alarm", labels = listOf(label))!!.icon,
+                label,
+            )
+        }
+        // 只有关闭时不放按钮
+        assertNull(quick(pkg = "com.android.deskclock", category = "alarm", labels = listOf("关闭")))
+    }
+
+    @Test fun quickActionCallHangUpLongPressAndIncomingSuppressed() {
+        val hang = quick(kind = live, pkg = "com.android.phone", category = "call", labels = listOf("挂断", "静音"))!!
+        assertEquals(0, hang.buttonIndex)
+        assertEquals(LockscreenNowBar.QuickActionIcon.HANG_UP, hang.icon)
+        assertTrue(hang.longPress)
+        for (label in listOf("结束通话", "Hang up", "End call")) {
+            val sel = quick(kind = live, category = "call", labels = listOf(label))!!
+            assertEquals(LockscreenNowBar.QuickActionIcon.HANG_UP, sel.icon, label)
+            assertTrue(sel.longPress)
+        }
+        // 有接听按钮的来电不放按钮
+        assertNull(
+            quick(
+                kind = live,
+                category = "call",
+                labels = listOf("接听", "拒绝", "挂断"),
+            ),
+        )
+        // CallStyle 类型为来电也不放按钮
+        assertNull(
+            quick(
+                kind = live,
+                category = "call",
+                labels = listOf("挂断"),
+                incoming = true,
+            ),
+        )
+    }
+
+    @Test fun quickActionOtherActivitiesHaveNoButton() {
+        // 导航、运动、其他超级岛、媒体、普通通知都不放快捷按钮
+        assertNull(quick(kind = live, category = "navigation", labels = listOf("结束导航")))
+        assertNull(quick(kind = live, category = "workout", labels = listOf("暂停", "结束")))
+        assertNull(quick(kind = live, category = null, labels = listOf("暂停", "挂断")))
+        assertNull(quick(kind = media, pkg = "com.example.music", labels = listOf("暂停")))
+        assertNull(quick(kind = notif, pkg = "com.example.chat", labels = listOf("暂停")))
+        // 没匹配上就不显示按钮
+        assertNull(quick(labels = listOf("清除")))
+    }
+
+    // ── 窄主岛宽度判定 ────────────────────────────────────────────────
+
+    @Test fun narrowPillHidesTitleAndCompactsMediaControls() {
+        val d = 3.25f
+        // 112dp 主岛：图标 26dp + 间距 9dp、时间约 36dp、快捷按钮 28dp、左右内边距 18dp、右槽起点 6dp
+        val narrow = LockscreenNowBar.solvePillContent(
+            pillWidthPx = 112f * d,
+            density = d,
+            hasIcon = true,
+            iconWidthPx = 26f * d,
+            iconEndMarginPx = 9f * d,
+            padLeftPx = 8f * d,
+            padRightPx = 10f * d,
+            hasTime = true,
+            timeWidthPx = 36f * d,
+            hasQuickAction = true,
+            quickActionWidthPx = 28f * d,
+            hasStackCount = false,
+            stackCountWidthPx = 0f,
+            stackCountMarginPx = 0f,
+            isMedia = false,
+            mediaFullWidthPx = 84f * d,
+            mediaCompactWidthPx = 32f * d,
+            rightSlotMarginStartPx = 6f * d,
+        )
+        assertFalse(narrow.showTitle, "标题列可用宽度小于 48dp 时应整列隐藏")
+        assertTrue(narrow.showQuickAction, "快捷按钮优先级高于标题，必须保留")
+        assertTrue(narrow.evenlyDistribute)
+        assertFalse(narrow.showStackCount)
+
+        // 112dp 媒体卡：上一首 + 播放/暂停 + 下一首（84dp）放不下，只留播放/暂停
+        val narrowMedia = LockscreenNowBar.solvePillContent(
+            pillWidthPx = 112f * d,
+            density = d,
+            hasIcon = true,
+            iconWidthPx = 26f * d,
+            iconEndMarginPx = 9f * d,
+            padLeftPx = 8f * d,
+            padRightPx = 10f * d,
+            hasTime = false,
+            timeWidthPx = 0f,
+            hasQuickAction = false,
+            quickActionWidthPx = 0f,
+            hasStackCount = false,
+            stackCountWidthPx = 0f,
+            stackCountMarginPx = 0f,
+            isMedia = true,
+            mediaFullWidthPx = 84f * d,
+            mediaCompactWidthPx = 32f * d,
+            rightSlotMarginStartPx = 6f * d,
+        )
+        assertTrue(narrowMedia.compactMediaControls, "112dp 主岛放不下上一首/播放/下一首，应退化成只留播放/暂停")
+        assertFalse(narrowMedia.showTitle)
+    }
+
+    @Test fun widePillShowsTitleAndFullMediaControls() {
+        val d = 3.25f
+        val wide = LockscreenNowBar.solvePillContent(
+            pillWidthPx = 240f * d,
+            density = d,
+            hasIcon = true,
+            iconWidthPx = 32f * d,
+            iconEndMarginPx = 9f * d,
+            padLeftPx = 10f * d,
+            padRightPx = 10f * d,
+            hasTime = false,
+            timeWidthPx = 0f,
+            hasQuickAction = false,
+            quickActionWidthPx = 0f,
+            hasStackCount = true,
+            stackCountWidthPx = 30f * d,
+            stackCountMarginPx = 5f * d,
+            isMedia = true,
+            mediaFullWidthPx = 84f * d,
+            mediaCompactWidthPx = 32f * d,
+            rightSlotMarginStartPx = 6f * d,
+        )
+        assertTrue(wide.showTitle)
+        assertFalse(wide.compactMediaControls)
+        assertTrue(wide.showStackCount)
+        assertFalse(wide.evenlyDistribute)
+
+        // 刚好够 48dp 标题 + 按钮时不隐藏标题；再窄 1px 才隐藏
+        fun at(pillDp: Float) = LockscreenNowBar.solvePillContent(
+            pillWidthPx = pillDp * d,
+            density = d,
+            hasIcon = true,
+            iconWidthPx = 20f * d,
+            iconEndMarginPx = 4f * d,
+            padLeftPx = 4f * d,
+            padRightPx = 4f * d,
+            hasTime = false,
+            timeWidthPx = 0f,
+            hasQuickAction = true,
+            quickActionWidthPx = 28f * d,
+            hasStackCount = false,
+            stackCountWidthPx = 0f,
+            stackCountMarginPx = 0f,
+            isMedia = false,
+            mediaFullWidthPx = 0f,
+            mediaCompactWidthPx = 0f,
+            rightSlotMarginStartPx = 0f,
+        )
+        // 左右内边距 4+4 + 图标 20+4 + 按钮 28 + 标题 48 = 108dp
+        assertTrue(at(108f).showTitle)
+        assertFalse(at(107f).showTitle)
+        assertTrue(at(107f).evenlyDistribute)
+    }
 }
