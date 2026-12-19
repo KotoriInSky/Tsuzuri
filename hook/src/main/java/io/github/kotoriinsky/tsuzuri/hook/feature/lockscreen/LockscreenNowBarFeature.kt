@@ -100,7 +100,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     /** 已移除通知的墓碑（key → postTime）：挡住移除后管线迟到的 shouldHide / onEntryUpdated 把卡片补回来。 */
     private val removedTombstones = ConcurrentHashMap<String, Long>()
     private val reconcileRunnable = Runnable { reconcileWithActiveNotifications() }
-    /** 按钮动作 800ms 内不重复触发（等待通知刷新，不自行猜状态）。 */
+    /** 主岛快捷按钮上次触发时刻，用于 800ms 防重复。 */
     @Volatile private var lastActionDispatchAt = 0L
     private val dismissedIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val hiddenIslandViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
@@ -1542,7 +1542,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             NowBarAction(
                 label = draft.label,
                 iconKind = iconKind,
-                onClick = draft.onClick,
+                onClick = { runQuickActionOnce(draft.onClick) },
                 longPress = sel.longPress,
             )
         }
@@ -1658,15 +1658,17 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         if (changed) main.post { syncToView() }
     }
 
-    /**
-     * 触发通知按钮：`isActivity` 的走锁屏解锁后启动，其余沿用 `send()`；
-     * 800ms 内不重复触发；不自行猜状态，等通知刷新。
-     */
-    private fun dispatchActionPendingIntent(pi: PendingIntent?) {
-        pi ?: return
+    /** 主岛快捷按钮 800ms 内不重复触发；展开页按钮不限（如连点「+1 分钟」）。 */
+    private fun runQuickActionOnce(action: () -> Unit) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastActionDispatchAt < 800L) return
         lastActionDispatchAt = now
+        action()
+    }
+
+    /** 触发通知按钮：`isActivity` 的走锁屏解锁后启动，其余沿用 `send()`；不自行猜状态，等通知刷新。 */
+    private fun dispatchActionPendingIntent(pi: PendingIntent?) {
+        pi ?: return
         if (pi.isActivity) {
             launchPendingIntentFromLockscreen(pi)
         } else {

@@ -286,6 +286,10 @@ internal class NowBarOverlayView(
     private var quickActionPressed: Boolean = false
     private var quickActionTriggered: Boolean = false
     private var quickActionPressTarget: NowBarAction? = null
+    private var quickActionPressCardId: String? = null
+    /** 当前卡有快捷按钮（窄到放不下时仍为真，只是按钮隐藏）。 */
+    private var quickActionBound: Boolean = false
+    private var rightValueBaseTextPx: Float = 0f
     private var quickActionPressAnimator: ValueAnimator? = null
 
     private val autoReturnRunnable = Runnable {
@@ -333,7 +337,10 @@ internal class NowBarOverlayView(
             if (!isAttachedToWindow || visibility != View.VISIBLE || cards.isEmpty()) return
             val card = currentCard() ?: return
             if (card.chronometerBase > 0L) {
+                val before = rightValueText.text.length
                 updateChronometerText(card)
+                // 位数变了（59:59 → 1:00:00）要重新排版，否则数字会被裁
+                if (rightValueText.text.length != before) refreshPillContentMetrics(card)
                 main.postDelayed(this, 1000L)
             }
         }
@@ -479,9 +486,11 @@ internal class NowBarOverlayView(
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
             visibility = View.GONE
         }
+        rightValueBaseTextPx = rightValueText.textSize
 
         mediaControlsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -861,6 +870,7 @@ internal class NowBarOverlayView(
         if (hadFullscreen) {
             expandSpring.snapTo(0f, notifyEnd = false)
             clearFullscreenCards()
+            scheduleAutoReturn(minDelayMs = 600L)
         }
         ensurePillRestored()
         syncMarqueeState()
@@ -1006,11 +1016,11 @@ internal class NowBarOverlayView(
     }
 
     /** 按状态机当前截止时刻安排主线程 Handler 自动返回；全屏展开时不安排。 */
-    private fun scheduleAutoReturn() {
+    private fun scheduleAutoReturn(minDelayMs: Long = 0L) {
         main.removeCallbacks(autoReturnRunnable)
         if (fullscreenOpen) return
         val deadline = occupancy.returnDeadlineMs ?: return
-        val delay = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        val delay = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(minDelayMs)
         main.postDelayed(autoReturnRunnable, delay)
     }
 
@@ -1073,25 +1083,8 @@ internal class NowBarOverlayView(
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return false
                 }
-                if (quickActionHitAt(ev.x, ev.y)) {
-                    gestureStartedInCard = true
-                    gestureStartedInStackPeek = false
-                    gestureStartedInQuickAction = true
-                    notifyIslandUserInteraction()
-                    obtainVelocityTracker(ev)
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    return false
-                }
-                if (quickActionHitAt(ev.x, ev.y)) {
-                    gestureStartedInCard = true
-                    gestureStartedInStackPeek = false
-                    gestureStartedInQuickAction = true
-                    notifyIslandUserInteraction()
-                    obtainVelocityTracker(ev)
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    beginQuickActionPress()
-                    return true
-                }
+                // 拦下来交给 onTouchEvent 的 DOWN 统一开始按压（拦截后同一个 DOWN 会再派给它）
+                if (quickActionHitAt(ev.x, ev.y)) return true
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
                 gestureStartedInStackPeek = !gestureStartedInCard && isInStackPeek(ev.x, ev.y)
                 if (gestureStartedInCard || gestureStartedInStackPeek) {
@@ -1131,10 +1124,6 @@ internal class NowBarOverlayView(
                 val dy = ev.rawY - downRawY
                 if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                     main.removeCallbacks(longPressExpandRunnable)
-                    if (gestureStartedInQuickAction) {
-                        resetQuickActionPress()
-                        gestureStartedInQuickAction = false
-                    }
                     draggingAxis = if (abs(dx) > abs(dy) * 1.15f) 1 else 2
                     if (draggingAxis == 1 || (draggingAxis == 2 && (dy < 0f || cards.size > 1))) {
                         parent?.requestDisallowInterceptTouchEvent(true)
@@ -1144,10 +1133,6 @@ internal class NowBarOverlayView(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 main.removeCallbacks(longPressExpandRunnable)
-                if (gestureStartedInQuickAction) {
-                    resetQuickActionPress()
-                    gestureStartedInQuickAction = false
-                }
                 if (gestureStartedInCard) {
                     pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
                 }
@@ -1250,6 +1235,16 @@ internal class NowBarOverlayView(
                         it.scaleY = 0.94f
                     }
                     parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                if (quickActionHitAt(ev.x, ev.y)) {
+                    gestureStartedInCard = true
+                    gestureStartedInStackPeek = false
+                    gestureStartedInQuickAction = true
+                    notifyIslandUserInteraction()
+                    obtainVelocityTracker(ev)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    beginQuickActionPress()
                     return true
                 }
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
@@ -1619,6 +1614,8 @@ internal class NowBarOverlayView(
             fullscreenScrollView.scrollTo(0, 0)
             recomputeLayout(forceRequest = true)
         }
+        // 展开期间来的普通通知没有安排返回：收起动画走完后补上
+        if (!targetOpen) scheduleAutoReturn(minDelayMs = 600L)
         val targetVal = if (targetOpen) 1f else 0f
         if (!animate) {
             expandSpring.snapTo(targetVal, notifyEnd = true)
@@ -3136,10 +3133,20 @@ internal class NowBarOverlayView(
 
     /** 绑定 / 清理主岛右侧快捷按钮（敏感卡脱敏时不显示；触发逻辑由触摸层负责）。 */
     private fun bindQuickAction(card: NowBarCard?) {
-        resetQuickActionPress()
-        val action = card?.quickAction
         val redacted = card != null && config.privacyRedact && card.sensitive && deviceLocked
-        if (action == null || redacted) {
+        val action = card?.quickAction?.takeUnless { redacted }
+        // 录音 / 录屏每秒刷新通知都会重绑：同一张卡的同一个按钮正按着时保留按压，只换成最新的动作
+        val pressed = quickActionPressTarget
+        if (quickActionPressed && pressed != null && action != null && card.id == quickActionPressCardId &&
+            action.iconKind == pressed.iconKind && action.longPress == pressed.longPress
+        ) {
+            quickActionPressTarget = action
+            quickActionButton.contentDescription = action.label
+            return
+        }
+        resetQuickActionPress()
+        quickActionBound = action != null
+        if (action == null) {
             quickActionButton.visibility = View.GONE
             quickActionButton.contentDescription = null
             quickActionButton.setAction(null)
@@ -3156,8 +3163,8 @@ internal class NowBarOverlayView(
         quickActionPressAnimator = null
         anim?.cancel()
         quickActionPressed = false
-        quickActionTriggered = false
         quickActionPressTarget = null
+        quickActionPressCardId = null
         quickActionButton.setProgress(0f)
         quickActionButton.scaleX = 1f
         quickActionButton.scaleY = 1f
@@ -3176,6 +3183,7 @@ internal class NowBarOverlayView(
         quickActionPressed = true
         quickActionTriggered = false
         quickActionPressTarget = action
+        quickActionPressCardId = currentCard()?.id
         quickActionButton.scaleX = 0.92f
         quickActionButton.scaleY = 0.92f
         quickActionButton.setProgress(0f)
@@ -3187,11 +3195,12 @@ internal class NowBarOverlayView(
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
                         if (quickActionPressAnimator !== animation) return
-                        if (quickActionPressed && !quickActionTriggered && quickActionPressTarget === action) {
+                        val target = quickActionPressTarget ?: return
+                        if (quickActionPressed && !quickActionTriggered && dozeAmount <= 0.35f) {
                             quickActionTriggered = true
                             quickActionButton.setProgress(1f)
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            action.onClick.invoke()
+                            target.onClick.invoke()
                         }
                     }
                 })
@@ -3206,7 +3215,8 @@ internal class NowBarOverlayView(
         val wasPressed = quickActionPressed
         val triggered = quickActionTriggered
         resetQuickActionPress()
-        if (!cancel && wasPressed && !triggered && target != null && !target.longPress) {
+        if (!cancel && wasPressed && !triggered && target != null && !target.longPress && dozeAmount <= 0.35f) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             target.onClick.invoke()
         }
     }
@@ -3240,18 +3250,18 @@ internal class NowBarOverlayView(
     }
 
     /**
-     * 主岛内容宽度策略（1300 行式的组件细节）：优先级 图标 → 时间 → 快捷按钮 → 标题。
+     * 主岛内容宽度策略：优先级 图标 → 时间 → 快捷按钮 → 标题。
      * 宽度判定走 core.solvePillContent 纯函数：
      * - 标题列可用宽度小于 48dp 时整列隐藏，图标 / 时间 / 按钮均匀分布；
      * - 媒体卡放不下上一首 + 播放/暂停 + 下一首时只留播放/暂停；
-     * - 让位变窄时隐藏「1/3」计数；时间槽位不参与权重压缩，保证计时数字完整。
+     * - 让位变窄时隐藏「1/3」计数；时间与按钮放不下时先缩字号、再去按钮，保证计时数字完整。
      */
     private fun refreshPillContentMetrics(card: NowBarCard?) {
         if (card == null) return
         val hasMulti = cards.size > 1
         val wantsCount = hasMulti && card.kind != LockscreenNowBar.CardKind.MEDIA && !pillNarrowed
         val timeVisible = rightValueText.visibility == View.VISIBLE
-        val quickVisible = quickActionButton.visibility == View.VISIBLE
+        val quickVisible = quickActionBound
         val mediaVisible = card.kind == LockscreenNowBar.CardKind.MEDIA && mediaControlsRow.visibility == View.VISIBLE
         val padT = if (hasMulti) dpInt(4.5f) else dpInt(6f)
         val padB = if (hasMulti) dpInt(7.5f) else dpInt(6f)
@@ -3264,9 +3274,13 @@ internal class NowBarOverlayView(
         }
         val iconLp = iconHost.layoutParams as LinearLayout.LayoutParams
         val iconWidth = (iconLp.width.takeIf { it > 0 }?.toFloat() ?: dp(32f))
-        val iconMargin = (iconLp.marginEnd.takeIf { it >= 0 }?.toFloat() ?: dp(9f))
+        // 判定一律按标准间距和标准字号算，不读当前值：读当前值会在临界宽度上来回切换
         val timeWidth = if (timeVisible) {
-            rightValueText.paint.measureText(rightValueText.text?.toString().orEmpty())
+            val text = rightValueText.text?.toString().orEmpty()
+            val stable = buildString { for (c in text) append(if (c.isDigit()) '0' else c) }
+            val paint = rightValueText.paint
+            max(paint.measureText(text), paint.measureText(stable)) *
+                (rightValueBaseTextPx / rightValueText.textSize)
         } else {
             0f
         }
@@ -3277,13 +3291,13 @@ internal class NowBarOverlayView(
                 density = density,
                 hasIcon = true,
                 iconWidthPx = iconWidth,
-                iconEndMarginPx = iconMargin,
+                iconEndMarginPx = dp(9f),
                 padLeftPx = prePadL.toFloat(),
                 padRightPx = prePadR.toFloat(),
                 hasTime = timeVisible,
                 timeWidthPx = timeWidth,
                 hasQuickAction = quickVisible,
-                quickActionWidthPx = if (quickVisible) dp(28f) else 0f,
+                quickActionWidthPx = if (quickVisible) dp(32f) else 0f,
                 hasStackCount = wantsCount,
                 stackCountWidthPx = dp(30f),
                 stackCountMarginPx = dp(5f),
@@ -3317,6 +3331,11 @@ internal class NowBarOverlayView(
             mediaNextBtn.visibility = View.VISIBLE
         }
         textCol.visibility = if (decision.showTitle) View.VISIBLE else View.GONE
+        quickActionButton.visibility = if (decision.showQuickAction) View.VISIBLE else View.GONE
+        val timeTextPx = rightValueBaseTextPx * decision.timeScale
+        if (abs(rightValueText.textSize - timeTextPx) > 0.1f) {
+            rightValueText.setTextSize(TypedValue.COMPLEX_UNIT_PX, timeTextPx)
+        }
 
         val hasRightSlot = mediaControlsRow.visibility == View.VISIBLE ||
             rightValueText.visibility == View.VISIBLE ||
@@ -3328,16 +3347,20 @@ internal class NowBarOverlayView(
         val valueLp = rightValueText.layoutParams as LinearLayout.LayoutParams
         var padL = prePadL
         var padR = prePadR
+        val oldIconMargin = iconLp.marginEnd
+        val oldRight = Triple(rightLp.width, rightLp.weight, rightLp.marginStart)
+        val oldValue = valueLp.width to valueLp.weight
         if (decision.evenlyDistribute) {
-            padL = dpInt(8f)
-            padR = dpInt(8f)
-            iconLp.marginEnd = dpInt(4f)
+            padL = dpInt(LockscreenNowBar.COMPACT_PAD_DP)
+            padR = dpInt(LockscreenNowBar.COMPACT_PAD_DP)
+            iconLp.marginEnd = dpInt(LockscreenNowBar.COMPACT_ICON_MARGIN_DP)
             rightLp.width = 0
             rightLp.weight = 1f
             rightLp.marginStart = 0
             rightSlot.gravity = Gravity.CENTER_VERTICAL or Gravity.END
             if (rightValueText.visibility == View.VISIBLE) {
-                valueLp.width = timeWidth.roundToInt().coerceAtLeast(1)
+                // 按钮占固定宽度，剩下的全给时间并居中
+                valueLp.width = 0
                 valueLp.weight = 1f
                 rightValueText.gravity = Gravity.CENTER
             } else {
@@ -3354,9 +3377,10 @@ internal class NowBarOverlayView(
             valueLp.weight = 0f
             rightValueText.gravity = Gravity.CENTER_VERTICAL or Gravity.END
         }
-        if (iconLp.marginEnd != iconMargin.toInt()) iconHost.layoutParams = iconLp
-        rightSlot.layoutParams = rightLp
-        rightValueText.layoutParams = valueLp
+        // 没变就不重设，避免每次布局都再触发一轮 requestLayout
+        if (iconLp.marginEnd != oldIconMargin) iconHost.layoutParams = iconLp
+        if (Triple(rightLp.width, rightLp.weight, rightLp.marginStart) != oldRight) rightSlot.layoutParams = rightLp
+        if (valueLp.width to valueLp.weight != oldValue) rightValueText.layoutParams = valueLp
         if (contentRow.paddingLeft != padL ||
             contentRow.paddingTop != padT ||
             contentRow.paddingBottom != padB ||

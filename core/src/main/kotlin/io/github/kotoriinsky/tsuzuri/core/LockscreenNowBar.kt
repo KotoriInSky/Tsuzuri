@@ -600,16 +600,16 @@ object LockscreenNowBar {
                 manualId = null
             }
 
-            // 2) 处理新事件。
-            val event = cardById(newEventId)
-            if (event != null) {
-                if (event.level == ActivityLevel.NOTIFICATION) {
-                    handleNormalEvent(event, nowMs)
-                } else {
-                    val isNewActivity = event.id !in knownBefore
-                    if (isNewActivity) handleActivityEvent(event, nowMs)
-                }
+            // 2) 新活动按「上次没见过的 id」认，不依赖事件 id：媒体开始播放没有事件，
+            //    两条通知挨得近时事件 id 也只剩后一条，靠事件会漏掉先到的闹钟。
+            //    同时来多个时只处理最急的那张。
+            if (knownBefore.isNotEmpty()) {
+                newCards.filter { it.level.isActivity && it.id !in knownBefore }
+                    .minByOrNull { it.level.urgency }
+                    ?.let { handleActivityEvent(it) }
             }
+            val event = cardById(newEventId)
+            if (event != null && !event.level.isActivity) handleNormalEvent(event, nowMs)
 
             // 3) 兜底：没有当前卡时选级别最高。
             if (activeId == null || cardById(activeId) == null) {
@@ -641,7 +641,7 @@ object LockscreenNowBar {
             }
         }
 
-        private fun handleActivityEvent(event: OccupancyCard, nowMs: Long) {
+        private fun handleActivityEvent(event: OccupancyCard) {
             if (event.level.isUrgent) {
                 activeId = event.id
                 manualId = null
@@ -697,6 +697,8 @@ object LockscreenNowBar {
         val showQuickAction: Boolean,
         val compactMediaControls: Boolean,
         val evenlyDistribute: Boolean,
+        /** 紧凑排版下时间文字的缩放；1 = 原字号。 */
+        val timeScale: Float = 1f,
     )
 
     /**
@@ -704,7 +706,8 @@ object LockscreenNowBar {
      *
      * - 标题列可用宽度小于 [titleMinWidthDp] × density 时整列隐藏，只留图标 / 时间 / 按钮并均匀分布；
      * - 媒体卡先尝试放完整上一首 + 播放/暂停 + 下一首，放不下就退化成只留播放/暂停（标题再按剩余宽度决定）；
-     * - 时间与图标始终保留（时间必须完整，不能被标题挤掉）；
+     * - 时间与图标始终保留；时间和按钮一起放不下（如录音超过 1 小时）时先略缩字号，
+     *   缩到 [TIME_MIN_SCALE_WITH_BUTTON] 仍放不下就不显示按钮；
      * - 计数胶囊优先级低于标题，放不下就隐藏。
      */
     fun solvePillContent(
@@ -760,14 +763,31 @@ object LockscreenNowBar {
         val showTitle = hasTitle && remaining >= titleMinPx - 0.01f
         val evenly = !showTitle && hasIcon && (hasTime || hasQuickAction || mediaWidth > 0f)
 
+        var showQuick = hasQuickAction && !isMedia
+        var timeScale = 1f
+        if (evenly && hasTime && timeWidthPx > 0f) {
+            val room = pillWidthPx - 2f * COMPACT_PAD_DP * d - mediaWidth -
+                (if (hasIcon) iconWidthPx + COMPACT_ICON_MARGIN_DP * d else 0f)
+            if (showQuick && timeWidthPx * TIME_MIN_SCALE_WITH_BUTTON > room - quickActionWidthPx) showQuick = false
+            val timeRoom = room - (if (showQuick) quickActionWidthPx else 0f)
+            timeScale = (timeRoom / timeWidthPx).coerceIn(TIME_MIN_SCALE, 1f)
+        }
+
         return PillContentDecision(
             showTitle = showTitle,
             showStackCount = showCount,
-            showQuickAction = hasQuickAction && !isMedia,
+            showQuickAction = showQuick,
             compactMediaControls = compactMedia,
             evenlyDistribute = evenly,
+            timeScale = timeScale,
         )
     }
+
+    /** 标题隐藏后的紧凑排版：左右内边距与图标右侧间距。 */
+    const val COMPACT_PAD_DP = 8f
+    const val COMPACT_ICON_MARGIN_DP = 4f
+    const val TIME_MIN_SCALE_WITH_BUTTON = 0.85f
+    const val TIME_MIN_SCALE = 0.7f
 
     const val TITLE_MIN_WIDTH_DP = 48f
 }

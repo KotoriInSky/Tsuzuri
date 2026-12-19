@@ -713,6 +713,70 @@ class LockscreenTest {
         assertNull(sm.manualId)
     }
 
+    @Test fun occupancyNewActivityIsDetectedWithoutItsOwnEvent() {
+        val level = LockscreenNowBar.ActivityLevel.NOTIFICATION
+        // 闹钟和普通通知挨着到：事件 id 只剩后到的普通通知，闹钟仍要占主岛且不被露出顶掉
+        val sm = LockscreenNowBar.IslandOccupancy()
+        sm.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA), nowMs = 0L)
+        sm.update(
+            occCards("alarm" to LockscreenNowBar.ActivityLevel.ALARM, "m" to LockscreenNowBar.ActivityLevel.MEDIA, "n" to level),
+            "n",
+            nowMs = 100L,
+        )
+        assertEquals("alarm", sm.activeId)
+        assertNull(sm.returnDeadlineMs)
+
+        // 停在普通通知时开始放音乐（没有事件）：媒体占主岛
+        val sm2 = LockscreenNowBar.IslandOccupancy()
+        sm2.update(occCards("n" to level), nowMs = 0L)
+        sm2.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "n" to level), nowMs = 100L)
+        assertEquals("m", sm2.activeId)
+
+        // 手动选过时，没有事件的非急活动同样不抢
+        val sm3 = LockscreenNowBar.IslandOccupancy()
+        sm3.update(occCards("m" to LockscreenNowBar.ActivityLevel.MEDIA, "n" to level), nowMs = 0L)
+        sm3.onManualSelect("n")
+        sm3.update(
+            occCards("t" to LockscreenNowBar.ActivityLevel.TIMER, "m" to LockscreenNowBar.ActivityLevel.MEDIA, "n" to level),
+            nowMs = 100L,
+        )
+        assertEquals("n", sm3.activeId)
+    }
+
+    @Test fun narrowPillKeepsLongTimeCompleteByScalingThenDroppingButton() {
+        val d = 3.25f
+        fun at(pillDp: Float, timeDp: Float) = LockscreenNowBar.solvePillContent(
+            pillWidthPx = pillDp * d,
+            density = d,
+            hasIcon = true,
+            iconWidthPx = 26f * d,
+            iconEndMarginPx = 9f * d,
+            padLeftPx = 8f * d,
+            padRightPx = 10f * d,
+            hasTime = true,
+            timeWidthPx = timeDp * d,
+            hasQuickAction = true,
+            quickActionWidthPx = 32f * d,
+            hasStackCount = false,
+            stackCountWidthPx = 0f,
+            stackCountMarginPx = 0f,
+            isMedia = false,
+            mediaFullWidthPx = 0f,
+            mediaCompactWidthPx = 0f,
+            rightSlotMarginStartPx = 6f * d,
+        )
+        // 119dp：两侧内边距 16、图标 26+4、按钮 32，剩 41dp 给时间
+        val short = at(119f, 33f)
+        assertTrue(short.showQuickAction)
+        assertEquals(1f, short.timeScale)
+        val hour = at(119f, 45f)
+        assertTrue(hour.showQuickAction, "略缩字号就放得下，按钮要留着")
+        assertTrue(hour.timeScale < 1f && 45f * hour.timeScale <= 41.01f, "缩放后数字必须完整")
+        val tooLong = at(112f, 45f)
+        assertFalse(tooLong.showQuickAction, "缩到下限仍放不下时先去掉按钮")
+        assertEquals(1f, tooLong.timeScale)
+    }
+
     // ── 主岛快捷按钮选择 ──────────────────────────────────────────────
 
     private fun quick(
