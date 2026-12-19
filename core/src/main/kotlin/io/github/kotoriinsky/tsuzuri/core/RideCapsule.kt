@@ -6,11 +6,12 @@ object RideCapsule {
     data class Text(val left: String, val right: String, val title: String)
 
     /**
-     * 「快到 / 到站」要有停站检测才能说；没有时报到一站就当已过，只显示下一站（原来的行为）。
+     * 「即将到站 / 到站」要有停站检测才能说；没有时报到一站就当已过，只显示下一站（原来的行为）。
      * 说不出确切的站（方向没定、过了终点站）返回 null，由调用方显示「乘坐中」。
      */
-    fun of(d: RideTracker.Display, detecting: Boolean): Text? = when {
-        detecting && d.approaching -> text("快到", d.current)
+    fun of(d: RideTracker.Display, detecting: Boolean, exiting: Boolean = false): Text? = when {
+        exiting -> Text("出站", "点击亮码", if (d.atStation) "出站 ${d.current}" else "出站")
+        detecting && d.approaching -> text("即将到站", d.current)
         detecting && d.atStation -> text("到站", d.current)
         !d.next.isNullOrBlank() -> text("下一站", d.next)
         else -> null

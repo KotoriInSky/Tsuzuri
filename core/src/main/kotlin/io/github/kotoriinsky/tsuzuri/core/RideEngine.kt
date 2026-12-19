@@ -40,12 +40,21 @@ class RideEngine(
     val tracker = RideTracker(routes, trackerCfg)
 
     private var pressureSeen = false
+    /** 上过车：进站下楼也会换层，不能当成出站。 */
+    private var rode = false
+
+    /** 坐过车、已经下车走离站台（出站或换乘），直到下一次开动。 */
+    val alighted: Boolean get() = rode && pressureDetector.leftPlatform
+
+    /** 可以提示出站亮码：换乘站分不清出站还是换乘，还没认出是哪一站也不提示。 */
+    val exiting: Boolean get() = alighted && tracker.display().atStation && !tracker.atInterchange()
 
     fun reset() {
         detector.reset()
         pressureDetector.reset()
         tracker.reset()
         pressureSeen = false
+        rode = false
     }
 
     fun onAccel(t: Long, x: Float, y: Float, z: Float): Output? {
@@ -65,10 +74,16 @@ class RideEngine(
             detector.reset()
         }
         val wasOff = pressureDetector.leftTrain
+        val wasAlighted = alighted
         val e = pressureDetector.feedPressure(t, hpa)
         if (e != null) return handle(e)
-        // 报了「快到 Y」之后人下车就走：检测器不报停站，但人就在 Y
+        // 报了「即将到站 Y」之后人下车就走：检测器不报停站，但人就在 Y
         if (!wasOff && pressureDetector.leftTrain && tracker.awaitingStop) return arrivedOnFoot(t)
+        if (!wasAlighted && alighted) {
+            // 停站没判出来、也没报站：人已经走到另一层，一定是到了下一站
+            tracker.onStop(t)
+            return Output(t, "alight", "interchange=${tracker.atInterchange()}", tracker.display())
+        }
         return null
     }
 
@@ -83,6 +98,7 @@ class RideEngine(
             Output(e.detectedAt, "stop", "at=${e.t} predicted=${predicted.orEmpty()}", tracker.display())
         }
         StopDetector.Kind.DEPART -> {
+            rode = true
             tracker.onDepart(e.t)
             Output(e.detectedAt, "depart", "at=${e.t}", tracker.display())
         }

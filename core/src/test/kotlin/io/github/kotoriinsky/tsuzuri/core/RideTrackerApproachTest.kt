@@ -18,11 +18,11 @@ class RideTrackerApproachTest {
         t.onDepart(30_000)
         assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("卡子门站", 60_000, "nanjing"))
 
-        // 停稳前：能区分「快到 Y」和「已过 Y」
+        // 停稳前：能区分「即将到站 Y」和「已过 Y」
         val moving = t.display()
         assertFalse(moving.atStation)
         assertTrue(moving.approaching)
-        assertTrue(moving.text().contains("快到 卡子门站"), moving.text())
+        assertTrue(moving.text().contains("即将到站 卡子门站"), moving.text())
 
         // 随后的第一次停站就是卡子门，不是下一站大明路
         assertEquals("卡子门站", t.onStop(120_000))
@@ -155,7 +155,7 @@ class RideTrackerApproachTest {
     }
 
     @Test
-    fun `没有任何停站开动事件时：不出现快到，行为与旧版一致`() {
+    fun `没有任何停站开动事件时：不出现即将到站，行为与旧版一致`() {
         val t = tracker()
         t.onStation("宏运大道站", 0, "nanjing")
         assertTrue(t.display().atStation)

@@ -85,14 +85,14 @@ class RideTracker(
         val next: String?,
         val heading: String?,
         val candidates: Int,
-        /** 行驶中刚收到报站、还没停稳：显示「快到 Y」而不是「已过 Y」。 */
+        /** 行驶中刚收到报站、还没停稳：显示「即将到站 Y」而不是「已过 Y」。 */
         val approaching: Boolean = false,
     ) {
         fun text(): String {
             val parts = ArrayList<String>()
             parts += when {
                 atStation -> "到站 $current"
-                approaching -> "快到 $current"
+                approaching -> "即将到站 $current"
                 else -> "已过 $current"
             }
             if (next != null) parts += "下一站 $next" else if (heading != null) parts += heading
@@ -122,7 +122,7 @@ class RideTracker(
 
     val active: Boolean get() = current.isNotEmpty()
 
-    /** 收到过停站 / 开动事件：显示可以区分「快到 / 到站 / 下一站」。 */
+    /** 收到过停站 / 开动事件：显示可以区分「即将到站 / 到站 / 下一站」。 */
     val detecting: Boolean get() = detectorSeen
 
     /** 行驶中报到了前方站、还没停稳。 */
@@ -130,6 +130,12 @@ class RideTracker(
 
     /** 候选序列所属的线路名（方向未定时可能不止一条）。 */
     fun currentLines(): Set<String> = cands.mapTo(LinkedHashSet()) { routes.sequences[it.seq].line }
+
+    /** 当前站有别的线路：下车后可能是换乘，不能当成出站。 */
+    fun atInterchange(): Boolean {
+        val city = cands.firstOrNull()?.let { routes.sequences[it.seq].city } ?: return false
+        return routes.find(display().current, city).mapTo(HashSet()) { (seq, _) -> routes.sequences[seq].line }.size > 1
+    }
 
     /** 最近一次被接受的报站是否落在推算位置前方（「前方站」报站，说明人已在车上）。 */
     var lastStationAhead: Boolean = false

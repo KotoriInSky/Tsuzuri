@@ -60,7 +60,7 @@ class RideLiveRulesTest {
     }
 
     @Test
-    fun `报了快到之后下车就走：算到了这站，不往后推`() {
+    fun `报了即将到站之后下车就走：算到了这站，不往后推`() {
         val eng = RideEngine(RideTrackerTest.routes)
         eng.onStation(0, "雨花门站", "nanjing")
         drive(eng, 0, 90_000, pressure = { wave(it) })
@@ -81,11 +81,61 @@ class RideLiveRulesTest {
         assertTrue(eng.pressureDetector.platformMode, "人已下车，仍按站台口径等下一趟")
     }
 
+    /** 到卡子门下车；[up] = 走 40 秒后上一层到站厅。 */
+    private fun getOff(up: Boolean, report: Boolean = true, drift: Float = 0f): Pair<RideEngine, List<RideEngine.Output>> {
+        val eng = RideEngine(RideTrackerTest.routes)
+        eng.onStation(0, "雨花门站", "nanjing")
+        drive(eng, 0, 90_000, pressure = { wave(it) })
+        if (report) eng.onStation(90_000, "卡子门站", "nanjing")
+        val out = drive(eng, 90_000, 300_000, pressure = { t ->
+            when {
+                t < 120_000 -> wave(t)
+                !up -> base - drift * (t - 120_000) / 180_000f
+                t < 200_000 -> base
+                t < 220_000 -> base - 0.7f * (t - 200_000) / 20_000f
+                else -> base - 0.7f
+            }
+        }, walking = { it >= 160_000 })
+        return eng to out
+    }
+
     @Test
-    fun `岛上文字：有停站检测才说快到和到站`() {
+    fun `下车上到站厅：算离开站台，提示出站亮码`() {
+        val (eng, out) = getOff(up = true)
+        assertEquals(listOf("stop", "alight"), out.map { it.kind }, out.toString())
+        assertTrue(eng.alighted)
+        val text = RideCapsule.of(eng.tracker.display(), eng.tracker.detecting, exiting = true)
+        assertEquals(RideCapsule.Text("出站", "点击亮码", "出站 卡子门站"), text)
+    }
+
+    @Test
+    fun `同站台走动等下一趟：气压慢慢漂也不算出站`() {
+        val (eng, out) = getOff(up = false, drift = 0.8f)
+        assertEquals(listOf("stop"), out.map { it.kind }, out.toString())
+        assertTrue(eng.pressureDetector.platformMode)
+        assertEquals(false, eng.alighted)
+    }
+
+    @Test
+    fun `进站下楼换层：没上过车，不算出站`() {
+        val eng = RideEngine(RideTrackerTest.routes)
+        eng.onStation(0, "雨花门站", "nanjing")
+        val out = drive(eng, 0, 120_000, pressure = { t ->
+            when {
+                t < 30_000 -> base
+                t < 50_000 -> base + 0.7f * (t - 30_000) / 20_000f
+                else -> base + 0.7f
+            }
+        }, walking = { true })
+        assertTrue(out.isEmpty(), out.toString())
+        assertEquals(false, eng.alighted)
+    }
+
+    @Test
+    fun `岛上文字：有停站检测才说即将到站和到站`() {
         fun d(at: Boolean, next: String?, approaching: Boolean = false) =
             RideTracker.Display("卡子门站", false, at, next, null, 1, approaching)
-        assertEquals("快到 卡子门站", RideCapsule.of(d(false, "大明路站", true), true)?.title)
+        assertEquals("即将到站 卡子门站", RideCapsule.of(d(false, "大明路站", true), true)?.title)
         assertEquals("到站 卡子门站", RideCapsule.of(d(true, "大明路站"), true)?.title)
         assertEquals("下一站 大明路站", RideCapsule.of(d(false, "大明路站"), true)?.title)
         assertEquals("下一站 大明路站", RideCapsule.of(d(true, "大明路站"), false)?.title, "没有检测时维持原来的显示")
