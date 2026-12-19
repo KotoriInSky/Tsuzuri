@@ -82,7 +82,10 @@ internal object RideRecorder {
                     write(RideRecord.accel(t, e.values[0], e.values[1], e.values[2]))
                     shadowAccel(t, e.values[0], e.values[1], e.values[2])
                 }
-                Sensor.TYPE_PRESSURE -> write(RideRecord.pressure(t, e.values[0]))
+                Sensor.TYPE_PRESSURE -> {
+                    write(RideRecord.pressure(t, e.values[0]))
+                    shadowPressure(t, e.values[0])
+                }
             }
         }
 
@@ -212,6 +215,12 @@ internal object RideRecorder {
         lastAccelT = SystemClock.elapsedRealtime()
         flushStations(t)
         eng.onAccel(t, x, y, z)?.let { writeEngine(it) }
+    }
+
+    private fun shadowPressure(t: Long, hpa: Float) {
+        val eng = engine ?: return
+        flushStations(t)
+        eng.onPressure(t, hpa)?.let { writeEngine(it) }
     }
 
     private fun flushStations(upTo: Long) {

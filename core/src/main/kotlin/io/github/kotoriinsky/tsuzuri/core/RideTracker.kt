@@ -85,10 +85,16 @@ class RideTracker(
         val next: String?,
         val heading: String?,
         val candidates: Int,
+        /** 行驶中刚收到报站、还没停稳：显示「快到 Y」而不是「已过 Y」。 */
+        val approaching: Boolean = false,
     ) {
         fun text(): String {
             val parts = ArrayList<String>()
-            parts += if (atStation) "到站 $current" else "已过 $current"
+            parts += when {
+                atStation -> "到站 $current"
+                approaching -> "快到 $current"
+                else -> "已过 $current"
+            }
             if (next != null) parts += "下一站 $next" else if (heading != null) parts += heading
             return parts.joinToString(" · ")
         }
@@ -104,6 +110,8 @@ class RideTracker(
     private var atStation = true
     /** 收到过停站检测事件：此后「在站 / 行驶」只由检测决定，报站不再改它（报站约晚 1 分钟）。 */
     private var detectorSeen = false
+    /** 行驶中收到了到站 Y 的报站：下一次停站就是 Y，不能再往后推一站。 */
+    private var awaitingStopReport = false
     private var pendingKey = ""
     private var pendingFirst = 0L
     private var pendingCount = 0
@@ -113,6 +121,10 @@ class RideTracker(
     private val trail = RideStationTrail()
 
     val active: Boolean get() = current.isNotEmpty()
+
+    /** 最近一次被接受的报站是否落在推算位置前方（「前方站」报站，说明人已在车上）。 */
+    var lastStationAhead: Boolean = false
+        private set
 
     /** 被 [Verdict.DEFER] 压着的报站最早什么时候可以再送（与 onStation 的 t 同一时基）。 */
     val deferUntil: Long get() = confirmedAt + cfg.minGatedIntervalMs
@@ -125,6 +137,8 @@ class RideTracker(
         confirmedCount = 0
         atStation = true
         detectorSeen = false
+        awaitingStopReport = false
+        lastStationAhead = false
         trail.reset()
         clearPending()
     }
@@ -134,6 +148,7 @@ class RideTracker(
      *   到点后调用方以 `gated = false` 再送一次，这时仍要过站序判断。
      */
     fun onStation(name: String, t: Long, city: String = "", gated: Boolean = false): Verdict {
+        lastStationAhead = false
         val key = MetroRoutes.norm(name)
         if (key.isEmpty()) return Verdict.SAME
         if (!active) return start(name, t, city)
@@ -150,10 +165,15 @@ class RideTracker(
 
         // 在「已确认之后 … 推算位置 + maxSkip」里找这一站。
         // 报站落在推算位置之前（小爱迟到约 1 分钟）：只前移已确认位置，不回退推算
-        data class Hit(val cand: Cand, val skip: Int, val exact: Boolean)
+        data class Hit(val cand: Cand, val skip: Int, val exact: Boolean, val ahead: Boolean)
         val hits = cands.mapNotNull { c ->
             (c.confirmed + 1..c.pos + cfg.maxSkip).firstOrNull { i -> seqAt(c.seq, i)?.key == key }?.let { i ->
-                Hit(Cand(c.seq, i, maxOf(i, c.pos)), skip = maxOf(0, i - c.pos), exact = i <= c.pos && c.pos != c.confirmed)
+                Hit(
+                    Cand(c.seq, i, maxOf(i, c.pos)),
+                    skip = maxOf(0, i - c.pos),
+                    exact = i <= c.pos && c.pos != c.confirmed,
+                    ahead = i > c.pos,
+                )
             }
         }
         if (hits.isEmpty()) {
@@ -168,17 +188,25 @@ class RideTracker(
         if (stop != null && tooFast(stop, t)) return reject(name, t, city, Verdict.REJECT_SPEED)
 
         cands = kept.map { it.cand }.distinct()
-        confirm(name, stop, t)
+        confirm(name, stop, t, aheadOfStop = kept.any { it.ahead })
         return if (kept.any { it.exact }) Verdict.CONFIRM else Verdict.ACCEPT
     }
 
-    /** 加速度检测到停站：每个候选推算到自己序列的下一站。返回推算出的站（候选一致时）。 */
+    /** 停站检测：每个候选推算到自己序列的下一站。返回推算出的站（候选一致时）。 */
     fun onStop(t: Long): String? {
         if (!active) return null
         detectorSeen = true
         if (atStation) return null
         atStation = true
-        if (cands.isEmpty()) return null
+        if (cands.isEmpty()) {
+            awaitingStopReport = false
+            return null
+        }
+        if (awaitingStopReport) {
+            // 先报站、后停站：行驶中已经报到 Y，这次停站就停在 Y，不推进到下一站
+            awaitingStopReport = false
+            return cands.mapNotNull { seqAt(it.seq, it.pos)?.name }.distinct().singleOrNull()
+        }
         cands = cands.map { c -> if (seqAt(c.seq, c.pos + 1) != null) c.copy(pos = c.pos + 1) else c }.distinct()
         return cands.map { seqAt(it.seq, it.pos)!!.name }.distinct().singleOrNull()
     }
@@ -191,7 +219,10 @@ class RideTracker(
     }
 
     fun display(): Display {
-        if (cands.isEmpty()) return Display(current, false, atStation, null, null, 0)
+        val approaching = awaitingStopReport && detectorSeen && !atStation
+        if (cands.isEmpty()) {
+            return Display(current, false, atStation, null, null, 0, approaching = approaching)
+        }
         val here = cands.map { seqAt(it.seq, it.pos)!!.name }.distinct()
         val predicted = cands.any { it.pos != it.confirmed }
         val shown = if (here.size == 1) here.single() else current
@@ -206,7 +237,15 @@ class RideTracker(
             else -> null
         }
         // 停在某站但候选对不上是哪一站：不能说「到站 旧站名」，按「已过」显示
-        return Display(shown, predicted && here.size == 1, atStation && here.size == 1, next, heading, cands.size)
+        return Display(
+            shown,
+            predicted && here.size == 1,
+            atStation && here.size == 1,
+            next,
+            heading,
+            cands.size,
+            approaching = approaching && here.size == 1,
+        )
     }
 
     /** 只有一个方向可走（例如在终点站上车）。 */
@@ -218,6 +257,9 @@ class RideTracker(
         val stop = cands.firstOrNull()?.let { seqAt(it.seq, it.pos) }
         confirmedCount = 0
         trail.reset(name)
+        // 重新起算一律落到「到站」态，不受上一次行驶中报站的待停标记影响
+        atStation = true
+        awaitingStopReport = false
         confirm(name, stop, t)
         atStation = true
         return if (cands.isEmpty()) Verdict.UNKNOWN else Verdict.START
@@ -249,7 +291,7 @@ class RideTracker(
         val stop = seqAt(next.first().seq, next.first().pos)!!
         if (tooFast(stop, t)) return null
         cands = next
-        confirm(name, stop, t)
+        confirm(name, stop, t, aheadOfStop = true)
         return Verdict.TRANSFER
     }
 
@@ -279,11 +321,13 @@ class RideTracker(
         confirmedAt = t
         confirmedCount++
         if (!detectorSeen) atStation = true
+        if (detectorSeen && !atStation) awaitingStopReport = true
         clearPending()
         return Verdict.UNKNOWN
     }
 
-    private fun confirm(name: String, stop: MetroRoutes.Stop?, t: Long) {
+    private fun confirm(name: String, stop: MetroRoutes.Stop?, t: Long, aheadOfStop: Boolean = false) {
+        lastStationAhead = aheadOfStop
         val ahead = cands.map { seqAt(it.seq, it.pos)?.name }.distinct().singleOrNull()
         val behindPrediction = cands.isNotEmpty() && cands.all { it.pos > it.confirmed }
         current = (if (behindPrediction) ahead else null) ?: stop?.name ?: name
@@ -291,7 +335,12 @@ class RideTracker(
         confirmedAt = t
         confirmedCount++
         // 有停站检测时「在站 / 行驶」只听检测的；没有检测时报站即视为到站
-        if (!detectorSeen) atStation = true
+        if (!detectorSeen) {
+            atStation = true
+        } else if (!atStation) {
+            // 行驶中报到**还没到**的站才是「先报站、后停站」；迟到的旧站报站不算
+            awaitingStopReport = aheadOfStop
+        }
         clearPending()
     }
 
@@ -306,10 +355,44 @@ class RideTracker(
             pendingCands = startCands(name, city)
         }
         if (pendingCount >= cfg.pendingRepeat || (pendingCount > 1 && t - pendingFirst >= cfg.pendingMs)) {
+            // 已有停站检测、方向已确认、同一站又远在身后（超过 maxSkip 站）：小爱误报（12-19 122542
+            // 两次报 5 站外的大明路），不能把整趟站序清掉重算。真换向 / 换线走 transfer 或 followPending。
+            if (detectorSeen && directionConfirmed()) {
+                // 只拦「远在身后」；别的线路上的站、远在前方的站（换线 / 漏了一大段）仍要能重新起算
+                val behind = behindDistance(key)
+                if (behind != null && behind > cfg.maxSkip) return why
+            }
             start(name, t, city)
             return Verdict.RESET
         }
         return why
+    }
+
+    /** 方向已确认：所有候选同一方向，且已确认过两站或只剩单向可走（与 display.heading 同口径）。 */
+    private fun directionConfirmed(): Boolean {
+        if (cands.isEmpty()) return false
+        val headings = cands.map { routes.sequences[it.seq].heading }.distinct()
+        return headings.size == 1 && (confirmedCount >= 2 || isOneWay())
+    }
+
+    /** 该站在当前确认位置之前第几站；不在身后（或不是候选序列上的站）返回 null。 */
+    private fun behindDistance(key: String): Int? {
+        if (key.isEmpty()) return null
+        var best: Int? = null
+        for (c in cands) {
+            val seq = routes.sequences[c.seq]
+            // 环线往回数总能绕到任何一站，只算离得更近的那半圈
+            val limit = if (seq.loop) seq.stops.size / 2 else c.confirmed
+            var d = 1
+            while (d <= limit) {
+                if (seq.at(c.confirmed - d)?.key == key) {
+                    best = minOf(best ?: d, d)
+                    break
+                }
+                d++
+            }
+        }
+        return best
     }
 
     private fun clearPending() {
