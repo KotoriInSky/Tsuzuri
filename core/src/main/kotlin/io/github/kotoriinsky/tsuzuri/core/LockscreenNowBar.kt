@@ -586,10 +586,9 @@ object LockscreenNowBar {
                 return beforeActive != null
             }
 
-            // 1) 当前卡消失：露出中优先回到目标（目标还在的话），否则落到级别最高的剩卡。
+            // 1) 当前卡消失：落到剩下里级别最高的那张（不是沿用旧下标）。
             if (activeId == null || cardById(activeId) == null) {
-                val previousTarget = returnToId?.takeIf { cardById(it) != null }
-                activeId = previousTarget ?: pickHighest()?.id
+                activeId = pickHighest()?.id
                 returnToId = null
                 returnDeadlineMs = null
             }
@@ -704,7 +703,7 @@ object LockscreenNowBar {
      * 主岛窄排版判定：优先级 图标 → 时间 → 快捷按钮 → 标题。
      *
      * - 标题列可用宽度小于 [titleMinWidthDp] × density 时整列隐藏，只留图标 / 时间 / 按钮并均匀分布；
-     * - 媒体卡先尝试放完整上一首 + 播放/暂停 + 下一首（并仍保留标题最小宽度），放不下就退化成只留播放/暂停；
+     * - 媒体卡先尝试放完整上一首 + 播放/暂停 + 下一首，放不下就退化成只留播放/暂停（标题再按剩余宽度决定）；
      * - 时间与图标始终保留（时间必须完整，不能被标题挤掉）；
      * - 计数胶囊优先级低于标题，放不下就隐藏。
      */
@@ -742,8 +741,7 @@ object LockscreenNowBar {
         if (isMedia) {
             val withFull = iconBlock + timeBlock + mediaFullWidthPx +
                 (if (hasTime) rightSlotMarginStartPx else 0f)
-            val fullFits = mediaFullWidthPx > 0f &&
-                (withFull + (if (hasTitle) titleMinPx else 0f) <= available)
+            val fullFits = mediaFullWidthPx > 0f && withFull <= available
             compactMedia = !fullFits
             mediaWidth = if (fullFits) mediaFullWidthPx else mediaCompactWidthPx
         } else {

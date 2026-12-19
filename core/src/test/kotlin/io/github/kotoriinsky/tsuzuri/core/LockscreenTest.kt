@@ -867,6 +867,30 @@ class LockscreenTest {
         )
         assertTrue(narrowMedia.compactMediaControls, "112dp 主岛放不下上一首/播放/下一首，应退化成只留播放/暂停")
         assertFalse(narrowMedia.showTitle)
+
+        // 140dp 主岛：完整媒体控制放得下，只是标题让位隐藏，不应误砍成只留播放/暂停
+        val midMedia = LockscreenNowBar.solvePillContent(
+            pillWidthPx = 140f * d,
+            density = d,
+            hasIcon = true,
+            iconWidthPx = 26f * d,
+            iconEndMarginPx = 9f * d,
+            padLeftPx = 8f * d,
+            padRightPx = 10f * d,
+            hasTime = false,
+            timeWidthPx = 0f,
+            hasQuickAction = false,
+            quickActionWidthPx = 0f,
+            hasStackCount = false,
+            stackCountWidthPx = 0f,
+            stackCountMarginPx = 0f,
+            isMedia = true,
+            mediaFullWidthPx = 84f * d,
+            mediaCompactWidthPx = 32f * d,
+            rightSlotMarginStartPx = 6f * d,
+        )
+        assertFalse(midMedia.compactMediaControls)
+        assertFalse(midMedia.showTitle)
     }
 
     @Test fun widePillShowsTitleAndFullMediaControls() {
