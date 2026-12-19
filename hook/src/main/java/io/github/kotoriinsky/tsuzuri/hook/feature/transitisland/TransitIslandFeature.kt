@@ -39,6 +39,8 @@ import io.github.kotoriinsky.tsuzuri.core.MetroRoutes
 import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
 import io.github.kotoriinsky.tsuzuri.core.RideRecord
 import io.github.kotoriinsky.tsuzuri.core.RideStationTrail
+import io.github.kotoriinsky.tsuzuri.core.RideCapsule
+import io.github.kotoriinsky.tsuzuri.core.RideEngine
 import io.github.kotoriinsky.tsuzuri.core.RideTracker
 import io.github.kotoriinsky.tsuzuri.core.TransitIsland
 import io.github.kotoriinsky.tsuzuri.hook.Feature
@@ -87,6 +89,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private const val DEFER_SLACK_MS = 300L
     private const val DEFER_MAX_HELD = 3
     private const val METRO_AUTO_EXPIRE_MS = 20L * 60L * 1000L
+    /** 只靠停站推算最多撑这么久：出站后换高铁 / 汽车，气压起伏也像列车，不能一直往后推。 */
+    private const val METRO_PREDICT_MAX_MS = 30L * 60L * 1000L
     /** 到达目的地后 25 秒自动超时退出导航岛，避免地图通知滞留状态栏。 */
     private const val NAV_ARRIVED_EXPIRE_MS = 25_000L
     /** 导航通知连续 10 分钟无任何更新时的僵死兜底超时退出。 */
@@ -128,9 +132,31 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     /** 停站序列（docs/109）：后台加载，加载好之前退回 [rideTrail]。 */
     @Volatile private var metroRoutes: MetroRoutes? = null
     @Volatile private var routesLoading = false
-    /** 乘车中站序匹配：拦误报 + 给出下一站。只在 [rideLock] 内访问。 */
-    private var rideTracker: RideTracker? = null
+    /** 停站检测 + 站序匹配：拦误报、认停站、给出下一站。只在 [rideLock] 内访问。 */
+    private var rideEngine: RideEngine? = null
     private val rideLock = Any()
+    /** 岛收起 / 换一程就加一：作废已经排到主线程、还没执行的停站更新。 */
+    @Volatile private var rideGen = 0
+
+    /** 最近一次报站挂岛用的内容；停站 / 开动时拿它换文字重挂。只在主线程访问。 */
+    private data class MetroPost(
+        val station: String,
+        val lines: String,
+        val lineItems: List<TransitIsland.LineBadge>,
+        val detail: String,
+        val cityId: String,
+        val cityName: String,
+        val at: Long,
+    )
+    private var lastMetroPost: MetroPost? = null
+    /** 岛上正显示的站（可能是停站推算出来的，还没有报站）。 */
+    @Volatile private var shownMetroStation: String = ""
+
+    private val rideSensors = RideSensors(
+        onPressure = { t, hpa -> feedRide { it.onPressure(t, hpa) } },
+        onAccel = { t, x, y, z -> feedRide { it.onAccel(t, x, y, z) } },
+        log = { p, m, e -> hookCtx?.let { c -> if (e != null) c.log(p, "$TAG: $m", e) else c.log(p, "$TAG: $m") } },
+    )
     /**
      * 被站序压着（小爱报站太密）的报站，按到达顺序到点依次重送、各自再过站序；
      * 期间有新报站被接受就全部作废。只在主线程访问。
@@ -138,7 +164,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private val deferredMetroIntents = ArrayList<Intent>()
     private var deferredMetroRelease: Runnable? = null
 
-    private data class Tracked(val verdict: RideTracker.Verdict, val next: String?, val deferUntil: Long)
+    private data class Tracked(val verdict: RideTracker.Verdict, val capsule: RideCapsule.Text?, val shown: String, val deferUntil: Long)
     private val DROP_VERDICTS = setOf(
         RideTracker.Verdict.REJECT_ORDER,
         RideTracker.Verdict.REJECT_SPEED,
@@ -245,7 +271,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         activeMetroStation = ""
         activeMetroRiding = false
         rideTrail.reset()
-        synchronized(rideLock) { rideTracker?.reset() }
+        endRide()
         dismissedMetroStation = ""
         dismissedUntilMs = 0L
         main.post {
@@ -328,6 +354,10 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     }
 
     private fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (sbn.id == METRO_ISLAND_ID && sbn.packageName == hostContext?.packageName && activeMetroStation.isNotEmpty()) {
+            // 岛被用户划掉：停站推算不再把它挂回来，等下一次报站
+            rideSensors.stop()
+        }
         removeNativeFocusKey(sbn.packageName, sbn.key)
         dismissedNavKeys.remove(sbn.key)
         cancelNavIsland(sbn.key)
@@ -503,7 +533,10 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         cityName: String = "",
         riding: Boolean = false,
         silentUpdate: Boolean = false,
-        nextStation: String? = null,
+        /** 乘车中的文字（快到 / 到站 / 下一站）；说不出确切的站时为 null。 */
+        capsule: RideCapsule.Text? = null,
+        /** 岛上显示的站：停站推算会走在报站 [station] 前面。 */
+        shown: String = station,
     ) {
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(nm)
@@ -531,21 +564,12 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val providerAppBitmap = if (reminderOnly) null else resolveAppBitmap(host, iconPkg)
         val icon = Icon.createWithBitmap(badgeBitmap)
         val picObj = JSONObject().put("type", 1).put("pic", PIC_METRO).put("picDark", PIC_METRO)
-        // 乘车中报到一站就算已过这站：站序能定出下一站时直接显示下一站
-        val next = nextStation?.takeIf { riding && it.isNotBlank() }
-        val leftCapsule = when {
-            next != null -> "下一站"
-            riding -> "乘坐中"
-            else -> station
-        }
-        val rightCapsule = when {
-            next != null -> next
-            riding -> station
-            else -> TransitIsland.compactCapsuleLines(lines)
-        }
+        val ride = capsule?.takeIf { riding }
+        val leftCapsule = ride?.left ?: if (riding) "乘坐中" else station
+        val rightCapsule = ride?.right ?: if (riding) shown else TransitIsland.compactCapsuleLines(lines)
         val cardSubtitle = lines.ifBlank { detail }
         // 展开态标题只给一个站，保持极简聚焦
-        val expandTitle = if (next != null) "下一站 $next" else station
+        val expandTitle = ride?.title ?: shown
         val shouldFloat = !riding && !silentUpdate
 
         val bigIsland = JSONObject()
@@ -669,6 +693,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 val stationChanged = activeMetroStation != station
                 activeMetroStation = station
                 activeMetroRiding = riding
+                shownMetroStation = shown
                 if (dismissedMetroStation != station) {
                     dismissedMetroStation = ""
                     dismissedUntilMs = 0L
@@ -691,7 +716,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 scheduleCapsuleMarquee(host, leftCapsule, rightCapsule)
                 hookCtx?.log(
                     Log.INFO,
-                    "$TAG: 已挂出地铁岛 station=$station next=${next.orEmpty()} riding=$riding float=$shouldFloat badges=${lineItems.size} reminderOnly=$reminderOnly provider=$provider",
+                    "$TAG: 已挂出地铁岛 station=$station show=$expandTitle riding=$riding float=$shouldFloat badges=${lineItems.size} reminderOnly=$reminderOnly provider=$provider",
                 )
             }
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁岛失败", it) }
@@ -871,7 +896,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     if (station.isEmpty()) return
                     val incomingRiding = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_RIDING, false)
                     // 已有活跃站又收到新站，自动切入「乘坐中」静默更新，不跳大卡打扰
-                    val effectiveRiding = incomingRiding || (activeMetroStation.isNotEmpty() && station != activeMetroStation)
+                    // 已经在乘坐中时，起点站的重复报站也算乘车中，不能当成重新进站把站序清掉
+                    val effectiveRiding = incomingRiding ||
+                        (activeMetroStation.isNotEmpty() && (activeMetroRiding || station != activeMetroStation))
                     val now = SystemClock.elapsedRealtime()
                     if (station == activeMetroStation && effectiveRiding == activeMetroRiding) {
                         markRide(host, "metro_drop", mapOf("station" to station, "why" to "same"))
@@ -963,8 +990,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         cityName = cityName,
                         riding = effectiveRiding,
                         silentUpdate = effectiveRiding || activeMetroStation.isNotEmpty(),
-                        nextStation = tracked?.next,
+                        capsule = tracked?.capsule,
+                        shown = tracked?.shown ?: station,
                     )
+                    if (tracked != null) {
+                        lastMetroPost = MetroPost(station, lines, lineItems, detail, cityId, cityName, now)
+                        rideSensors.start(host)
+                    }
                 }
             }
             runCatching {
@@ -1106,8 +1138,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     }
 
     private fun markMetroActionHandled() {
-        val current = activeMetroStation
-        if (current.isNotEmpty()) {
+        val current = shownMetroStation.ifEmpty { activeMetroStation }
+        if (activeMetroStation.isNotEmpty()) {
             dismissedMetroStation = current
             dismissedUntilMs = SystemClock.elapsedRealtime() + METRO_SAME_STATION_SUPPRESS_MS
         }
@@ -1121,17 +1153,74 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val routes = metroRoutes ?: return null
         return runCatching {
             synchronized(rideLock) {
-                val tracker = rideTracker ?: RideTracker(routes).also { rideTracker = it }
-                if (!riding) tracker.reset()
-                val verdict = tracker.onStation(station, now, city, gated = riding && gated)
-                val next = if (riding) tracker.display().next else null
-                hookCtx?.log(Log.INFO, "$TAG: 站序 station=$station city=$city gated=$gated verdict=$verdict next=${next.orEmpty()} cands=${tracker.display().candidates}")
-                Tracked(verdict, next, tracker.deferUntil)
+                val engine = rideEngine ?: RideEngine(routes).also { rideEngine = it }
+                if (!riding) {
+                    engine.reset()
+                    rideGen++
+                }
+                val out = engine.onStation(now, station, city, gated = riding && gated)
+                val verdict = out.verdict ?: RideTracker.Verdict.UNKNOWN
+                val d = out.display
+                val capsule = if (riding) RideCapsule.of(d, engine.tracker.detecting) else null
+                hookCtx?.log(Log.INFO, "$TAG: 站序 station=$station city=$city gated=$gated verdict=$verdict show=${d.text()} cands=${d.candidates}")
+                Tracked(verdict, capsule, if (riding) d.current else station, engine.tracker.deferUntil)
             }
         }.onFailure {
-            synchronized(rideLock) { rideTracker = null }
+            synchronized(rideLock) { rideEngine = null }
             hookCtx?.log(Log.WARN, "$TAG: 站序匹配异常，本程退回站名轨迹", it)
         }.getOrNull()
+    }
+
+    /** 传感器线程：喂一个采样，判出停站 / 开动就转到主线程更新岛。 */
+    private fun feedRide(feed: (RideEngine) -> RideEngine.Output?) {
+        synchronized(rideLock) {
+            val engine = rideEngine ?: return
+            val out = feed(engine) ?: return
+            val capsule = RideCapsule.of(out.display, engine.tracker.detecting)
+            val onLines = engine.tracker.currentLines()
+            val gen = rideGen
+            main.post { if (gen == rideGen) onRideMove(out, capsule, onLines) }
+        }
+    }
+
+    /** 停站 / 开动：静默换掉岛上的文字，不弹卡、不震动。 */
+    private fun onRideMove(out: RideEngine.Output, capsule: RideCapsule.Text?, onLines: Set<String>) {
+        val host = hostContext ?: return
+        val last = lastMetroPost ?: return
+        if (activeMetroStation.isEmpty()) return
+        if (SystemClock.elapsedRealtime() - last.at > METRO_PREDICT_MAX_MS) {
+            hookCtx?.log(Log.INFO, "$TAG: 太久没有报站，不再推算，收起地铁岛")
+            cancelMetroIsland()
+            return
+        }
+        val shown = out.display.current
+        val sameStation = MetroRoutes.norm(shown) == MetroRoutes.norm(last.station)
+        val items = if (sameStation) last.lineItems else RideCapsule.badgesOnLines(last.lineItems, onLines)
+        hookCtx?.log(Log.INFO, "$TAG: 列车${if (out.kind == "stop") "停站" else "开动"} ${out.detail} show=${out.display.text()}")
+        markRide(host, "live", mapOf("kind" to out.kind, "show" to (capsule?.title ?: "乘坐中 $shown")))
+        postMetroIsland(
+            host = host,
+            station = last.station,
+            lines = if (sameStation) last.lines else items.joinToString(" · ") { it.name },
+            lineItems = items,
+            detail = last.detail,
+            cityId = last.cityId,
+            cityName = last.cityName,
+            riding = true,
+            silentUpdate = true,
+            capsule = capsule,
+            shown = shown,
+        )
+    }
+
+    private fun endRide() {
+        rideSensors.stop()
+        synchronized(rideLock) {
+            rideGen++
+            rideEngine?.reset()
+        }
+        shownMetroStation = ""
+        main.post { if (activeMetroStation.isEmpty()) lastMetroPost = null }
     }
 
     private fun loadMetroRoutesAsync(host: Context) {
@@ -1163,7 +1252,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         activeMetroStation = ""
         activeMetroRiding = false
         rideTrail.reset()
-        synchronized(rideLock) { rideTracker?.reset() }
+        endRide()
         main.removeCallbacks(metroExpireRunnable)
         if (notifyAnchor) {
             hostContext?.let { notifyDomesticAnchor(it, active = false, station = "") }
