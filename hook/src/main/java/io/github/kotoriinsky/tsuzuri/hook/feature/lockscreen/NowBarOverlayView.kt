@@ -106,6 +106,7 @@ internal data class NowBarCard(
  *
  * - **选区翻页**：多卡时底部指示条支持按住横向实时滑选切页（带触觉刻度）；非媒体卡支持左选区点按上一卡、
  *   右选区点按下一卡、中间点按展开全屏；全卡片通用左右轻划、点顶部叠边切卡与上滑展开全屏；
+ * - **两侧活动图标**：媒体 / 计时 / 实况岛在主岛两侧各显示一个圆形缩略图，点按切过去；此时左右选区停用，整岛点按 = 展开；
  * - **平滑跑马灯**：标题与内容在亮屏态自动平滑滚动并带 14dp 渐隐边缘，进入息屏 / AOD 或展开全屏自动静止省电；
  * - **通知中心样式展开**：严格对照 HyperOS 4 通知中心实测规范（14dp 边距、24dp 圆角、8dp 间距、38dp 图标 + 63dp 正文对齐、
  *   15sp 标题/正文、右侧联系人头像与 145dp 大图预览、29dp 操作胶囊、单卡横滑消除与底部 51dp 硬件玻璃圆形清除钮）。
@@ -268,7 +269,6 @@ internal class NowBarOverlayView(
     /** 按下点中的两侧缩略图：`SIDE_NONE` / `SIDE_LEFT` / `SIDE_RIGHT`。 */
     private var gestureStartedInSideIcon: Int = SIDE_NONE
     private var sideIconPressCancelled: Boolean = false
-    private var sideIconTargetIndex: Int = -1
     private var sideIconTargetId: String? = null
 
     private val longPressExpandRunnable = Runnable {
@@ -1140,7 +1140,6 @@ internal class NowBarOverlayView(
                     gestureStartedInStackPeek = false
                     val sel = LockscreenNowBar.selectSideIcons(cards.map { it.kind }, activeIndex)
                     val targetIdx = if (gestureStartedInSideIcon == SIDE_LEFT) sel.leftIndex else sel.rightIndex
-                    sideIconTargetIndex = targetIdx ?: -1
                     sideIconTargetId = targetIdx?.let { cards.getOrNull(it)?.id }
                     sideIconBubble(gestureStartedInSideIcon)?.let {
                         it.cancelSwapAnimator()
@@ -1227,11 +1226,10 @@ internal class NowBarOverlayView(
                     val isTap = !cancelled && !sideIconPressCancelled &&
                         abs(dx) <= touchSlop && abs(dy) <= touchSlop &&
                         sideIconHitAt(ev.x, ev.y) == side
-                    val target = sideIconTargetId?.let { id -> cards.indexOfFirst { it.id == id } }
-                        ?.takeIf { it >= 0 } ?: sideIconTargetIndex.takeIf { it in cards.indices }
+                    // 只按 id 找：按住期间那张卡没了就当没点，不能按旧下标切到别的卡
+                    val target = sideIconTargetId?.let { id -> cards.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
                     gestureStartedInSideIcon = SIDE_NONE
                     sideIconPressCancelled = false
-                    sideIconTargetIndex = -1
                     sideIconTargetId = null
                     draggingAxis = 0
                     gestureStartedInCard = false
@@ -3333,18 +3331,16 @@ internal class NowBarOverlayView(
     // ── 两侧活动缩略图标：定位、绑定与显隐 ────────────────────────────────
 
     private fun syncSideIcons(selection: LockscreenNowBar.SideIcons, solved: LockscreenNowBarLayout) {
-        val redacted = config.privacyRedact && deviceLocked
         val leftCard = selection.leftIndex?.let { cards.getOrNull(it) }
         val rightCard = selection.rightIndex?.let { cards.getOrNull(it) }
-        bindSideBubble(leftSideIcon, solved.leftSideIconRect, leftCard, redacted)
-        bindSideBubble(rightSideIcon, solved.rightSideIconRect, rightCard, redacted)
+        bindSideBubble(leftSideIcon, solved.leftSideIconRect, leftCard)
+        bindSideBubble(rightSideIcon, solved.rightSideIconRect, rightCard)
     }
 
     private fun bindSideBubble(
         bubble: SideIconBubble,
         rect: ScreenRect?,
         card: NowBarCard?,
-        redacted: Boolean,
     ) {
         if (rect == null || card == null || visibility != View.VISIBLE) {
             hideSideBubble(bubble)
@@ -3365,7 +3361,8 @@ internal class NowBarOverlayView(
         bubble.hasSlot = true
         bubble.setCornerRadius(sizePx * 0.5f)
         bubble.updateSdfSize(sizePx.toFloat(), sizePx.toFloat())
-        bubble.bindCard(card, redacted)
+        // 与主岛同一条件：只对敏感卡脱敏，媒体封面这类照常显示
+        bubble.bindCard(card, redacted = config.privacyRedact && card.sensitive && deviceLocked)
         if (!wasVisible) {
             bubble.cancelSwapAnimator()
             bubble.visibility = View.VISIBLE
@@ -3405,7 +3402,6 @@ internal class NowBarOverlayView(
         hideSideBubble(rightSideIcon)
         gestureStartedInSideIcon = SIDE_NONE
         sideIconPressCancelled = false
-        sideIconTargetIndex = -1
         sideIconTargetId = null
     }
 
