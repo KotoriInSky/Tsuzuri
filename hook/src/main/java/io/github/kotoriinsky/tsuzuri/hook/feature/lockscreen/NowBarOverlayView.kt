@@ -42,6 +42,7 @@ import io.github.kotoriinsky.tsuzuri.core.geometry.FingerSensor
 import io.github.kotoriinsky.tsuzuri.core.geometry.FingerprintQuickGeometry
 import io.github.kotoriinsky.tsuzuri.core.geometry.LockscreenNowBarGeometry
 import io.github.kotoriinsky.tsuzuri.core.geometry.LockscreenNowBarLayout
+import io.github.kotoriinsky.tsuzuri.core.geometry.ScreenRect
 import io.github.kotoriinsky.tsuzuri.core.geometry.ShortcutMetrics
 import io.github.kotoriinsky.tsuzuri.hook.compat.LockscreenCompat
 import io.github.kotoriinsky.tsuzuri.hook.compat.NativeMediaPlayerCompat
@@ -78,6 +79,8 @@ internal data class NowBarCard(
     val badgeText: String? = null,
     val accentColor: Int = Color.parseColor("#3B82F6"),
     val icon: Bitmap? = null,
+    /** 来源应用图标（敏感脱敏时两侧缩略图只显示它）。 */
+    val sourceAppIcon: Bitmap? = null,
     val appBadgeIcon: Bitmap? = null,
     val rightIcon: Bitmap? = null,
     val bigPicture: Bitmap? = null,
@@ -107,6 +110,11 @@ internal data class NowBarCard(
  * - **通知中心样式展开**：严格对照 HyperOS 4 通知中心实测规范（14dp 边距、24dp 圆角、8dp 间距、38dp 图标 + 63dp 正文对齐、
  *   15sp 标题/正文、右侧联系人头像与 145dp 大图预览、29dp 操作胶囊、单卡横滑消除与底部 51dp 硬件玻璃圆形清除钮）。
  */
+/** 主岛两侧缩略图标命中标识。 */
+private const val SIDE_NONE = 0
+private const val SIDE_LEFT = -1
+private const val SIDE_RIGHT = 1
+
 /** SystemUI `NotificationStackScrollLayout.AnimationEvent.LENGTHS[GROUP_EXPANSION_CHANGED]`。 */
 private const val GROUP_EXPAND_DURATION_MS = 360L
 
@@ -227,6 +235,12 @@ internal class NowBarOverlayView(
     private val stackCountPill: TextView
     private val pillPageDots: PillPageDotsView
 
+    // ── 主岛两侧活动缩略图标 ────────────────────────────────────────────
+    private val leftSideIcon: SideIconBubble
+    private val rightSideIcon: SideIconBubble
+    /** 主岛是否为两侧图标让过位（变窄后隐藏「1/3」计数、收紧内边距）。 */
+    private var pillNarrowed: Boolean = false
+
     // ── 全屏 HyperOS 4 通知中心面板（顶部时钟头 + 原生规范卡片流 + 底部 51dp 圆形清除钮） ─
     private val fullscreenSheet: FrameLayout
     private val fullscreenColumn: LinearLayout
@@ -251,6 +265,11 @@ internal class NowBarOverlayView(
     private var scrubbingZoneActive = false
     private var longPressTriggered = false
     private var velocityTracker: VelocityTracker? = null
+    /** 按下点中的两侧缩略图：`SIDE_NONE` / `SIDE_LEFT` / `SIDE_RIGHT`。 */
+    private var gestureStartedInSideIcon: Int = SIDE_NONE
+    private var sideIconPressCancelled: Boolean = false
+    private var sideIconTargetIndex: Int = -1
+    private var sideIconTargetId: String? = null
 
     private val longPressExpandRunnable = Runnable {
         if (gestureStartedInCard && !scrubbingZoneActive && draggingAxis == 0 && !fullscreenOpen && dozeAmount <= 0.35f) {
@@ -495,6 +514,12 @@ internal class NowBarOverlayView(
             },
         )
 
+        // 1.5 主岛两侧活动缩略图标（独立圆形，与主岛同一套材质）
+        leftSideIcon = SideIconBubble(context)
+        blurHost.addView(leftSideIcon, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        rightSideIcon = SideIconBubble(context)
+        blurHost.addView(rightSideIcon, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+
         // 2. 全屏 HyperOS 4 通知中心面板（精确对齐 MiuiSystemUI 实测规范）
         val statusBarH = resolveSystemBarHeight("status_bar_height", dpInt(38f))
         val navBarH = resolveSystemBarHeight("navigation_bar_height", dpInt(24f))
@@ -652,6 +677,8 @@ internal class NowBarOverlayView(
             main.removeCallbacks(ticker)
             stackCard1.visibility = View.GONE
             stackCard2.visibility = View.GONE
+            hideSideIcons()
+            pillNarrowed = false
             visibility = View.GONE
             syncMarqueeState()
             clearAllHardwareMaterials()
@@ -820,6 +847,7 @@ internal class NowBarOverlayView(
         } else {
             stackCard2.visibility = View.GONE
         }
+        restoreSideIconsVisual()
     }
 
     private fun syncMarqueeState() {
@@ -841,6 +869,7 @@ internal class NowBarOverlayView(
         val localY = rawY - loc[1]
         if (isInsideRect(activeCardRect, localX, localY, dp(6f))) return true
         if (isInStackPeek(localX, localY)) return true
+        if (sideIconHitAt(localX, localY) != SIDE_NONE) return true
         return false
     }
 
@@ -868,6 +897,9 @@ internal class NowBarOverlayView(
         main.removeCallbacks(mediaProgressTicker)
         mediaProgressUpdater = null
         main.removeCallbacks(longPressExpandRunnable)
+        leftSideIcon.cancelSwapAnimator()
+        rightSideIcon.cancelSwapAnimator()
+        gestureStartedInSideIcon = SIDE_NONE
         titleView.marqueeActive = false
         subtitleView.marqueeActive = false
         clearAllHardwareMaterials()
@@ -961,6 +993,14 @@ internal class NowBarOverlayView(
                 scrubbingZoneActive = false
                 longPressTriggered = false
                 main.removeCallbacks(longPressExpandRunnable)
+                gestureStartedInSideIcon = sideIconHitAt(ev.x, ev.y)
+                sideIconPressCancelled = false
+                if (gestureStartedInSideIcon != SIDE_NONE) {
+                    gestureStartedInCard = false
+                    gestureStartedInStackPeek = false
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return false
+                }
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
                 gestureStartedInStackPeek = !gestureStartedInCard && isInStackPeek(ev.x, ev.y)
                 if (gestureStartedInCard || gestureStartedInStackPeek) {
@@ -981,6 +1021,18 @@ internal class NowBarOverlayView(
                 return false
             }
             MotionEvent.ACTION_MOVE -> {
+                if (gestureStartedInSideIcon != SIDE_NONE) {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                        sideIconPressCancelled = true
+                        sideIconBubble(gestureStartedInSideIcon)?.let {
+                            it.scaleX = 1f
+                            it.scaleY = 1f
+                        }
+                    }
+                    return false
+                }
                 if (!gestureStartedInCard) return false
                 velocityTracker?.addMovement(ev)
                 val dx = ev.rawX - downRawX
@@ -1081,6 +1133,24 @@ internal class NowBarOverlayView(
                 draggingAxis = 0
                 longPressTriggered = false
                 main.removeCallbacks(longPressExpandRunnable)
+                gestureStartedInSideIcon = sideIconHitAt(ev.x, ev.y)
+                sideIconPressCancelled = false
+                if (gestureStartedInSideIcon != SIDE_NONE) {
+                    gestureStartedInCard = false
+                    gestureStartedInStackPeek = false
+                    val sel = LockscreenNowBar.selectSideIcons(cards.map { it.kind }, activeIndex)
+                    val targetIdx = if (gestureStartedInSideIcon == SIDE_LEFT) sel.leftIndex else sel.rightIndex
+                    sideIconTargetIndex = targetIdx ?: -1
+                    sideIconTargetId = targetIdx?.let { cards.getOrNull(it)?.id }
+                    sideIconBubble(gestureStartedInSideIcon)?.let {
+                        it.cancelSwapAnimator()
+                        it.alpha = 1f
+                        it.scaleX = 0.94f
+                        it.scaleY = 0.94f
+                    }
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
                 gestureStartedInStackPeek = !gestureStartedInCard && isInStackPeek(ev.x, ev.y)
                 if (gestureStartedInCard || gestureStartedInStackPeek) {
@@ -1101,6 +1171,18 @@ internal class NowBarOverlayView(
                 return gestureStartedInCard || gestureStartedInStackPeek
             }
             MotionEvent.ACTION_MOVE -> {
+                if (gestureStartedInSideIcon != SIDE_NONE) {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                        sideIconPressCancelled = true
+                        sideIconBubble(gestureStartedInSideIcon)?.let {
+                            it.scaleX = 1f
+                            it.scaleY = 1f
+                        }
+                    }
+                    return true
+                }
                 if (!gestureStartedInCard) return gestureStartedInStackPeek
                 velocityTracker?.addMovement(ev)
                 val dx = ev.rawX - downRawX
@@ -1135,6 +1217,29 @@ internal class NowBarOverlayView(
                 val vx = velocityTracker?.xVelocity ?: 0f
                 val vy = velocityTracker?.yVelocity ?: 0f
                 recycleVelocityTracker()
+
+                if (gestureStartedInSideIcon != SIDE_NONE) {
+                    val side = gestureStartedInSideIcon
+                    sideIconBubble(side)?.let {
+                        it.scaleX = 1f
+                        it.scaleY = 1f
+                    }
+                    val isTap = !cancelled && !sideIconPressCancelled &&
+                        abs(dx) <= touchSlop && abs(dy) <= touchSlop &&
+                        sideIconHitAt(ev.x, ev.y) == side
+                    val target = sideIconTargetId?.let { id -> cards.indexOfFirst { it.id == id } }
+                        ?.takeIf { it >= 0 } ?: sideIconTargetIndex.takeIf { it in cards.indices }
+                    gestureStartedInSideIcon = SIDE_NONE
+                    sideIconPressCancelled = false
+                    sideIconTargetIndex = -1
+                    sideIconTargetId = null
+                    draggingAxis = 0
+                    gestureStartedInCard = false
+                    gestureStartedInStackPeek = false
+                    if (isTap && target != null) switchToSideIcon(side, target)
+                    return true
+                }
+
                 pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
 
                 if (longPressTriggered) {
@@ -1165,8 +1270,9 @@ internal class NowBarOverlayView(
                         } else {
                             card.onContentTap?.invoke()
                         }
-                    } else if (cards.size > 1 && !activeCardRect.isEmpty) {
+                    } else if (cards.size > 1 && !activeCardRect.isEmpty && !hasVisibleSideIcons()) {
                         // 非媒体多卡选区点按：左 24% 选区上一卡 / 右 24% 选区下一卡 / 中间 52% 展开全屏通知中心
+                        // （有侧边缩略图可见时左右隐藏切卡区停用，整个主岛点按 = 展开）
                         val relX = ((downLocalX - activeCardRect.left) / max(1f, activeCardRect.width())).coerceIn(0f, 1f)
                         when {
                             relX < 0.24f -> {
@@ -1443,6 +1549,12 @@ internal class NowBarOverlayView(
             stackCard2.visibility = if (pillVisible) View.VISIBLE else View.INVISIBLE
             stackCard2.alpha = lerp(0.56f, 0.30f, dozeAmount) * pillAlpha
             stackCard2.translationY = -dp(12f) * clamped
+        }
+        for (bubble in arrayOf(leftSideIcon, rightSideIcon)) {
+            if (!bubble.hasSlot) continue
+            bubble.visibility = if (pillVisible) View.VISIBLE else View.INVISIBLE
+            bubble.alpha = pillAlpha
+            bubble.translationY = -dp(26f) * clamped
         }
 
         if (clamped > 0.01f) {
@@ -2860,7 +2972,28 @@ internal class NowBarOverlayView(
             }
         }
 
-        if (cards.size > 1 && card.kind != LockscreenNowBar.CardKind.MEDIA) {
+        val hasMulti = cards.size > 1
+        pillPageDots.visibility = if (hasMulti) View.VISIBLE else View.GONE
+        if (hasMulti) {
+            pillPageDots.setPage(activeIndex, cards.size)
+        }
+        refreshPillContentMetrics(card)
+
+        applyForegroundColors()
+
+        main.removeCallbacks(ticker)
+        if (card.chronometerBase > 0L) {
+            main.postDelayed(ticker, 1000L)
+        }
+    }
+
+    /**
+     * 主岛右侧计数与内边距：为两侧缩略图让位变窄后隐藏「1/3」计数，并收紧左右内边距，
+     * 保证计时数字完整可见（右侧槽位不参与权重压缩，标题/副标题交给跑马灯）。
+     */
+    private fun refreshPillContentMetrics(card: NowBarCard?) {
+        if (card == null) return
+        if (cards.size > 1 && card.kind != LockscreenNowBar.CardKind.MEDIA && !pillNarrowed) {
             stackCountPill.text = "${activeIndex + 1}/${cards.size}"
             stackCountPill.visibility = View.VISIBLE
         } else {
@@ -2873,26 +3006,21 @@ internal class NowBarOverlayView(
         rightSlot.visibility = if (hasRightSlot) View.VISIBLE else View.GONE
 
         val hasMulti = cards.size > 1
-        pillPageDots.visibility = if (hasMulti) View.VISIBLE else View.GONE
-        if (hasMulti) {
-            pillPageDots.setPage(activeIndex, cards.size)
-        }
         val padT = if (hasMulti) dpInt(4.5f) else dpInt(6f)
         val padB = if (hasMulti) dpInt(7.5f) else dpInt(6f)
+        val padL = if (pillNarrowed) dpInt(8f) else dpInt(10f)
         val padR = when {
+            pillNarrowed -> dpInt(10f)
             card.kind == LockscreenNowBar.CardKind.MEDIA -> dpInt(10f)
             hasMulti -> dpInt(12f)
             else -> dpInt(14f)
         }
-        if (contentRow.paddingTop != padT || contentRow.paddingBottom != padB || contentRow.paddingRight != padR) {
-            contentRow.setPadding(dpInt(10f), padT, padR, padB)
-        }
-
-        applyForegroundColors()
-
-        main.removeCallbacks(ticker)
-        if (card.chronometerBase > 0L) {
-            main.postDelayed(ticker, 1000L)
+        if (contentRow.paddingLeft != padL ||
+            contentRow.paddingTop != padT ||
+            contentRow.paddingBottom != padB ||
+            contentRow.paddingRight != padR
+        ) {
+            contentRow.setPadding(padL, padT, padR, padB)
         }
     }
 
@@ -2937,6 +3065,10 @@ internal class NowBarOverlayView(
         stackCard1.clearHardwareMaterial()
         stackCard2.clearHardwareMaterial()
         clearAllCircleShell.clearHardwareMaterial()
+        leftSideIcon.clearHardwareMaterial()
+        rightSideIcon.clearHardwareMaterial()
+        leftSideIcon.surfaceApplied = false
+        rightSideIcon.surfaceApplied = false
         for (shell in fullscreenShells) {
             shell.clearHardwareMaterial()
         }
@@ -3025,7 +3157,27 @@ internal class NowBarOverlayView(
         }
 
         contentRow.alpha = lerp(1f, 0.88f, dozeAmount)
+        for (bubble in arrayOf(leftSideIcon, rightSideIcon)) {
+            if (!bubble.surfaceApplied) continue
+            applyBubbleSurface(bubble, fullReset = fullSurfaceReset)
+        }
         applyForegroundColors(effDark)
+    }
+
+    private fun applyBubbleSurface(bubble: SideIconBubble, fullReset: Boolean) {
+        bubble.updateSurface(
+            material = config.material,
+            darkProgress = systemDarkProgress,
+            doze = dozeAmount,
+            fullReset = fullReset,
+            shadowAlphaScale = 0.55f,
+            nativeColor1 = nativeBlendColor1,
+            nativeMode1 = nativeBlendMode1,
+            nativeColor2 = nativeBlendColor2,
+            nativeMode2 = nativeBlendMode2,
+            nativeGlassParams = nativeGlassParams,
+        )
+        bubble.setContentTintAlpha(lerp(1f, 0.88f, dozeAmount))
     }
 
     private fun applyForegroundColors(
@@ -3086,6 +3238,7 @@ internal class NowBarOverlayView(
         if (w <= 0f || h <= 0f || cards.isEmpty()) return
 
         val resolvedSensor = sensor ?: FingerprintQuickGeometry.resolveFingerSensor(w, h)
+        val sideSelection = LockscreenNowBar.selectSideIcons(cards.map { it.kind }, activeIndex)
         val solved = LockscreenNowBarGeometry.solve(
             screenWidthPx = w,
             screenHeightPx = h,
@@ -3097,8 +3250,10 @@ internal class NowBarOverlayView(
             alignShortcuts = config.alignShortcuts,
             sensor = resolvedSensor,
             shortcuts = shortcutMetrics ?: LockscreenNowBarGeometry.defaultShortcuts(w, h, density),
+            sideIcons = sideSelection.demand,
         )
         layoutSolved = solved
+        pillNarrowed = solved.leftSideIconRect != null || solved.rightSideIconRect != null
 
         val rect = solved.collapsedRect
         activeCardRect.set(rect.left, rect.top, rect.right, rect.bottom)
@@ -3148,13 +3303,17 @@ internal class NowBarOverlayView(
             stack2Rect.setEmpty()
         }
 
-        val iconSize = (targetH - dp(18f)).roundToInt().coerceIn(dpInt(26f), dpInt(36f))
+        val baseIconSize = (targetH - dp(18f)).roundToInt().coerceIn(dpInt(26f), dpInt(36f))
+        val iconSize = if (pillNarrowed) min(baseIconSize, dpInt(26f)).coerceAtLeast(dpInt(22f)) else baseIconSize
         val iconLp = iconHost.layoutParams
         if (iconLp.width != iconSize || iconLp.height != iconSize) {
             iconLp.width = iconSize
             iconLp.height = iconSize
             iconHost.layoutParams = iconLp
         }
+
+        syncSideIcons(sideSelection, solved)
+        refreshPillContentMetrics(currentCard())
 
         if (fullscreenOpen) {
             val cardW = (w - fullscreenColumn.paddingLeft - fullscreenColumn.paddingRight).coerceAtLeast(dp(240f))
@@ -3168,6 +3327,166 @@ internal class NowBarOverlayView(
         if (forceRequest) {
             requestLayout()
             invalidate()
+        }
+    }
+
+    // ── 两侧活动缩略图标：定位、绑定与显隐 ────────────────────────────────
+
+    private fun syncSideIcons(selection: LockscreenNowBar.SideIcons, solved: LockscreenNowBarLayout) {
+        val redacted = config.privacyRedact && deviceLocked
+        val leftCard = selection.leftIndex?.let { cards.getOrNull(it) }
+        val rightCard = selection.rightIndex?.let { cards.getOrNull(it) }
+        bindSideBubble(leftSideIcon, solved.leftSideIconRect, leftCard, redacted)
+        bindSideBubble(rightSideIcon, solved.rightSideIconRect, rightCard, redacted)
+    }
+
+    private fun bindSideBubble(
+        bubble: SideIconBubble,
+        rect: ScreenRect?,
+        card: NowBarCard?,
+        redacted: Boolean,
+    ) {
+        if (rect == null || card == null || visibility != View.VISIBLE) {
+            hideSideBubble(bubble)
+            return
+        }
+        val sizePx = rect.width.roundToInt().coerceAtLeast(1)
+        val leftInt = rect.left.roundToInt()
+        val topInt = rect.top.roundToInt()
+        val lp = bubble.layoutParams as LayoutParams
+        if (lp.width != sizePx || lp.height != sizePx || lp.leftMargin != leftInt || lp.topMargin != topInt) {
+            lp.width = sizePx
+            lp.height = sizePx
+            lp.leftMargin = leftInt
+            lp.topMargin = topInt
+            bubble.layoutParams = lp
+        }
+        val wasVisible = bubble.visibility == View.VISIBLE
+        bubble.hasSlot = true
+        bubble.setCornerRadius(sizePx * 0.5f)
+        bubble.updateSdfSize(sizePx.toFloat(), sizePx.toFloat())
+        bubble.bindCard(card, redacted)
+        if (!wasVisible) {
+            bubble.cancelSwapAnimator()
+            bubble.visibility = View.VISIBLE
+            bubble.alpha = 1f
+            bubble.scaleX = 1f
+            bubble.scaleY = 1f
+            bubble.translationX = 0f
+            bubble.translationY = 0f
+            bubble.surfaceApplied = false
+        }
+        if (!bubble.surfaceApplied) {
+            applyBubbleSurface(bubble, fullReset = true)
+            bubble.surfaceApplied = true
+        }
+        if (fullscreenOpen || expandSpring.value > 0.05f) {
+            bubble.visibility = View.INVISIBLE
+        }
+    }
+
+    private fun hideSideBubble(bubble: SideIconBubble) {
+        if (bubble.hasSlot) bubble.cancelSwapAnimator()
+        bubble.hasSlot = false
+        if (bubble.surfaceApplied) {
+            bubble.clearHardwareMaterial()
+            bubble.surfaceApplied = false
+        }
+        if (bubble.visibility != View.GONE) bubble.visibility = View.GONE
+        bubble.alpha = 1f
+        bubble.scaleX = 1f
+        bubble.scaleY = 1f
+        bubble.translationX = 0f
+        bubble.translationY = 0f
+    }
+
+    private fun hideSideIcons() {
+        hideSideBubble(leftSideIcon)
+        hideSideBubble(rightSideIcon)
+        gestureStartedInSideIcon = SIDE_NONE
+        sideIconPressCancelled = false
+        sideIconTargetIndex = -1
+        sideIconTargetId = null
+    }
+
+    /** 退出全屏 / 恢复胶囊时把两侧图标恢复到正常亮态（不打断正在跑的换内容动画）。 */
+    private fun restoreSideIconsVisual() {
+        for (bubble in arrayOf(leftSideIcon, rightSideIcon)) {
+            if (!bubble.hasSlot || cards.isEmpty() || visibility != View.VISIBLE) {
+                if (!bubble.hasSlot) bubble.visibility = View.GONE
+                continue
+            }
+            bubble.visibility = View.VISIBLE
+            bubble.translationX = 0f
+            bubble.translationY = 0f
+            if (!bubble.isSwapAnimating) {
+                bubble.alpha = 1f
+                bubble.scaleX = 1f
+                bubble.scaleY = 1f
+            }
+        }
+    }
+
+    private fun hasVisibleSideIcons(): Boolean =
+        leftSideIcon.visibility == View.VISIBLE || rightSideIcon.visibility == View.VISIBLE
+
+    /**
+     * 两侧缩略图命中检测：热区比图标外扁 6dp，但不压主岛（靠近主岛一侧截到主岛边缘外）。
+     * 返回 `SIDE_NONE` / `SIDE_LEFT` / `SIDE_RIGHT`。
+     */
+    private fun sideIconHitAt(localX: Float, localY: Float): Int {
+        val solved = layoutSolved ?: return SIDE_NONE
+        val slop = dp(6f)
+        val pill = solved.collapsedRect
+        val leftRect = solved.leftSideIconRect
+        if (leftRect != null && leftSideIcon.visibility == View.VISIBLE) {
+            val left = leftRect.left - slop
+            val right = min(leftRect.right + slop, pill.left - 0.5f)
+            val top = leftRect.top - slop
+            val bottom = leftRect.bottom + slop
+            if (localX >= left && localX <= right && localY >= top && localY <= bottom) return SIDE_LEFT
+        }
+        val rightRect = solved.rightSideIconRect
+        if (rightRect != null && rightSideIcon.visibility == View.VISIBLE) {
+            val left = max(rightRect.left - slop, pill.right + 0.5f)
+            val right = rightRect.right + slop
+            val top = rightRect.top - slop
+            val bottom = rightRect.bottom + slop
+            if (localX >= left && localX <= right && localY >= top && localY <= bottom) return SIDE_RIGHT
+        }
+        return SIDE_NONE
+    }
+
+    private fun sideIconBubble(side: Int): SideIconBubble? = when (side) {
+        SIDE_LEFT -> leftSideIcon
+        SIDE_RIGHT -> rightSideIcon
+        else -> null
+    }
+
+    /**
+     * 点击侧边缩略图切到那一个活动：主岛沿点击方向滑入（复用现有弹簧），
+     * 被点图标做一次缩放 / 淡入换成新内容；快速连点每次重新绑定并取消上一个动画，不留残影。
+     */
+    private fun switchToSideIcon(side: Int, targetIndex: Int) {
+        if (fullscreenOpen || dozeAmount > 0.65f) return
+        if (targetIndex !in cards.indices || targetIndex == activeIndex) return
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        val fromRight = side == SIDE_RIGHT
+        activeIndex = targetIndex
+        bindCurrentCard()
+        recomputeLayout(forceRequest = true)
+        cardShell.alpha = 1f
+        pillOffsetXSpring.cancel()
+        pillOffsetYSpring.cancel()
+        pillOffsetXSpring.snapTo(if (fromRight) dp(34f) else -dp(34f), notifyEnd = false)
+        pillOffsetXSpring.animateTo(0f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
+        pillOffsetYSpring.snapTo(0f, notifyEnd = false)
+        pillScaleSpring.snapTo(0.95f, notifyEnd = false)
+        pillScaleSpring.animateTo(1f, MiuiSpring.FLIP_DAMPING, MiuiSpring.FLIP_RESPONSE)
+        animateDeckLiftToZero()
+        val clicked = sideIconBubble(side)
+        if (clicked != null && clicked.hasSlot) {
+            clicked.playSwapIn()
         }
     }
 
@@ -3377,7 +3696,7 @@ internal class NowBarOverlayView(
 
     // ── 子视图：双层 MiuiX 卡片壳（独立 backdropView + 前景内容） ──────────
 
-    private inner class MiuiCardShellView(
+    private open inner class MiuiCardShellView(
         context: Context,
         private val isStackPeek: Boolean,
     ) : FrameLayout(context) {
@@ -3529,6 +3848,99 @@ internal class NowBarOverlayView(
                     fallbackDrawable.invalidateSelf()
                 }
             }
+        }
+    }
+
+    /**
+     * 主岛两侧活动缩略图标：与主岛同一套 `MiuiCardShellView` 材质，内容为圆形裁切图标，
+     * 无图标时退化为 `AccentGlyphView` 同款字标；敏感且锁屏时只显来源应用图标。
+     */
+    private inner class SideIconBubble(context: Context) : MiuiCardShellView(context, isStackPeek = false) {
+        private val imageView = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+            clipToOutline = true
+        }
+        private val glyphView = AccentGlyphView(context)
+        private var boundCardId: String? = null
+        private var boundRedacted: Boolean = false
+        private var boundBitmap: Bitmap? = null
+        private var swapAnimator: ValueAnimator? = null
+        var hasSlot: Boolean = false
+        var surfaceApplied: Boolean = false
+        val isSwapAnimating: Boolean get() = swapAnimator?.isRunning == true
+
+        init {
+            visibility = View.GONE
+            addView(imageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            addView(glyphView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+
+        fun bindCard(card: NowBarCard, redacted: Boolean) {
+            val bmp = if (redacted) card.sourceAppIcon else card.icon
+            if (boundCardId == card.id && boundRedacted == redacted && boundBitmap === bmp) return
+            boundCardId = card.id
+            boundRedacted = redacted
+            boundBitmap = bmp
+            if (bmp != null) {
+                imageView.setImageBitmap(bmp)
+                imageView.visibility = View.VISIBLE
+                glyphView.visibility = View.GONE
+            } else {
+                imageView.setImageDrawable(null)
+                imageView.visibility = View.GONE
+                glyphView.setStyle(card.kind, card.accentColor)
+                glyphView.visibility = View.VISIBLE
+            }
+            val desc = card.sourceAppName.takeIf { it.isNotBlank() } ?: card.packageName
+            contentDescription = desc
+            imageView.contentDescription = desc
+            glyphView.contentDescription = desc
+        }
+
+        fun setContentTintAlpha(a: Float) {
+            val c = a.coerceIn(0f, 1f)
+            imageView.alpha = c
+            glyphView.alpha = c
+        }
+
+        fun cancelSwapAnimator() {
+            swapAnimator?.cancel()
+            swapAnimator = null
+        }
+
+        fun playSwapIn() {
+            cancelSwapAnimator()
+            scaleX = 0.84f
+            scaleY = 0.84f
+            alpha = 0.35f
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 220L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    val k = it.animatedValue as Float
+                    val s = lerp(0.84f, 1f, k)
+                    scaleX = s
+                    scaleY = s
+                    alpha = lerp(0.35f, 1f, k)
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (swapAnimator === animation) {
+                            swapAnimator = null
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = 1f
+                        }
+                    }
+                })
+            }
+            swapAnimator = anim
+            anim.start()
         }
     }
 

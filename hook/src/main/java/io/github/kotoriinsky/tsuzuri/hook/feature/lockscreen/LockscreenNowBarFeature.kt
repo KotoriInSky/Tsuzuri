@@ -47,7 +47,7 @@ import org.json.JSONObject
 /**
  * 锁屏实时窗（One UI 7/8 交互 + 小米原生深浅色/全屏息屏同步，SystemUI 侧，[Catalog.LOCKSCREEN_NOWBAR]）。
  *
- * - 统一聚合 4 类锁屏实时内容：媒体播放、计时/秒表/录音、系统/Tsuzuri 实况岛、普通锁屏通知（不含冗余充电卡片）；
+ * - 统一聚合 4 类锁屏实时内容：媒体播放、计时/秒表/录音/录屏/闹钟、系统/Tsuzuri 实况岛、普通锁屏通知（不含冗余充电卡片）；
  * - 自动对齐 `keyguard_shortcut_container` 左右快捷方式中心且不遮挡快捷按钮；
  * - 深浅色与息屏行为与小米原生 `NotifiFullAodController` / `UI_MODE_NIGHT_YES` 完全一致，
  *   并在全屏息屏（Full AOD）期间挂载在 `KeyguardRootView` 保持可见并平滑渐变到低亮暗底。
@@ -796,6 +796,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             sourceAppName = appLabel,
             accentColor = accent,
             icon = art,
+            sourceAppIcon = appIcon,
             appBadgeIcon = appBadge,
             progress = progress,
             isPlaying = playing,
@@ -1124,10 +1125,12 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             observedEntryTimes[key] = sbn.postTime
         }
 
-        val isTimerRec = LockscreenNowBar.isTimerOrRecorderPackage(pkg) && (
-            (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
-                extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
-            )
+        val isTimerRec = LockscreenNowBar.isTimerOrRecorderNotification(
+            packageName = pkg,
+            ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0,
+            showChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false),
+            category = n.category,
+        )
         val isFocusIsland = !extras.getString("miui.focus.param").isNullOrBlank() ||
             !extras.getString("miui.focus.param.custom").isNullOrBlank() ||
             extras.containsKey("miui.focus.rv")
@@ -1198,10 +1201,11 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         } else {
             null
         }
+        val appIconBitmap = loadAppIconBitmap(targetPkg, 112)
         val iconBitmap = if (focusPicBitmap != null && (targetPkg == PasscodeIsland.SYSTEM_UI_PACKAGE || targetPkg == "io.github.kotoriinsky.tsuzuri")) {
             focusPicBitmap
         } else {
-            loadAppIconBitmap(targetPkg, 112) ?: focusPicBitmap
+            appIconBitmap ?: focusPicBitmap
         }
         val rightAvatarBitmap = extractNotificationLargeIcon(n, hostContext)
         val bigPictureBitmap = extractNotificationBigPicture(extras, hostContext)
@@ -1230,6 +1234,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             badgeText = badgeText,
             accentColor = accent,
             icon = iconBitmap,
+            sourceAppIcon = appIconBitmap,
             rightIcon = rightAvatarBitmap,
             bigPicture = bigPictureBitmap,
             sensitive = sensitive,
