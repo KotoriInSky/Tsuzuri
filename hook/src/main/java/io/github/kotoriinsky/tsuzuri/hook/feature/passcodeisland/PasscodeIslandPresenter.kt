@@ -1108,7 +1108,16 @@ internal object PasscodeIslandPresenter {
         } else {
             null
         }
-        val rawTitle = fields.title ?: oembed?.title
+        // B 站视频接口没取到（超时 / 风控）才会走到这里：网页的 <title> / og:title 是**分 P 标题**
+        //（多 P 带 `?p=` 时、或单 P 稿件改过标题时），稿件标题改从 JSON-LD 取（见 BiliVideoShare）。
+        val biliTitle = if (BiliVideoShare.apiUrl(page.finalUrl) != null) {
+            BiliVideoShare.titleFromHtml(page.text).also {
+                Log.i(TAG, "口令岛 B 站视频：接口未取到，网页兜底标题=${it != null}")
+            }
+        } else {
+            null
+        }
+        val rawTitle = biliTitle ?: fields.title ?: oembed?.title
         // 带上 finalUrl：长尾站点的站名尾巴按**页面自己的域名**剥（见 PageTitle）
         // 标题**就是平台名**时视为「没有标题」：知乎盐选分享页只有 4.9KB 的 open-in-app 壳，
         // 里面 `<title>知乎</title>` —— 大字行显示「知乎」等于没显示（2026-10-06 用户报
@@ -1931,7 +1940,10 @@ internal object PasscodeIslandPresenter {
         category: PasscodeIsland.ContentCategory,
     ): PageMeta? {
         // 响应随分 P 数增长（155 P 的样本 41KB），默认 32KB 上限会截断
-        val json = fetchJson(api, maxBytes = 512 * 1024, requestHeaders = mapOf("User-Agent" to UA)) ?: return null
+        val json = fetchJson(api, maxBytes = 512 * 1024, requestHeaders = mapOf("User-Agent" to UA)) ?: run {
+            Log.i(TAG, "口令岛 B 站视频：接口请求失败（非 200 / 超时）")
+            return null
+        }
         if (json.optInt("code", -1) != 0) {
             Log.d(TAG, "口令岛 B 站视频：接口 code=${json.optInt("code", -1)}")
             return null

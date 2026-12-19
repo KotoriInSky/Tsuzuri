@@ -178,7 +178,9 @@ internal object QrLinkPrefetcher {
                 if (off <= 0) return Preview(title = null, finalUrl = currentUrl)
                 val html = HtmlCharset.decode(buf, contentType, off)
                 val extracted = PageMetaExtract.extract(html, currentUrl)
-                val cleanedTitle = extracted.title
+                // B 站接口没取到时，网页标题是分 P 标题；稿件标题从 JSON-LD 兜底
+                val biliTitle = if (BiliVideoShare.apiUrl(currentUrl) != null) BiliVideoShare.titleFromHtml(html) else null
+                val cleanedTitle = (biliTitle ?: extracted.title)
                     ?.let { PageTitle.clean(it, currentUrl) ?: it }
                     ?.replace(Regex("\\s+"), " ")
                     ?.trim()
