@@ -12,20 +12,20 @@ import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.CoverAccent
+import io.github.kotoriinsky.tsuzuri.core.ExpressBadge
 import io.github.kotoriinsky.tsuzuri.core.PickupIsland
 import io.github.kotoriinsky.tsuzuri.core.PickupReturn
 import io.github.kotoriinsky.tsuzuri.core.PickupText
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.feature.island.IslandCapsuleMarquee
+import io.github.kotoriinsky.tsuzuri.hook.feature.passcodeisland.ExpressBadgePainter
+import io.github.kotoriinsky.tsuzuri.hook.feature.passcodeisland.PasscodeIslandPresenter
 import io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow.FanShortcuts
 import org.json.JSONObject
 
@@ -129,13 +129,17 @@ internal object PickupIslandPresenter {
     /** 这个岛是不是短信来源的（没有原 Task）。 */
     fun isText(id: Int): Boolean = textMore.containsKey(id)
 
-    private fun show(context: Context, id: Int, source: Source, result: PickupIsland.Result, extra: Int) {
+    private fun show(context: Context, id: Int, from: Source, result: PickupIsland.Result, extra: Int) {
         ensureChannel(context)
         val nm = context.getSystemService(NotificationManager::class.java)
+        val icon = from.icon
+            ?: PasscodeIslandPresenter.pickupIcon(context, PickupIsland.brandName(from.brand), result.glyph)
+            ?: badgeBitmap(result.glyph)
+        // 图标记回来源：点开的凭证卡用的是同一张
+        val source = from.copy(icon = icon)
         sources[id] = source
         results[id] = result
 
-        val icon = source.icon ?: glyphBitmap(PickupIsland.brandName(source.brand).take(1).ifEmpty { "码" }, Color.DKGRAY)
         val accent = accentOf(icon)
         val islandAccent = PickupIsland.islandAccent(accent) ?: DEFAULT_ACCENT
         val ready = result.status == PickupIsland.Status.READY
@@ -512,7 +516,7 @@ internal object PickupIslandPresenter {
     /**
      * 品类图标：模块自绘的线条图（`ic_pickup_glyph_*`，按名字从模块 APK 取，与聚合支付取快捷方式图标同法），
      * 透明底、铺满图标位 —— 2026-11-29 真机：加了深灰底块再内缩一圈后线条只剩六成大，用户嫌小。
-     * 深浅两套（插件深色读 `picFunctionDark`，浅色读 `picFunction`），各自着色。取不到资源时退回单字。
+     * 深浅两套（插件深色读 `picFunctionDark`，浅色读 `picFunction`），各自着色。取不到资源时退回品类徽标。
      */
     private fun categoryBitmap(context: Context, glyph: PickupIsland.Glyph, tint: Int): Bitmap {
         val side = 96
@@ -520,15 +524,7 @@ internal object PickupIslandPresenter {
             val res = context.packageManager.getResourcesForApplication(MODULE_PACKAGE)
             val id = res.getIdentifier("ic_pickup_glyph_${glyph.id}", "drawable", MODULE_PACKAGE)
             if (id != 0) res.getDrawable(id, null) else null
-        }.getOrNull() ?: return glyphBitmap(
-            when (glyph) {
-                PickupIsland.Glyph.DRINK -> "饮"
-                PickupIsland.Glyph.FOOD -> "餐"
-                PickupIsland.Glyph.PARCEL -> "件"
-                PickupIsland.Glyph.TICKET -> "号"
-            },
-            TILE_COLOR,
-        )
+        }.getOrNull() ?: return badgeBitmap(glyph)
         val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
         drawable.mutate().setTint(tint)
         // 矢量图自己四周留了约 15% 空白（线条在 24 格里的 3.5～20.5），往外扩把它裁掉，线条撑满图标位
@@ -538,24 +534,14 @@ internal object PickupIslandPresenter {
         return bmp
     }
 
-    private const val TILE_COLOR = 0xFF2C2C2A.toInt()
     private const val GLYPH_LIGHT = 0xFF1F1F1F.toInt()
 
-    /** 单字图标：深色圆角底 + 白色单字，用作无图兜底。 */
-    private fun glyphBitmap(text: String, bg: Int): Bitmap {
-        val side = 96
-        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg }
-        c.drawRoundRect(RectF(0f, 0f, side.toFloat(), side.toFloat()), side / 4f, side / 4f, p)
-        p.color = Color.WHITE
-        p.textSize = side * 0.5f
-        p.typeface = Typeface.DEFAULT_BOLD
-        p.textAlign = Paint.Align.CENTER
-        val y = side / 2f - (p.descent() + p.ascent()) / 2f
-        c.drawText(text, side / 2f, y, p)
-        return bmp
-    }
+    /** 品类徽标（自绘图形，不画字），图标的最后兜底；画失败给一张透明图，岛照常显示。 */
+    private fun badgeBitmap(glyph: PickupIsland.Glyph): Bitmap =
+        ExpressBadgePainter.paint(ExpressBadge.forPickup("", glyph), BADGE_PX)
+            ?: Bitmap.createBitmap(BADGE_PX, BADGE_PX, Bitmap.Config.ARGB_8888)
+
+    private const val BADGE_PX = 224
 
     private fun accentOf(bmp: Bitmap): String = try {
         val n = 24

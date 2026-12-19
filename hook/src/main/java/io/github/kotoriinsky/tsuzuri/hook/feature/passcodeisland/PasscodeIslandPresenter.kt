@@ -16,6 +16,7 @@ import android.util.Log
 import android.widget.RemoteViews
 import io.github.kotoriinsky.tsuzuri.core.PasscodeIsland
 import io.github.kotoriinsky.tsuzuri.core.PasscodeIslandTemplate
+import io.github.kotoriinsky.tsuzuri.core.PickupIsland
 import io.github.kotoriinsky.tsuzuri.core.PublicSuffix
 import io.github.kotoriinsky.tsuzuri.core.CoverAccent
 import io.github.kotoriinsky.tsuzuri.core.ExpressBadge
@@ -2659,6 +2660,14 @@ internal object PasscodeIslandPresenter {
         }
         return pkg
     }
+
+    /**
+     * 取码岛（短信来源没有原 App 图标）用的来源图标：装了官方 App 用它的桌面图标（系统当场取，不随包带 logo），
+     * 没装用自绘徽标，认不出品牌按品类给徽标。三级都不画字。与口令岛同一套查找与缓存。
+     */
+    fun pickupIcon(context: Context, brand: String, category: PickupIsland.Glyph): android.graphics.Bitmap? =
+        carrierAppPackage(context, ExpressBadge.canonical(brand))?.let { appIcon(context, it).first }
+            ?: expressBadgeBitmap(ExpressBadge.forPickup(brand, category))
 
     /** 承运商徽标（扁平几何图形，绘制见 [ExpressBadgePainter]，几何在 core 的 [ExpressBadge]）。画失败返回 null（回落到 App 图标）。 */
     private fun expressBadgeBitmap(badge: ExpressBadge.Badge): android.graphics.Bitmap? = ExpressBadgePainter.paint(badge, COVER_W)
