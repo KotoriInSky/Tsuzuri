@@ -50,9 +50,11 @@ class PressureStopDetectorTest {
             pressure: (Long) -> Float?,
             walking: (Long) -> Boolean,
             pPeriod: Long = 1_000L,
+            onTime: (Long, PressureStopDetector) -> Unit = { _, _ -> },
         ) {
             var t = 0L
             while (t <= durationMs) {
+                onTime(t, d)
                 if (t % pPeriod == 0L) {
                     pressure(t)?.let { hpa ->
                         d.feedPressure(t, hpa)?.let { events += it }
@@ -301,6 +303,68 @@ class PressureStopDetectorTest {
         val stop = stops.single()
         assertTrue(stop.detectedAt - stop.t in 25_000L..26_000L, "应按普通 25 秒判停：${stop.detectedAt - stop.t}")
         assertTrue(rig.d.lastRange >= 0.0)
+    }
+
+    @Test
+    fun `站台等车后发车：邻车进出站不算，发车按幅度加时长放行`() {
+        val rig = Rig()
+        val stopFlat = flatAt(base)
+        val neighbor: (Long) -> Float = { t ->
+            base + (0.5 * sin(2 * PI * (t - 220_000) / 6_000.0)).toFloat()
+        }
+        rig.run(360_000, pressure = { t ->
+            when {
+                t < 100_000 -> moving(t)
+                t in 220_000L until 242_000L -> neighbor(t) // 邻车进出站：幅度 < 0.6，持续 22 < 25 秒
+                t < 300_000 -> stopFlat(t)
+                t < 308_000 -> base - 1.2f * ((t - 300_000) / 8_000f) // 真正发车：8 秒掉 1.2 hPa
+                else -> base - 1.2f + (0.02 * sin(2 * PI * t / 5_000.0)).toFloat()
+            }
+        }, walking = { t -> t in 160_000L until 205_000L }) // 停站后走路 >30 秒 → 站台模式
+        val departs = rig.events.filter { it.kind == StopDetector.Kind.DEPART }
+        assertEquals(2, departs.size, eventsString(rig.events))
+        assertTrue(departs[1].t in 300_000L..310_000L, "发车事件时间：${departs[1].t}")
+        assertTrue(departs[1].detectedAt - departs[1].t < 25_000L, "按幅度加时长放行，不是等 25 秒：${departs[1].detectedAt - departs[1].t}")
+        assertTrue(rig.events.none { it.kind == StopDetector.Kind.DEPART && it.t in 200_000L until 300_000L }, eventsString(rig.events))
+    }
+
+    @Test
+    fun `站台模式中退出站台口径后按普通 8 秒放行`() {
+        val rig = Rig()
+        val stopFlat = flatAt(base)
+        rig.run(300_000, pressure = { t ->
+            when {
+                t < 100_000 -> moving(t)
+                t < 240_000 -> stopFlat(t) // 停站 + 走路进站台，之后气压很平
+                t < 255_000 -> base + 0.9f
+                else -> stopFlat(t)
+            }
+        }, walking = { t -> t in 160_000L until 205_000L },
+            onTime = { t, d -> if (t == 230_000L) d.exitPlatform() })
+        val departs = rig.events.filter { it.kind == StopDetector.Kind.DEPART }
+        assertEquals(2, departs.size, eventsString(rig.events))
+        assertTrue(departs[1].t in 240_000L..250_000L, "退出站台口径后 8 秒放行：${departs[1].t}")
+        assertTrue(departs[1].detectedAt < 255_000L, "应在波动持续期间就放行：${departs[1].detectedAt}")
+    }
+
+    @Test
+    fun `下车后在站台缓慢漂移不误判发车`() {
+        val rig = Rig()
+        val stopFlat = flatAt(base)
+        rig.run(420_000, pressure = { t ->
+            when {
+                t < 120_000 -> moving(t)
+                t < 260_000 -> stopFlat(t)
+                else -> // 站台环境气压缓慢下降 0.8 hPa，10 秒窗极差很小
+                    base - 0.8f * ((t - 260_000) / 140_000f)
+            }
+        }, walking = { t -> t in 180_000L until 230_000L })
+        assertEquals(
+            listOf(StopDetector.Kind.DEPART, StopDetector.Kind.STOP),
+            rig.events.map { it.kind },
+            eventsString(rig.events),
+        )
+        assertTrue(rig.d.platformMode)
     }
 
     private fun eventsString(events: List<StopDetector.Event>): String =

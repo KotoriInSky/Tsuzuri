@@ -122,6 +122,10 @@ class RideTracker(
 
     val active: Boolean get() = current.isNotEmpty()
 
+    /** 最近一次被接受的报站是否落在推算位置前方（「前方站」报站，说明人已在车上）。 */
+    var lastStationAhead: Boolean = false
+        private set
+
     /** 被 [Verdict.DEFER] 压着的报站最早什么时候可以再送（与 onStation 的 t 同一时基）。 */
     val deferUntil: Long get() = confirmedAt + cfg.minGatedIntervalMs
 
@@ -134,6 +138,7 @@ class RideTracker(
         atStation = true
         detectorSeen = false
         awaitingStopReport = false
+        lastStationAhead = false
         trail.reset()
         clearPending()
     }
@@ -143,6 +148,7 @@ class RideTracker(
      *   到点后调用方以 `gated = false` 再送一次，这时仍要过站序判断。
      */
     fun onStation(name: String, t: Long, city: String = "", gated: Boolean = false): Verdict {
+        lastStationAhead = false
         val key = MetroRoutes.norm(name)
         if (key.isEmpty()) return Verdict.SAME
         if (!active) return start(name, t, city)
@@ -321,6 +327,7 @@ class RideTracker(
     }
 
     private fun confirm(name: String, stop: MetroRoutes.Stop?, t: Long, aheadOfStop: Boolean = false) {
+        lastStationAhead = aheadOfStop
         val ahead = cands.map { seqAt(it.seq, it.pos)?.name }.distinct().singleOrNull()
         val behindPrediction = cands.isNotEmpty() && cands.all { it.pos > it.confirmed }
         current = (if (behindPrediction) ahead else null) ?: stop?.name ?: name

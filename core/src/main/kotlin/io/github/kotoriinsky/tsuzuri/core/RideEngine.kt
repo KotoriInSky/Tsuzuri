@@ -79,6 +79,8 @@ class RideEngine(
 
     fun onStation(t: Long, station: String, city: String = "", source: String = ""): Output {
         val v = tracker.onStation(station, t, city)
+        // 站台模式中收到前方站报站：人已经在车上，退出站台发车的严格口径
+        if (pressureDetector.platformMode && tracker.lastStationAhead) pressureDetector.exitPlatform()
         return Output(t, "station", "${v.name} $station${if (source.isEmpty()) "" else " src=$source"}", tracker.display())
     }
 }

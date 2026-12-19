@@ -45,6 +45,19 @@ class PressureStopDetector(private val cfg: Config = Config()) {
          */
         val departConfirmMs: Long = 8_000L,
         val platformDepartConfirmMs: Long = 25_000L,
+        /**
+         * 站台模式发车的新判据（与 [platformDepartConfirmMs] 二选一）：气压相对停稳基准的净偏离
+         * ≥ [platformDepartShiftHpa]，同时这一偏离期间见过 ≥ [platformDepartRangeHpa] 的大幅波动，
+         * 并保持净偏离满 [platformDepartDurationMs]。12-19 122542 卡子门换车发车（230066–230074）
+         * 10 秒窗极差峰值 0.99 hPa、之后净偏离 0.66–1.0 hPa 持续 40 秒；等待期间（12:28–12:32）
+         * 极差 ≤0.28；邻车正弦式进出站（老单测）偏离过零，净偏离持续不到 2 秒；
+         * 下车步行后在站厅的缓慢漂移 10 秒窗极差 ≤0.64 hPa。
+         */
+        val platformDepartShiftHpa: Double = 0.6,
+        val platformDepartRangeHpa: Double = 0.8,
+        val platformDepartDurationMs: Long = 8_000L,
+        /** 净偏离回到此值以内视为回到站台基准，重新累计波动幅度与时长。 */
+        val platformNearBaselineHpa: Double = 0.3,
         /** 走路判定：加速度模长 [walkWindowMs] 窗口内标准差 ≥ [walkStd]（与旧 StopDetector 同口径）。 */
         val walkWindowMs: Long = 2_000L,
         val walkStd: Double = 0.9,
@@ -115,6 +128,10 @@ class PressureStopDetector(private val cfg: Config = Config()) {
     private var flatLevelCount = 0
     private var flatRunMin = 0.0
     private var flatRunMax = 0.0
+    private var stopLevel = 0.0
+    private var platformShiftSince = -1L
+    private var platformEpisodeSince = -1L
+    private var platformPeakRange = 0.0
 
     // 加速度环形缓冲
     private val accelTs = LongArray(ACCEL_CAPACITY)
@@ -143,6 +160,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         platform = false; stopQuietSince = -1L
         lastDepartAt = -1L; runMin = 0.0; runMax = 0.0; runActive = false
         flatLevelCount = 0; flatRunMin = 0.0; flatRunMax = 0.0
+        stopLevel = 0.0; platformShiftSince = -1L; platformEpisodeSince = -1L; platformPeakRange = 0.0
         lastRange = 0.0
         accelHead = 0; accelSize = 0
         lastAccelT = -1L
@@ -283,6 +301,10 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                         platform = true
                         stopQuietSince = flatSince
                         runActive = false
+                        stopLevel = med
+                        platformShiftSince = -1L
+                        platformEpisodeSince = -1L
+                        platformPeakRange = 0.0
                     }
                 } else if (flat && flatSince >= 0) {
                     val sinceDepart = if (lastDepartAt >= 0) flatSince - lastDepartAt else Long.MAX_VALUE
@@ -296,16 +318,34 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                             platform = false
                             stopQuietSince = flatSince
                             runActive = false
+                            stopLevel = level
+                            platformShiftSince = -1L
+                            platformEpisodeSince = -1L
+                            platformPeakRange = 0.0
                             return StopDetector.Event(StopDetector.Kind.STOP, flatSince, ts)
                         }
                     }
                 }
             }
             State.STOPPED -> {
-                val need = if (platform) cfg.platformDepartConfirmMs else cfg.departConfirmMs
-                if (!flat && activeSince >= 0 && ts - activeSince >= need &&
-                    (!platform || !isWalkingAt(ts))
-                ) {
+                if (platform) {
+                    updatePlatformDeparture(med, range, ts)
+                    val ampOk = platformShiftSince >= 0 &&
+                        ts - platformShiftSince >= cfg.platformDepartDurationMs &&
+                        platformPeakRange >= cfg.platformDepartRangeHpa
+                    val durOk = !flat && activeSince >= 0 && ts - activeSince >= cfg.platformDepartConfirmMs
+                    if ((ampOk || durOk) && !isWalkingAt(ts)) {
+                        val start = if (ampOk && platformEpisodeSince >= 0) platformEpisodeSince else activeSince
+                        state = State.MOVING
+                        platform = false
+                        platformShiftSince = -1L
+                        platformEpisodeSince = -1L
+                        platformPeakRange = 0.0
+                        lastDepartAt = start
+                        runMin = med; runMax = med; runActive = true
+                        return StopDetector.Event(StopDetector.Kind.DEPART, start, ts)
+                    }
+                } else if (!flat && activeSince >= 0 && ts - activeSince >= cfg.departConfirmMs) {
                     state = State.MOVING
                     platform = false
                     lastDepartAt = activeSince
@@ -315,6 +355,24 @@ class PressureStopDetector(private val cfg: Config = Config()) {
             }
         }
         return null
+    }
+
+    /** 站台模式的「净偏离 + 大幅波动 + 时长」判据：幅度与时长一起看，不是只看持续 25 秒。 */
+    private fun updatePlatformDeparture(med: Double, range: Double, ts: Long) {
+        val dev = kotlin.math.abs(med - stopLevel)
+        if (dev < cfg.platformNearBaselineHpa) {
+            platformPeakRange = 0.0
+            platformShiftSince = -1L
+            platformEpisodeSince = -1L
+            return
+        }
+        if (platformEpisodeSince < 0) platformEpisodeSince = ts
+        if (range > platformPeakRange) platformPeakRange = range
+        if (dev >= cfg.platformDepartShiftHpa) {
+            if (platformShiftSince < 0) platformShiftSince = ts
+        } else {
+            platformShiftSince = -1L
+        }
     }
 
     /** 平坦段起始 20 秒气压的中位数；最多 20 个数，固定内存。 */
@@ -335,6 +393,11 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         return if (n % 2 == 1) flatScratch[n / 2] else (flatScratch[n / 2 - 1] + flatScratch[n / 2]) / 2.0
     }
 
+    /** 站台模式中收到前方站报站（人已在车上）：退出更严格的站台发车口径。 */
+    fun exitPlatform() {
+        if (state == State.STOPPED) platform = false
+    }
+
     private fun updatePlatform(t: Long) {
         if (state != State.STOPPED) {
             if (state == State.MOVING) platform = false
@@ -343,7 +406,12 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         if (platform) return
         if (walkRunStart < 0 || !isWalkingAt(t)) return
         val start = if (stopQuietSince >= 0) maxOf(walkRunStart, stopQuietSince) else walkRunStart
-        if (t - start >= cfg.platformWalkMs) platform = true
+        if (t - start >= cfg.platformWalkMs) {
+            platform = true
+            platformShiftSince = -1L
+            platformEpisodeSince = -1L
+            platformPeakRange = 0.0
+        }
     }
 
     private fun isWalkingAt(t: Long): Boolean {
