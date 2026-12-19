@@ -34,6 +34,29 @@ class BiliVideoShareTest {
     }
 
     @Test
+    fun `网页兜底取 JSON-LD 的稿件标题而不是分 P 标题`() {
+        // 真机页面形态（2026-12-19，BV1Wv411h7kN?p=3）的节选
+        val html = """<title>第一节 2021 - (上) - 机器学习基本概念简介_哔哩哔哩_bilibili</title>""" +
+            """<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList",""" +
+            """"itemListElement":[{"@type":"ListItem","position":2,"name":"人工智能"}]}</script>""" +
+            """<script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject",""" +
+            """"@id":"https://www.bilibili.com/video/BV1Wv411h7kN?p=3#video",""" +
+            """"name":"(强推)李宏毅2021\u002F2022春机器学习课程","description":"2022课程"}</script>"""
+        assertEquals("(强推)李宏毅2021/2022春机器学习课程", BiliVideoShare.titleFromHtml(html))
+    }
+
+    @Test
+    fun `网页兜底名字里的转义引号要还原`() {
+        val html = """{"@type":"VideoObject","name":"他说\"好\"了"}"""
+        assertEquals("他说\"好\"了", BiliVideoShare.titleFromHtml(html))
+    }
+
+    @Test
+    fun `没有 VideoObject 时不兜底`() {
+        assertNull(BiliVideoShare.titleFromHtml("""<title>分P标题</title>{"@type":"ListItem","name":"人工智能"}"""))
+    }
+
+    @Test
     fun `封面升 https 且只认 hdslb`() {
         assertEquals("https://i2.hdslb.com/bfs/archive/a.jpg", BiliVideoShare.coverUrl("http://i2.hdslb.com/bfs/archive/a.jpg"))
         assertNull(BiliVideoShare.coverUrl("http://evil.com/a.jpg"))
