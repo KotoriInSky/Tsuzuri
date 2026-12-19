@@ -53,6 +53,10 @@ object RideReplay {
                     val o = engine.onAccel(t, f[2].toFloat(), f[3].toFloat(), f[4].toFloat())
                     if (o != null) emit(o)
                 }
+                "P" -> if (f.size >= 3) {
+                    val o = engine.onPressure(t, f[2].toFloat())
+                    if (o != null) emit(o)
+                }
                 "E" -> {
                     val kind = f.getOrNull(2).orEmpty()
                     val fields = RideRecord.decodeFields(f.getOrNull(3))

@@ -1,0 +1,364 @@
+package io.github.kotoriinsky.tsuzuri.core
+
+import kotlin.math.sqrt
+
+/**
+ * 用气压计识别列车停站 / 开动（2026-12-19 三份真实录制标定）。
+ *
+ * 为什么不用加速度做主判据：三份 12-19 录制的加速度被手上动作盖住，旧 [StopDetector]
+ * 一次 STOP 都没判出来；气压很干净——隧道行驶起伏 2–4 hPa，停站时基本是平的，
+ * 停站期间常有一个约 0.3 hPa 的小台阶。这里以气压变平为主，加速度只用来判断走路。
+ *
+ * 实现：气压按 1 秒桶取均值（抹平 5 Hz 突发），再取最近 [Config.medianWindow] 个均值的中位数
+ * （抹掉单点毛刺），在 [Config.flatWindowMs] 窗口里看极差是否小于 [Config.flatRangeHpa]。
+ * 全程只用固定大小的环形缓冲，不保存整趟数据。
+ */
+class PressureStopDetector(private val cfg: Config = Config()) {
+
+    data class Config(
+        /** 气压聚合桶：1 秒均值，实测气压采样 1–5 Hz 不均。 */
+        val bucketMs: Long = 1_000L,
+        /** 中位数平滑取最近几个 1 秒均值；3 ≈ 3 秒，去掉单点尖峰（12-19 10:13:02 的 1 hPa 毛刺）。 */
+        val medianWindow: Int = 3,
+        /**
+         * 判「平」的观察窗 10 秒。实测停站 10 秒内极差多 < 0.35 hPa；
+         * 隧道行驶 10 秒极差 0.6–3 hPa。门槛 0.5 hPa 能吞下停站期间约 0.3 hPa 的台阶。
+         */
+        val flatWindowMs: Long = 10_000L,
+        val flatRangeHpa: Double = 0.5,
+        /** 窗口内至少要有这么多 1 秒桶，且时间跨度够，才认为气压数据可信（空缺不误判）。 */
+        val minWindowSamples: Int = 6,
+        val minWindowSpanMs: Long = 7_000L,
+        /** 气压采样断档超过 3 秒就重开窗口（实测最大采样间隔 1.52 秒）。 */
+        val maxGapMs: Long = 3_000L,
+        /**
+         * 一次停站至少连续平 25 秒：12-19 100039 的 11 个站气压平坦段 63–129 秒，
+         * 同趟隧道里最长的平坦段 22 秒（10:11:07–10:11:29），25 秒能把它挡掉。
+         * 取 25 而不是 45：下车步行常在停稳后 10–20 秒开始，定太长会让停站判定落在
+         * 已经持续走路之后（122542 东大九龙湖下车），分不清「到站」还是「已经在站台」。
+         */
+        val minDwellMs: Long = 25_000L,
+        /**
+         * 普通状态判断「开动」需要气压持续波动 8 秒（实测站间行驶活动持续 47–111 秒）。
+         * 站台候车时更严格：卡子门等车期间站台受邻车影响的气压波动最长约 18 秒，
+         * 而真正发车后的行驶摆动持续 > 60 秒，取 25 秒区分。
+         */
+        val departConfirmMs: Long = 8_000L,
+        val platformDepartConfirmMs: Long = 25_000L,
+        /** 走路判定：加速度模长 [walkWindowMs] 窗口内标准差 ≥ [walkStd]（与旧 StopDetector 同口径）。 */
+        val walkWindowMs: Long = 2_000L,
+        val walkStd: Double = 0.9,
+        /** 停站后持续走路 ≥ 30 秒判为在站台 / 换乘，之后 DEPART 用更严格的口径。 */
+        val platformWalkMs: Long = 30_000L,
+        /** 走路过程中 2 秒内的短暂停顿仍按连续走路算（实测站台走路有 1–2 秒停顿）。 */
+        val walkGraceMs: Long = 2_000L,
+        /** 加速度采样断档超过 3 秒就重置走路判定（加速度采样 21–102 ms）。 */
+        val maxAccelGapMs: Long = 3_000L,
+    )
+
+    private enum class State { IDLE, MOVING, STOPPED }
+
+    private companion object {
+        const val SMOOTH_CAPACITY = 64
+        const val ACCEL_CAPACITY = 256
+    }
+
+    // 1 秒桶中位数平滑后的环形缓冲
+    private val smoothTs = LongArray(SMOOTH_CAPACITY)
+    private val smoothVals = DoubleArray(SMOOTH_CAPACITY)
+    private var smoothHead = 0
+    private var smoothSize = 0
+
+    // 最近 3 个 1 秒桶均值（求中位数）
+    private val rawBuckets = DoubleArray(3)
+    private var rawCount = 0
+
+    private var bucketIndex = Long.MIN_VALUE
+    private var bucketSum = 0.0
+    private var bucketCount = 0
+    private var lastPressureT = -1L
+
+    private var state = State.IDLE
+    private var flatSince = -1L
+    private var activeSince = -1L
+    private var platform = false
+    private var stopQuietSince = -1L
+
+    // 加速度环形缓冲
+    private val accelTs = LongArray(ACCEL_CAPACITY)
+    private val accelMag = DoubleArray(ACCEL_CAPACITY)
+    private var accelHead = 0
+    private var accelSize = 0
+    private var lastAccelT = -1L
+    private var walking = false
+    private var walkRunStart = -1L
+    private var lastWalkingAt = -1L
+
+    /** 最近一个窗口的气压极差（调试 / 录制用）。 */
+    var lastRange: Double = 0.0
+        private set
+
+    /** 当前是否处于站台 / 换乘模式（调试 / 测试用）。 */
+    val platformMode: Boolean get() = platform
+
+    fun reset() {
+        smoothHead = 0; smoothSize = 0
+        rawCount = 0
+        bucketIndex = Long.MIN_VALUE; bucketSum = 0.0; bucketCount = 0
+        lastPressureT = -1L
+        state = State.IDLE
+        flatSince = -1L; activeSince = -1L
+        platform = false; stopQuietSince = -1L
+        lastRange = 0.0
+        accelHead = 0; accelSize = 0
+        lastAccelT = -1L
+        walking = false; walkRunStart = -1L; lastWalkingAt = -1L
+    }
+
+    /** 喂一个气压采样（hPa）。返回停站 / 开动事件，事件时间回填到判定起点。 */
+    fun feedPressure(t: Long, hpa: Float): StopDetector.Event? {
+        if (lastPressureT >= 0) {
+            val dt = t - lastPressureT
+            if (dt < 0) return null
+            if (dt > cfg.maxGapMs) {
+                // 采样断档：清空窗口与累计，别让空缺被当成「一直很平 / 一直在动」
+                clearPressureWindow()
+                bucketIndex = Math.floorDiv(t, cfg.bucketMs)
+                bucketSum = hpa.toDouble()
+                bucketCount = 1
+                lastPressureT = t
+                return null
+            }
+        }
+        lastPressureT = t
+        val b = Math.floorDiv(t, cfg.bucketMs)
+        if (bucketIndex == Long.MIN_VALUE) {
+            bucketIndex = b
+            bucketSum = hpa.toDouble()
+            bucketCount = 1
+            return null
+        }
+        if (b == bucketIndex) {
+            bucketSum += hpa
+            bucketCount++
+            return null
+        }
+        // 上一秒桶收尾
+        val prevBucket = bucketIndex
+        val prevMean = if (bucketCount > 0) bucketSum / bucketCount else hpa.toDouble()
+        bucketIndex = b
+        bucketSum = hpa.toDouble()
+        bucketCount = 1
+        return onBucket(prevBucket * cfg.bucketMs, prevMean)
+    }
+
+    /**
+     * 喂一个加速度采样。只用于判断走路（模长窗口标准差），不产生停站 / 开动事件，
+     * 返回值恒为 null 以便与 [StopDetector] 的调用形状一致。
+     */
+    fun feedAccel(t: Long, x: Float, y: Float, z: Float): StopDetector.Event? {
+        if (lastAccelT >= 0) {
+            val dt = t - lastAccelT
+            if (dt < 0) return null
+            if (dt > cfg.maxAccelGapMs) {
+                accelHead = 0; accelSize = 0
+                walking = false
+                walkRunStart = -1L
+                lastWalkingAt = -1L
+            }
+        }
+        lastAccelT = t
+        val mag = sqrt((x * x + y * y + z * z).toDouble())
+        pushAccel(t, mag)
+        val std = accelStd(t)
+        val nowWalking = std >= cfg.walkStd && accelWindowCount(t) >= 3
+        if (nowWalking) {
+            walking = true
+            if (walkRunStart < 0) walkRunStart = t
+            lastWalkingAt = t
+        } else {
+            walking = false
+            if (walkRunStart >= 0 && lastWalkingAt >= 0 && t - lastWalkingAt > cfg.walkGraceMs) {
+                walkRunStart = -1L
+            }
+        }
+        updatePlatform(t)
+        return null
+    }
+
+    private fun onBucket(ts: Long, rawMean: Double): StopDetector.Event? {
+        pushRaw(rawMean)
+        val med = medianOfRaw()
+        pushSmooth(ts, med)
+        val cov = windowCoverage(ts)
+        if (!cov.ok) {
+            // 样本不够（空缺 / 刚开始）：既不当作平，也不当作动，先中断累计
+            flatSince = -1L
+            activeSince = -1L
+            lastRange = 0.0
+            return null
+        }
+        val range = windowRange(ts)
+        lastRange = range
+        val flat = range < cfg.flatRangeHpa
+        if (flat) {
+            activeSince = -1L
+            if (flatSince < 0) flatSince = ts
+        } else {
+            flatSince = -1L
+            if (state == State.STOPPED && platform && isWalkingAt(ts)) {
+                // 站台模式下期间在走路：不算发车
+                activeSince = -1L
+            } else if (activeSince < 0) {
+                activeSince = ts
+            }
+        }
+
+        when (state) {
+            State.IDLE -> {
+                if (!flat && activeSince >= 0 && ts - activeSince >= cfg.departConfirmMs) {
+                    state = State.MOVING
+                    return StopDetector.Event(StopDetector.Kind.DEPART, activeSince, ts)
+                }
+            }
+            State.MOVING -> {
+                // 气压已经平了但人在持续走路：先不报停站。若走满 30 秒说明人已经下车在站台 /
+                // 换乘，静默进入站台态（不再把这一站往前推）；走路很快停下则下一拍照常报停站。
+                if (flat && flatSince >= 0 && walkRunStart >= 0 && isWalkingAt(ts)) {
+                    val start = maxOf(walkRunStart, flatSince)
+                    if (ts - start >= cfg.platformWalkMs) {
+                        state = State.STOPPED
+                        platform = true
+                        stopQuietSince = flatSince
+                    }
+                } else if (flat && flatSince >= 0 && ts - flatSince >= cfg.minDwellMs) {
+                    state = State.STOPPED
+                    platform = false
+                    stopQuietSince = flatSince
+                    return StopDetector.Event(StopDetector.Kind.STOP, flatSince, ts)
+                }
+            }
+            State.STOPPED -> {
+                val need = if (platform) cfg.platformDepartConfirmMs else cfg.departConfirmMs
+                if (!flat && activeSince >= 0 && ts - activeSince >= need &&
+                    (!platform || !isWalkingAt(ts))
+                ) {
+                    state = State.MOVING
+                    platform = false
+                    return StopDetector.Event(StopDetector.Kind.DEPART, activeSince, ts)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun updatePlatform(t: Long) {
+        if (state != State.STOPPED) {
+            if (state == State.MOVING) platform = false
+            return
+        }
+        if (platform) return
+        if (walkRunStart < 0 || !isWalkingAt(t)) return
+        val start = if (stopQuietSince >= 0) maxOf(walkRunStart, stopQuietSince) else walkRunStart
+        if (t - start >= cfg.platformWalkMs) platform = true
+    }
+
+    private fun isWalkingAt(t: Long): Boolean {
+        if (walkRunStart < 0) return false
+        return walking || (lastWalkingAt >= 0 && t - lastWalkingAt <= cfg.walkGraceMs)
+    }
+
+    private fun clearPressureWindow() {
+        smoothHead = 0; smoothSize = 0
+        rawCount = 0
+        flatSince = -1L
+        activeSince = -1L
+        lastRange = 0.0
+    }
+
+    private fun pushRaw(v: Double) {
+        val n = minOf(rawCount, rawBuckets.size - 1)
+        for (i in n downTo 1) rawBuckets[i] = rawBuckets[i - 1]
+        rawBuckets[0] = v
+        if (rawCount < rawBuckets.size) rawCount++
+    }
+
+    private fun medianOfRaw(): Double {
+        val n = minOf(rawCount, cfg.medianWindow.coerceIn(1, rawBuckets.size))
+        if (n <= 0) return 0.0
+        if (n == 1) return rawBuckets[0]
+        if (n == 2) return (rawBuckets[0] + rawBuckets[1]) / 2.0
+        val a = rawBuckets[0]; val b = rawBuckets[1]; val c = rawBuckets[2]
+        return maxOf(minOf(a, b), minOf(maxOf(a, b), c))
+    }
+
+    private fun pushSmooth(t: Long, v: Double) {
+        smoothTs[smoothHead] = t
+        smoothVals[smoothHead] = v
+        smoothHead = (smoothHead + 1) % SMOOTH_CAPACITY
+        if (smoothSize < SMOOTH_CAPACITY) smoothSize++
+    }
+
+    private data class Coverage(val ok: Boolean)
+
+    private fun windowCoverage(now: Long): Coverage {
+        var n = 0
+        var oldest = now
+        for (k in 0 until smoothSize) {
+            val i = (smoothHead - 1 - k + SMOOTH_CAPACITY) % SMOOTH_CAPACITY
+            val st = smoothTs[i]
+            if (now - st >= cfg.flatWindowMs) break
+            oldest = st
+            n++
+        }
+        return Coverage(n >= cfg.minWindowSamples && now - oldest >= cfg.minWindowSpanMs)
+    }
+
+    private fun windowRange(now: Long): Double {
+        var min = Double.MAX_VALUE
+        var max = -Double.MAX_VALUE
+        for (k in 0 until smoothSize) {
+            val i = (smoothHead - 1 - k + SMOOTH_CAPACITY) % SMOOTH_CAPACITY
+            val st = smoothTs[i]
+            if (now - st >= cfg.flatWindowMs) break
+            val v = smoothVals[i]
+            if (v < min) min = v
+            if (v > max) max = v
+        }
+        return if (max >= min) max - min else 0.0
+    }
+
+    private fun pushAccel(t: Long, mag: Double) {
+        accelTs[accelHead] = t
+        accelMag[accelHead] = mag
+        accelHead = (accelHead + 1) % ACCEL_CAPACITY
+        if (accelSize < ACCEL_CAPACITY) accelSize++
+    }
+
+    private fun accelWindowCount(now: Long): Int {
+        var n = 0
+        for (k in 0 until accelSize) {
+            val i = (accelHead - 1 - k + ACCEL_CAPACITY) % ACCEL_CAPACITY
+            if (now - accelTs[i] > cfg.walkWindowMs) break
+            n++
+        }
+        return n
+    }
+
+    private fun accelStd(now: Long): Double {
+        var n = 0
+        var sum = 0.0
+        var sq = 0.0
+        for (k in 0 until accelSize) {
+            val i = (accelHead - 1 - k + ACCEL_CAPACITY) % ACCEL_CAPACITY
+            if (now - accelTs[i] > cfg.walkWindowMs) break
+            val v = accelMag[i]
+            sum += v
+            sq += v * v
+            n++
+        }
+        if (n < 3) return 0.0
+        val mean = sum / n
+        return sqrt((sq / n - mean * mean).coerceAtLeast(0.0))
+    }
+}
