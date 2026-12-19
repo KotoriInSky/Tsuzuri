@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.LruCache
+import io.github.kotoriinsky.tsuzuri.core.BiliVideoShare
 import io.github.kotoriinsky.tsuzuri.core.HtmlCharset
 import io.github.kotoriinsky.tsuzuri.core.PageMetaExtract
 import io.github.kotoriinsky.tsuzuri.core.PageTitle
@@ -30,6 +31,7 @@ internal object QrLinkPrefetcher {
     private const val READ_TIMEOUT_MS = 1500
     private const val MAX_REDIRECTS = 3
     private const val MAX_HTML_BYTES = 64 * 1024
+    private const val MAX_BILI_API_BYTES = 512 * 1024
     private const val UA =
         "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -121,6 +123,13 @@ internal object QrLinkPrefetcher {
                 return Preview(title = null, finalUrl = currentUrl, isRiskyDownload = true)
             }
 
+            // B 站视频带 `?p=N` 时，网页 <title> / og:title 是**该分 P 的标题**（2026-12-19 实测
+            // `BV1Wv411h7kN?p=3` →「第一节 2021 - (上) - 机器学习基本概念简介」），稿件标题只在接口里。
+            // 与口令岛同一做法（见 BiliVideoShare）；接口失败再回落到下面的网页标题。
+            BiliVideoShare.apiUrl(currentUrl)?.let { api ->
+                fetchBiliVideoTitle(api)?.let { return Preview(title = it, finalUrl = currentUrl) }
+            }
+
             val conn = (uri.toURL().openConnection() as? HttpURLConnection) ?: return null
             try {
                 conn.instanceFollowRedirects = false
@@ -180,6 +189,37 @@ internal object QrLinkPrefetcher {
             }
         }
         return Preview(title = null, finalUrl = currentUrl)
+    }
+
+    /** 取 `x/web-interface/view` 的 `data.title`；响应随分 P 数增长（155 P 样本 41KB），上限放宽。 */
+    private fun fetchBiliVideoTitle(api: String): String? {
+        val conn = (URI(api).toURL().openConnection() as? HttpURLConnection) ?: return null
+        return try {
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.setRequestProperty("User-Agent", UA)
+            if (conn.responseCode != 200) return null
+            val buf = ByteArray(MAX_BILI_API_BYTES)
+            var off = 0
+            conn.inputStream.use { stream ->
+                while (off < buf.size) {
+                    val n = stream.read(buf, off, buf.size - off)
+                    if (n <= 0) break
+                    off += n
+                }
+            }
+            val json = org.json.JSONObject(String(buf, 0, off, Charsets.UTF_8))
+            if (json.optInt("code", -1) != 0) {
+                Log.d(TAG, "B 站视频接口 code=${json.optInt("code", -1)}")
+                return null
+            }
+            json.optJSONObject("data")?.optString("title")
+                ?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { conn.disconnect() }
+        }
     }
 
     private fun isBlockedHost(host: String): Boolean = runCatching {
