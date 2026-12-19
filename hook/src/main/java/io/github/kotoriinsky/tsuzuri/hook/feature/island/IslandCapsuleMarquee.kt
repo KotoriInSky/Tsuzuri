@@ -79,12 +79,14 @@ internal class IslandCapsuleMarquee(
         leftMaxDp: Float = CapsuleMarqueePolicy.DEFAULT_LEFT_MAX_DP,
         rightMaxDp: Float = CapsuleMarqueePolicy.DEFAULT_RIGHT_MAX_DP,
         enforceSize: Boolean = true,
+        /** 第一次巡检的延迟：系统换字动画约 600 ms，期间改写文字会把动画打断。 */
+        firstDelayMs: Long = 200L,
     ) {
         val density = host.resources.displayMetrics.density
         val leftMaxPx = (leftMaxDp * density).toInt()
         val rightMaxPx = (rightMaxDp * density).toInt()
         val fadePx = (8f * density).toInt()
-        val delays = longArrayOf(200L, 800L, 2500L, 4500L)
+        val delays = longArrayOf(firstDelayMs, firstDelayMs + 600L, 2500L, 4500L)
         for (delay in delays) {
             main.postDelayed({
                 applyIslandMarquee(leftText, rightText, leftMaxPx, rightMaxPx, fadePx, enforceSize)
