@@ -71,6 +71,8 @@ internal data class NowBarAction(
 internal data class NowBarCard(
     val id: String,
     val kind: LockscreenNowBar.CardKind,
+    val activityLevel: LockscreenNowBar.ActivityLevel = LockscreenNowBar.ActivityLevel.NOTIFICATION,
+    val firstSeenAt: Long = 0L,
     val packageName: String = "",
     val title: String,
     val subtitle: String,
@@ -174,6 +176,8 @@ internal class NowBarOverlayView(
     private var deviceLocked: Boolean = true
     private var cards: List<NowBarCard> = emptyList()
     private var activeIndex: Int = 0
+    /** 主岛占用规则状态机（纯逻辑在 core，这里只负责计时与执行）。 */
+    private val occupancy = LockscreenNowBar.IslandOccupancy()
 
     // ── 小米原生深浅色与 120Hz 全屏息屏连续状态 ────────────────────────────
     private var systemDarkMode: Boolean = true
@@ -270,6 +274,27 @@ internal class NowBarOverlayView(
     private var gestureStartedInSideIcon: Int = SIDE_NONE
     private var sideIconPressCancelled: Boolean = false
     private var sideIconTargetId: String? = null
+
+    private val autoReturnRunnable = Runnable {
+        if (!isAttachedToWindow || visibility != View.VISIBLE || cards.isEmpty() || fullscreenOpen) return@Runnable
+        val before = occupancy.activeId
+        occupancy.onPeekTimeout(SystemClock.elapsedRealtime())
+        if (occupancy.activeId != before) {
+            val idx = occupancy.activeId?.let { id -> cards.indexOfFirst { it.id == id } }
+                ?.takeIf { it >= 0 } ?: return@Runnable
+            activeIndex = idx
+            bindCurrentCard()
+            recomputeLayout(forceRequest = true)
+            cardShell.alpha = 1f
+            pillOffsetXSpring.cancel()
+            pillOffsetYSpring.cancel()
+            pillOffsetXSpring.snapTo(0f, notifyEnd = false)
+            pillOffsetYSpring.snapTo(0f, notifyEnd = false)
+            pillScaleSpring.snapTo(1f, notifyEnd = false)
+            animateDeckLiftToZero()
+        }
+        scheduleAutoReturn()
+    }
 
     private val longPressExpandRunnable = Runnable {
         if (gestureStartedInCard && !scrubbingZoneActive && draggingAxis == 0 && !fullscreenOpen && dozeAmount <= 0.35f) {
@@ -674,6 +699,8 @@ internal class NowBarOverlayView(
 
         if (!config.enabled || cards.isEmpty()) {
             closeFullscreenImmediate()
+            main.removeCallbacks(autoReturnRunnable)
+            occupancy.reset()
             main.removeCallbacks(ticker)
             stackCard1.visibility = View.GONE
             stackCard2.visibility = View.GONE
@@ -686,15 +713,15 @@ internal class NowBarOverlayView(
             return
         }
 
-        val focusIndex = if (focusCardId != null) cards.indexOfFirst { it.id == focusCardId } else -1
-        val keptIndex = if (prevCardId != null) cards.indexOfFirst { it.id == prevCardId } else -1
-        val nextIndex = when {
-            focusIndex >= 0 -> focusIndex
-            keptIndex >= 0 -> keptIndex
-            else -> activeIndex.coerceIn(0, cards.lastIndex)
-        }
-        val switchedByNewEvent = wasVisible && focusIndex >= 0 && cards.getOrNull(nextIndex)?.id != prevCardId
+        val eventId = focusCardId?.takeIf { id -> cards.any { it.id == id } }
+        val occCards = cards.map { LockscreenNowBar.OccupancyCard(it.id, it.activityLevel) }
+        occupancy.update(occCards, eventId, SystemClock.elapsedRealtime())
+        val nextId = occupancy.activeId
+        val nextIndex = cards.indexOfFirst { it.id == nextId }.takeIf { it >= 0 } ?: 0
+        val switchedByNewEvent = wasVisible && eventId != null &&
+            cards[nextIndex].id == eventId && cards[nextIndex].id != prevCardId
         activeIndex = nextIndex
+        scheduleAutoReturn()
 
         visibility = View.VISIBLE
         ensureBlurHostMaterial(force = !wasVisible || materialChanged)
@@ -897,6 +924,7 @@ internal class NowBarOverlayView(
         main.removeCallbacks(mediaProgressTicker)
         mediaProgressUpdater = null
         main.removeCallbacks(longPressExpandRunnable)
+        main.removeCallbacks(autoReturnRunnable)
         leftSideIcon.cancelSwapAnimator()
         rightSideIcon.cancelSwapAnimator()
         gestureStartedInSideIcon = SIDE_NONE
@@ -933,7 +961,9 @@ internal class NowBarOverlayView(
         val targetIdx = (ratio * cards.size).toInt().coerceIn(0, cards.lastIndex)
         if (targetIdx != activeIndex) {
             val delta = if (targetIdx > activeIndex) 1 else -1
+            occupancy.onManualSelect(cards[targetIdx].id)
             activeIndex = targetIdx
+            scheduleAutoReturn()
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             bindCurrentCard()
             recomputeLayout(forceRequest = true)
@@ -942,6 +972,22 @@ internal class NowBarOverlayView(
             pillScaleSpring.snapTo(0.975f, notifyEnd = false)
             pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
         }
+    }
+
+    /** 露出期间用户碰了主岛：取消自动返回并停在当前卡。 */
+    private fun notifyIslandUserInteraction() {
+        if (!occupancy.isPeeking) return
+        occupancy.onUserInteract()
+        main.removeCallbacks(autoReturnRunnable)
+    }
+
+    /** 按状态机当前截止时刻安排主线程 Handler 自动返回；全屏展开时不安排。 */
+    private fun scheduleAutoReturn() {
+        main.removeCallbacks(autoReturnRunnable)
+        if (fullscreenOpen) return
+        val deadline = occupancy.returnDeadlineMs ?: return
+        val delay = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        main.postDelayed(autoReturnRunnable, delay)
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -998,12 +1044,14 @@ internal class NowBarOverlayView(
                 if (gestureStartedInSideIcon != SIDE_NONE) {
                     gestureStartedInCard = false
                     gestureStartedInStackPeek = false
+                    notifyIslandUserInteraction()
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return false
                 }
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
                 gestureStartedInStackPeek = !gestureStartedInCard && isInStackPeek(ev.x, ev.y)
                 if (gestureStartedInCard || gestureStartedInStackPeek) {
+                    notifyIslandUserInteraction()
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 if (gestureStartedInCard) {
@@ -1138,6 +1186,7 @@ internal class NowBarOverlayView(
                 if (gestureStartedInSideIcon != SIDE_NONE) {
                     gestureStartedInCard = false
                     gestureStartedInStackPeek = false
+                    notifyIslandUserInteraction()
                     val sel = LockscreenNowBar.selectSideIcons(cards.map { it.kind }, activeIndex)
                     val targetIdx = if (gestureStartedInSideIcon == SIDE_LEFT) sel.leftIndex else sel.rightIndex
                     sideIconTargetId = targetIdx?.let { cards.getOrNull(it)?.id }
@@ -1153,6 +1202,7 @@ internal class NowBarOverlayView(
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
                 gestureStartedInStackPeek = !gestureStartedInCard && isInStackPeek(ev.x, ev.y)
                 if (gestureStartedInCard || gestureStartedInStackPeek) {
+                    notifyIslandUserInteraction()
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 if (gestureStartedInCard) {
@@ -1452,7 +1502,10 @@ internal class NowBarOverlayView(
 
     private fun cycleCard(delta: Int, vertical: Boolean) {
         if (cards.size <= 1) return
-        activeIndex = (activeIndex + delta + cards.size) % cards.size
+        val next = (activeIndex + delta + cards.size) % cards.size
+        occupancy.onManualSelect(cards[next].id)
+        activeIndex = next
+        scheduleAutoReturn()
         bindCurrentCard()
         recomputeLayout(forceRequest = true)
         cardShell.alpha = 1f
@@ -1474,6 +1527,7 @@ internal class NowBarOverlayView(
 
     private fun setFullscreenOpen(open: Boolean, animate: Boolean, initialVelocity: Float? = null) {
         val targetOpen = open && cards.isNotEmpty() && dozeAmount <= 0.35f
+        if (targetOpen) notifyIslandUserInteraction()
         fullscreenOpen = targetOpen
         syncMarqueeState()
         if (targetOpen) {
@@ -2959,10 +3013,22 @@ internal class NowBarOverlayView(
                 }
                 rightValueText.visibility = if (rightValueText.text.isNotEmpty()) View.VISIBLE else View.GONE
             }
-            LockscreenNowBar.CardKind.LIVE_ISLAND,
+            LockscreenNowBar.CardKind.LIVE_ISLAND -> {
+                // 实况岛没有徽标但有计时数据（如通话时长）时，与计时卡同一套显示走动时间
+                if (card.badgeText.isNullOrBlank() && card.chronometerBase > 0L) {
+                    updateChronometerText(card)
+                    rightValueText.visibility = View.VISIBLE
+                } else {
+                    val tag = card.badgeText?.takeIf { it.isNotBlank() }
+                    if (!tag.isNullOrBlank()) {
+                        rightValueText.text = tag
+                        rightValueText.visibility = View.VISIBLE
+                    }
+                }
+            }
             LockscreenNowBar.CardKind.NOTIFICATION -> {
                 val tag = card.badgeText?.takeIf { it.isNotBlank() }
-                    ?: if (card.kind == LockscreenNowBar.CardKind.NOTIFICATION) formatRelativeTime(card.updatedAt) else null
+                    ?: formatRelativeTime(card.updatedAt)
                 if (!tag.isNullOrBlank()) {
                     rightValueText.text = tag
                     rightValueText.visibility = View.VISIBLE
@@ -3193,8 +3259,11 @@ internal class NowBarOverlayView(
         titleView.setTextColor(primaryFg)
         subtitleView.setTextColor(secondaryFg)
 
-        when (card?.kind) {
-            LockscreenNowBar.CardKind.TIMER_RECORDER -> {
+        val timerStyle = card?.kind == LockscreenNowBar.CardKind.TIMER_RECORDER ||
+            (card?.kind == LockscreenNowBar.CardKind.LIVE_ISLAND &&
+                card.badgeText.isNullOrBlank() && card.chronometerBase > 0L)
+        when {
+            timerStyle -> {
                 val amber = lerpColor(0xFFD97706.toInt(), 0xFFFBBF24.toInt(), effDark)
                 rightValueText.setTextColor(lerpColor(amber, 0xCCFBBF24.toInt(), dozeAmount))
                 rightValueText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -3468,7 +3537,9 @@ internal class NowBarOverlayView(
         if (targetIndex !in cards.indices || targetIndex == activeIndex) return
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         val fromRight = side == SIDE_RIGHT
+        occupancy.onManualSelect(cards[targetIndex].id)
         activeIndex = targetIndex
+        scheduleAutoReturn()
         bindCurrentCard()
         recomputeLayout(forceRequest = true)
         cardShell.alpha = 1f

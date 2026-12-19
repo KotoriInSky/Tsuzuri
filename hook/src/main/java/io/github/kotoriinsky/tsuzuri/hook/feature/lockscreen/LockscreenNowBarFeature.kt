@@ -60,21 +60,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     private const val MAX_TOMBSTONES = 256
     private const val RECONCILE_DELAY_MS = 400L
 
-    /** 系统后台常驻/调试/互联噪声包黑名单（不作为普通通知展示在锁屏实时窗）。 */
-    private val SYSTEM_NOISE_PACKAGES = setOf(
-        "android",
-        "com.android.shell",
-        "com.android.systemui",
-        "com.miui.securitycenter",
-        "com.miui.powerkeeper",
-        "com.miui.daemon",
-        "com.miui.notification",
-        "com.xiaomi.mirror",
-        "com.milink.service",
-        "com.xiaomi.mi_connect_service",
-        "com.xiaomi.aicr",
-        "com.android.providers.downloads",
-    )
+    /** 系统后台常驻/调试/互联噪声包黑名单（与 core 分类规则共用同一份）。 */
+    private val SYSTEM_NOISE_PACKAGES = LockscreenNowBar.SYSTEM_NOISE_PACKAGES
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -108,6 +95,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     @Volatile private var pendingFocusCardId: String? = null
     private val notifCards = ConcurrentHashMap<String, NowBarCard>()
     private val observedEntryTimes = ConcurrentHashMap<String, Long>()
+    /** 卡片首次出现时间（内容刷新不变，用于同级活动稳定排序）。 */
+    private val cardFirstSeenAt = ConcurrentHashMap<String, Long>()
     /** 已移除通知的墓碑（key → postTime）：挡住移除后管线迟到的 shouldHide / onEntryUpdated 把卡片补回来。 */
     private val removedTombstones = ConcurrentHashMap<String, Long>()
     private val reconcileRunnable = Runnable { reconcileWithActiveNotifications() }
@@ -189,6 +178,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         pendingFocusCardId = null
         notifCards.clear()
         observedEntryTimes.clear()
+        cardFirstSeenAt.clear()
         removedTombstones.clear()
         main.removeCallbacks(reconcileRunnable)
         dismissedIds.clear()
@@ -724,6 +714,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                             if (activeMediaController?.sessionToken == preferred.sessionToken) {
                                 activeMediaController = null
                                 mediaCard = null
+                                cardFirstSeenAt.remove("media")
                                 syncToView()
                             }
                         }
@@ -737,6 +728,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             updateMediaCard(preferred)
         } else {
             mediaCard = null
+            cardFirstSeenAt.remove("media")
             syncToView()
         }
     }
@@ -745,6 +737,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val state = controller.playbackState
         if (!isPausedOrActiveState(state)) {
             mediaCard = null
+            cardFirstSeenAt.remove("media")
             syncToView()
             return
         }
@@ -787,9 +780,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             NowBarAction("下一首", NowBarIconKind.NEXT) { runCatching { controls.skipToNext() } },
         )
 
+        val mediaFirstSeen = cardFirstSeenAt["media"] ?: System.currentTimeMillis().also {
+            cardFirstSeenAt["media"] = it
+        }
         mediaCard = NowBarCard(
             id = "media",
             kind = LockscreenNowBar.CardKind.MEDIA,
+            activityLevel = LockscreenNowBar.ActivityLevel.MEDIA,
+            firstSeenAt = mediaFirstSeen,
             packageName = controller.packageName,
             title = title,
             subtitle = artist,
@@ -1125,12 +1123,10 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             observedEntryTimes[key] = sbn.postTime
         }
 
-        val isTimerRec = LockscreenNowBar.isTimerOrRecorderNotification(
-            packageName = pkg,
-            ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0,
-            showChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false),
-            category = n.category,
-        )
+        val ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val foregroundService = (n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+        val groupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val showChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
         val isFocusIsland = !extras.getString("miui.focus.param").isNullOrBlank() ||
             !extras.getString("miui.focus.param.custom").isNullOrBlank() ||
             extras.containsKey("miui.focus.rv")
@@ -1141,17 +1137,33 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val isChargingSystemIsland = !isTsuzuriIsland &&
             pkg in SYSTEM_NOISE_PACKAGES &&
             isChargingOrUsbNoise(extras)
+        val persistentKind = LockscreenNowBar.classifyPersistentActivity(
+            packageName = pkg,
+            ongoing = ongoing,
+            foregroundService = foregroundService,
+            groupSummary = groupSummary,
+            showChronometer = showChronometer,
+            category = n.category,
+            isFocusIsland = isFocusIsland,
+            isPromoted = isPromoted,
+            isTsuzuriIsland = isTsuzuriIsland,
+        )
 
         val kind = when {
             isChargingSystemIsland -> {
-                if (notifCards.remove(cardId) != null) main.post { syncToView() }
+                if (notifCards.remove(cardId) != null) {
+                    cardFirstSeenAt.remove(cardId)
+                    main.post { syncToView() }
+                }
                 return
             }
-            isTimerRec -> LockscreenNowBar.CardKind.TIMER_RECORDER
-            isFocusIsland || isPromoted || isTsuzuriIsland -> LockscreenNowBar.CardKind.LIVE_ISLAND
+            persistentKind != null -> persistentKind
             isEligibleNormalNotification(sbn, n, extras, rankingMap, directImportance) -> LockscreenNowBar.CardKind.NOTIFICATION
             else -> {
-                if (notifCards.remove(cardId) != null) main.post { syncToView() }
+                if (notifCards.remove(cardId) != null) {
+                    cardFirstSeenAt.remove(cardId)
+                    main.post { syncToView() }
+                }
                 return
             }
         }
@@ -1223,9 +1235,14 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
 
         val contentIntent = n.contentIntent
+        val firstSeen = cardFirstSeenAt[cardId] ?: System.currentTimeMillis().also {
+            cardFirstSeenAt[cardId] = it
+        }
         val card = NowBarCard(
             id = cardId,
             kind = kind,
+            activityLevel = LockscreenNowBar.activityLevel(kind, pkg, n.category),
+            firstSeenAt = firstSeen,
             packageName = targetPkg,
             title = title,
             subtitle = body,
@@ -1516,6 +1533,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             removedTombstones[key] = sbn.postTime
         }
         val cardId = "notif:${sbn.key}"
+        cardFirstSeenAt.remove(cardId)
         if (notifCards.remove(cardId) != null) {
             dismissedIds.remove(cardId)
             main.post { syncToView() }
@@ -1541,6 +1559,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         for (id in notifCards.keys) {
             if (id !in liveIds && notifCards.remove(id) != null) {
                 dismissedIds.remove(id)
+                cardFirstSeenAt.remove(id)
                 changed = true
             }
         }
@@ -1644,10 +1663,18 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
                 addAll(normalNotifs)
             }
                 .filterNot { it.id in dismissedIds }
-                .sortedWith(
-                    compareByDescending<NowBarCard> { it.kind.priority }
-                        .thenByDescending { it.updatedAt },
-                )
+                .sortedWith { a, b ->
+                    LockscreenNowBar.compareCardOrder(
+                        aLevel = a.activityLevel,
+                        aFirstSeenMs = a.firstSeenAt,
+                        aUpdatedAtMs = a.updatedAt,
+                        aId = a.id,
+                        bLevel = b.activityLevel,
+                        bFirstSeenMs = b.firstSeenAt,
+                        bUpdatedAtMs = b.updatedAt,
+                        bId = b.id,
+                    )
+                }
         }
 
         val rawFocusId = pendingFocusCardId
