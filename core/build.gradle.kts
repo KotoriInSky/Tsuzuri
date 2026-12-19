@@ -20,7 +20,7 @@ tasks.test {
     useJUnitPlatform()
 }
 
-// 回放乘车录制：./gradlew :core:rideReplay -Pride=<录制文件> [-Pcity=nanjing] [-Pout=<输出>]
+// 回放乘车录制：./gradlew :core:rideReplay -Pride=<录制文件> [-Pcity=nanjing] [-Pout=<输出>] [-Pgated=true]
 tasks.register<JavaExec>("rideReplay") {
     group = "verification"
     description = "用乘车引擎回放一份乘车录制（docs/109）"
@@ -31,5 +31,6 @@ tasks.register<JavaExec>("rideReplay") {
         project.findProperty("ride")?.let { "ride=$it" },
         project.findProperty("city")?.let { "city=$it" },
         project.findProperty("out")?.let { "out=$it" },
+        project.findProperty("gated")?.let { "gated=$it" },
     )
 }
