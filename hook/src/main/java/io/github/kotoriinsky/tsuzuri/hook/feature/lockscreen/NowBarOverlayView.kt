@@ -59,12 +59,16 @@ internal enum class NowBarIconKind {
     PLAY,
     PAUSE,
     NEXT,
+    STOP,
+    HANG_UP,
+    SNOOZE,
     TEXT,
 }
 
 internal data class NowBarAction(
     val label: String,
     val iconKind: NowBarIconKind = NowBarIconKind.TEXT,
+    val longPress: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -97,6 +101,7 @@ internal data class NowBarCard(
     val chronometerCountDown: Boolean = false,
     val detailChips: List<String> = emptyList(),
     val actions: List<NowBarAction> = emptyList(),
+    val quickAction: NowBarAction? = null,
     val groupChildren: List<NowBarCard> = emptyList(),
     val onContentTap: (() -> Unit)? = null,
     val onSeekTo: ((Long) -> Unit)? = null,
@@ -229,6 +234,7 @@ internal class NowBarOverlayView(
     private val iconHost: FrameLayout
     private val iconView: ImageView
     private val badgeDot: AccentGlyphView
+    private val textCol: LinearLayout
     private val titleView: MarqueeTextView
     private val subtitleView: MarqueeTextView
     private val rightSlot: LinearLayout
@@ -238,6 +244,7 @@ internal class NowBarOverlayView(
     private val mediaNextBtn: MediaControlButtonView
     private val rightValueText: TextView
     private val stackCountPill: TextView
+    private val quickActionButton: QuickActionButtonView
     private val pillPageDots: PillPageDotsView
 
     // ── 主岛两侧活动缩略图标 ────────────────────────────────────────────
@@ -274,6 +281,12 @@ internal class NowBarOverlayView(
     private var gestureStartedInSideIcon: Int = SIDE_NONE
     private var sideIconPressCancelled: Boolean = false
     private var sideIconTargetId: String? = null
+    /** 主岛右侧快捷按钮按压 / 600ms 长按进度状态。 */
+    private var gestureStartedInQuickAction: Boolean = false
+    private var quickActionPressed: Boolean = false
+    private var quickActionTriggered: Boolean = false
+    private var quickActionPressTarget: NowBarAction? = null
+    private var quickActionPressAnimator: ValueAnimator? = null
 
     private val autoReturnRunnable = Runnable {
         if (!isAttachedToWindow || visibility != View.VISIBLE || cards.isEmpty() || fullscreenOpen) return@Runnable
@@ -436,7 +449,7 @@ internal class NowBarOverlayView(
             LinearLayout.LayoutParams(dpInt(32f), dpInt(32f)).apply { marginEnd = dpInt(9f) },
         )
 
-        val textCol = LinearLayout(context).apply {
+        textCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
         }
@@ -507,6 +520,9 @@ internal class NowBarOverlayView(
                 }
             }
         }
+        quickActionButton = QuickActionButtonView(context).apply {
+            visibility = View.GONE
+        }
         rightSlot.addView(
             rightValueText,
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
@@ -519,6 +535,12 @@ internal class NowBarOverlayView(
             stackCountPill,
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dpInt(5f)
+            },
+        )
+        rightSlot.addView(
+            quickActionButton,
+            LinearLayout.LayoutParams(dpInt(28f), dpInt(28f)).apply {
+                marginStart = dpInt(4f)
             },
         )
         contentRow.addView(
@@ -700,6 +722,7 @@ internal class NowBarOverlayView(
         if (!config.enabled || cards.isEmpty()) {
             closeFullscreenImmediate()
             main.removeCallbacks(autoReturnRunnable)
+            resetQuickActionPress()
             occupancy.reset()
             main.removeCallbacks(ticker)
             stackCard1.visibility = View.GONE
@@ -925,6 +948,7 @@ internal class NowBarOverlayView(
         mediaProgressUpdater = null
         main.removeCallbacks(longPressExpandRunnable)
         main.removeCallbacks(autoReturnRunnable)
+        resetQuickActionPress()
         leftSideIcon.cancelSwapAnimator()
         rightSideIcon.cancelSwapAnimator()
         gestureStartedInSideIcon = SIDE_NONE
@@ -1041,12 +1065,32 @@ internal class NowBarOverlayView(
                 main.removeCallbacks(longPressExpandRunnable)
                 gestureStartedInSideIcon = sideIconHitAt(ev.x, ev.y)
                 sideIconPressCancelled = false
+                gestureStartedInQuickAction = false
                 if (gestureStartedInSideIcon != SIDE_NONE) {
                     gestureStartedInCard = false
                     gestureStartedInStackPeek = false
                     notifyIslandUserInteraction()
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return false
+                }
+                if (quickActionHitAt(ev.x, ev.y)) {
+                    gestureStartedInCard = true
+                    gestureStartedInStackPeek = false
+                    gestureStartedInQuickAction = true
+                    notifyIslandUserInteraction()
+                    obtainVelocityTracker(ev)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return false
+                }
+                if (quickActionHitAt(ev.x, ev.y)) {
+                    gestureStartedInCard = true
+                    gestureStartedInStackPeek = false
+                    gestureStartedInQuickAction = true
+                    notifyIslandUserInteraction()
+                    obtainVelocityTracker(ev)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    beginQuickActionPress()
+                    return true
                 }
                 gestureStartedInCard = isInsideRect(activeCardRect, ev.x, ev.y, dp(6f))
                 gestureStartedInStackPeek = !gestureStartedInCard && isInStackPeek(ev.x, ev.y)
@@ -1087,6 +1131,10 @@ internal class NowBarOverlayView(
                 val dy = ev.rawY - downRawY
                 if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                     main.removeCallbacks(longPressExpandRunnable)
+                    if (gestureStartedInQuickAction) {
+                        resetQuickActionPress()
+                        gestureStartedInQuickAction = false
+                    }
                     draggingAxis = if (abs(dx) > abs(dy) * 1.15f) 1 else 2
                     if (draggingAxis == 1 || (draggingAxis == 2 && (dy < 0f || cards.size > 1))) {
                         parent?.requestDisallowInterceptTouchEvent(true)
@@ -1096,6 +1144,10 @@ internal class NowBarOverlayView(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 main.removeCallbacks(longPressExpandRunnable)
+                if (gestureStartedInQuickAction) {
+                    resetQuickActionPress()
+                    gestureStartedInQuickAction = false
+                }
                 if (gestureStartedInCard) {
                     pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
                 }
@@ -1183,6 +1235,7 @@ internal class NowBarOverlayView(
                 main.removeCallbacks(longPressExpandRunnable)
                 gestureStartedInSideIcon = sideIconHitAt(ev.x, ev.y)
                 sideIconPressCancelled = false
+                gestureStartedInQuickAction = false
                 if (gestureStartedInSideIcon != SIDE_NONE) {
                     gestureStartedInCard = false
                     gestureStartedInStackPeek = false
@@ -1231,6 +1284,24 @@ internal class NowBarOverlayView(
                         }
                     }
                     return true
+                }
+                if (gestureStartedInQuickAction) {
+                    if (quickActionTriggered) return true
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (draggingAxis == 0 && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        // 从按钮上开始横划 / 上滑：取消按钮，改由主岛手势接管
+                        resetQuickActionPress()
+                        gestureStartedInQuickAction = false
+                        main.removeCallbacks(longPressExpandRunnable)
+                        draggingAxis = if (abs(dx) > abs(dy) * 1.15f) 1 else 2
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    } else {
+                        if (quickActionPressed && !isInsideQuickButton(ev.x, ev.y, 0f)) {
+                            resetQuickActionPress()
+                        }
+                        return true
+                    }
                 }
                 if (!gestureStartedInCard) return gestureStartedInStackPeek
                 velocityTracker?.addMovement(ev)
@@ -1285,6 +1356,17 @@ internal class NowBarOverlayView(
                     gestureStartedInCard = false
                     gestureStartedInStackPeek = false
                     if (isTap && target != null) switchToSideIcon(side, target)
+                    return true
+                }
+
+                if (gestureStartedInQuickAction) {
+                    val wasPressed = quickActionPressed
+                    gestureStartedInQuickAction = false
+                    gestureStartedInCard = false
+                    gestureStartedInStackPeek = false
+                    draggingAxis = 0
+                    if (wasPressed) finishQuickActionPress(cancel = cancelled) else resetQuickActionPress()
+                    pillScaleSpring.animateTo(1f, MiuiSpring.PRESS_DAMPING, MiuiSpring.PRESS_RESPONSE)
                     return true
                 }
 
@@ -3036,14 +3118,15 @@ internal class NowBarOverlayView(
             }
         }
 
+        bindQuickAction(card)
+
         val hasMulti = cards.size > 1
         pillPageDots.visibility = if (hasMulti) View.VISIBLE else View.GONE
         if (hasMulti) {
             pillPageDots.setPage(activeIndex, cards.size)
         }
-        refreshPillContentMetrics(card)
-
         applyForegroundColors()
+        refreshPillContentMetrics(card)
 
         main.removeCallbacks(ticker)
         if (card.chronometerBase > 0L) {
@@ -3051,34 +3134,229 @@ internal class NowBarOverlayView(
         }
     }
 
+    /** 绑定 / 清理主岛右侧快捷按钮（敏感卡脱敏时不显示；触发逻辑由触摸层负责）。 */
+    private fun bindQuickAction(card: NowBarCard?) {
+        resetQuickActionPress()
+        val action = card?.quickAction
+        val redacted = card != null && config.privacyRedact && card.sensitive && deviceLocked
+        if (action == null || redacted) {
+            quickActionButton.visibility = View.GONE
+            quickActionButton.contentDescription = null
+            quickActionButton.setAction(null)
+            return
+        }
+        quickActionButton.visibility = View.VISIBLE
+        quickActionButton.contentDescription = action.label
+        quickActionButton.setAction(action.iconKind)
+        quickActionButton.setProgress(0f)
+    }
+
+    private fun resetQuickActionPress() {
+        val anim = quickActionPressAnimator
+        quickActionPressAnimator = null
+        anim?.cancel()
+        quickActionPressed = false
+        quickActionTriggered = false
+        quickActionPressTarget = null
+        quickActionButton.setProgress(0f)
+        quickActionButton.scaleX = 1f
+        quickActionButton.scaleY = 1f
+    }
+
+    private fun beginQuickActionPress() {
+        val action = currentCard()?.quickAction
+        if (action == null || dozeAmount > 0.35f || visibility != View.VISIBLE) {
+            quickActionPressed = false
+            gestureStartedInQuickAction = false
+            return
+        }
+        val prev = quickActionPressAnimator
+        quickActionPressAnimator = null
+        prev?.cancel()
+        quickActionPressed = true
+        quickActionTriggered = false
+        quickActionPressTarget = action
+        quickActionButton.scaleX = 0.92f
+        quickActionButton.scaleY = 0.92f
+        quickActionButton.setProgress(0f)
+        if (action.longPress) {
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 600L
+                interpolator = null
+                addUpdateListener { quickActionButton.setProgress(it.animatedValue as Float) }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (quickActionPressAnimator !== animation) return
+                        if (quickActionPressed && !quickActionTriggered && quickActionPressTarget === action) {
+                            quickActionTriggered = true
+                            quickActionButton.setProgress(1f)
+                            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            action.onClick.invoke()
+                        }
+                    }
+                })
+            }
+            quickActionPressAnimator = anim
+            anim.start()
+        }
+    }
+
+    private fun finishQuickActionPress(cancel: Boolean) {
+        val target = quickActionPressTarget
+        val wasPressed = quickActionPressed
+        val triggered = quickActionTriggered
+        resetQuickActionPress()
+        if (!cancel && wasPressed && !triggered && target != null && !target.longPress) {
+            target.onClick.invoke()
+        }
+    }
+
+    private fun isInsideQuickButton(localX: Float, localY: Float, slop: Float): Boolean {
+        if (quickActionButton.visibility != View.VISIBLE) return false
+        val w = quickActionButton.width
+        val h = quickActionButton.height
+        if (w <= 0 || h <= 0) return false
+        var x = 0f
+        var y = 0f
+        var v: View? = quickActionButton
+        while (v != null && v !== this) {
+            x += v.left + v.translationX
+            y += v.top + v.translationY
+            v = v.parent as? View
+        }
+        if (v !== this) return false
+        val cx = x + w * 0.5f
+        val cy = y + h * 0.5f
+        val r = max(w, h) * 0.5f + slop
+        val dx = localX - cx
+        val dy = localY - cy
+        return dx * dx + dy * dy <= r * r
+    }
+
+    private fun quickActionHitAt(localX: Float, localY: Float): Boolean {
+        if (dozeAmount > 0.35f) return false
+        if (currentCard()?.quickAction == null) return false
+        return isInsideQuickButton(localX, localY, dp(2f))
+    }
+
     /**
-     * 主岛右侧计数与内边距：为两侧缩略图让位变窄后隐藏「1/3」计数，并收紧左右内边距，
-     * 保证计时数字完整可见（右侧槽位不参与权重压缩，标题/副标题交给跑马灯）。
+     * 主岛内容宽度策略（1300 行式的组件细节）：优先级 图标 → 时间 → 快捷按钮 → 标题。
+     * 宽度判定走 core.solvePillContent 纯函数：
+     * - 标题列可用宽度小于 48dp 时整列隐藏，图标 / 时间 / 按钮均匀分布；
+     * - 媒体卡放不下上一首 + 播放/暂停 + 下一首时只留播放/暂停；
+     * - 让位变窄时隐藏「1/3」计数；时间槽位不参与权重压缩，保证计时数字完整。
      */
     private fun refreshPillContentMetrics(card: NowBarCard?) {
         if (card == null) return
-        if (cards.size > 1 && card.kind != LockscreenNowBar.CardKind.MEDIA && !pillNarrowed) {
-            stackCountPill.text = "${activeIndex + 1}/${cards.size}"
-            stackCountPill.visibility = View.VISIBLE
-        } else {
-            stackCountPill.visibility = View.GONE
-        }
-
-        val hasRightSlot = mediaControlsRow.visibility == View.VISIBLE ||
-            rightValueText.visibility == View.VISIBLE ||
-            stackCountPill.visibility == View.VISIBLE
-        rightSlot.visibility = if (hasRightSlot) View.VISIBLE else View.GONE
-
         val hasMulti = cards.size > 1
+        val wantsCount = hasMulti && card.kind != LockscreenNowBar.CardKind.MEDIA && !pillNarrowed
+        val timeVisible = rightValueText.visibility == View.VISIBLE
+        val quickVisible = quickActionButton.visibility == View.VISIBLE
+        val mediaVisible = card.kind == LockscreenNowBar.CardKind.MEDIA && mediaControlsRow.visibility == View.VISIBLE
         val padT = if (hasMulti) dpInt(4.5f) else dpInt(6f)
         val padB = if (hasMulti) dpInt(7.5f) else dpInt(6f)
-        val padL = if (pillNarrowed) dpInt(8f) else dpInt(10f)
-        val padR = when {
+        val prePadL = if (pillNarrowed) dpInt(8f) else dpInt(10f)
+        val prePadR = when {
             pillNarrowed -> dpInt(10f)
             card.kind == LockscreenNowBar.CardKind.MEDIA -> dpInt(10f)
             hasMulti -> dpInt(12f)
             else -> dpInt(14f)
         }
+        val iconLp = iconHost.layoutParams as LinearLayout.LayoutParams
+        val iconWidth = (iconLp.width.takeIf { it > 0 }?.toFloat() ?: dp(32f))
+        val iconMargin = (iconLp.marginEnd.takeIf { it >= 0 }?.toFloat() ?: dp(9f))
+        val timeWidth = if (timeVisible) {
+            rightValueText.paint.measureText(rightValueText.text?.toString().orEmpty())
+        } else {
+            0f
+        }
+        val pillWidth = activeCardRect.width()
+        val decision = if (pillWidth > 0f) {
+            LockscreenNowBar.solvePillContent(
+                pillWidthPx = pillWidth,
+                density = density,
+                hasIcon = true,
+                iconWidthPx = iconWidth,
+                iconEndMarginPx = iconMargin,
+                padLeftPx = prePadL.toFloat(),
+                padRightPx = prePadR.toFloat(),
+                hasTime = timeVisible,
+                timeWidthPx = timeWidth,
+                hasQuickAction = quickVisible,
+                quickActionWidthPx = if (quickVisible) dp(28f) else 0f,
+                hasStackCount = wantsCount,
+                stackCountWidthPx = dp(30f),
+                stackCountMarginPx = dp(5f),
+                isMedia = mediaVisible,
+                mediaFullWidthPx = dp(84f),
+                mediaCompactWidthPx = dp(32f),
+                rightSlotMarginStartPx = dp(6f),
+                titleMinWidthDp = LockscreenNowBar.TITLE_MIN_WIDTH_DP,
+            )
+        } else {
+            LockscreenNowBar.PillContentDecision(
+                showTitle = true,
+                showStackCount = wantsCount,
+                showQuickAction = quickVisible,
+                compactMediaControls = false,
+                evenlyDistribute = false,
+            )
+        }
+
+        if (wantsCount && decision.showStackCount) {
+            stackCountPill.text = "${activeIndex + 1}/${cards.size}"
+            stackCountPill.visibility = View.VISIBLE
+        } else {
+            stackCountPill.visibility = View.GONE
+        }
+        if (mediaVisible) {
+            mediaPrevBtn.visibility = if (decision.compactMediaControls) View.GONE else View.VISIBLE
+            mediaNextBtn.visibility = if (decision.compactMediaControls) View.GONE else View.VISIBLE
+        } else {
+            mediaPrevBtn.visibility = View.VISIBLE
+            mediaNextBtn.visibility = View.VISIBLE
+        }
+        textCol.visibility = if (decision.showTitle) View.VISIBLE else View.GONE
+
+        val hasRightSlot = mediaControlsRow.visibility == View.VISIBLE ||
+            rightValueText.visibility == View.VISIBLE ||
+            stackCountPill.visibility == View.VISIBLE ||
+            quickActionButton.visibility == View.VISIBLE
+        rightSlot.visibility = if (hasRightSlot) View.VISIBLE else View.GONE
+
+        val rightLp = rightSlot.layoutParams as LinearLayout.LayoutParams
+        val valueLp = rightValueText.layoutParams as LinearLayout.LayoutParams
+        var padL = prePadL
+        var padR = prePadR
+        if (decision.evenlyDistribute) {
+            padL = dpInt(8f)
+            padR = dpInt(8f)
+            iconLp.marginEnd = dpInt(4f)
+            rightLp.width = 0
+            rightLp.weight = 1f
+            rightLp.marginStart = 0
+            rightSlot.gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            if (rightValueText.visibility == View.VISIBLE) {
+                valueLp.width = timeWidth.roundToInt().coerceAtLeast(1)
+                valueLp.weight = 1f
+                rightValueText.gravity = Gravity.CENTER
+            } else {
+                valueLp.width = LinearLayout.LayoutParams.WRAP_CONTENT
+                valueLp.weight = 0f
+            }
+        } else {
+            iconLp.marginEnd = dpInt(9f)
+            rightLp.width = LinearLayout.LayoutParams.WRAP_CONTENT
+            rightLp.weight = 0f
+            rightLp.marginStart = dpInt(6f)
+            rightSlot.gravity = Gravity.CENTER_VERTICAL
+            valueLp.width = LinearLayout.LayoutParams.WRAP_CONTENT
+            valueLp.weight = 0f
+            rightValueText.gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        }
+        if (iconLp.marginEnd != iconMargin.toInt()) iconHost.layoutParams = iconLp
+        rightSlot.layoutParams = rightLp
+        rightValueText.layoutParams = valueLp
         if (contentRow.paddingLeft != padL ||
             contentRow.paddingTop != padT ||
             contentRow.paddingBottom != padB ||
@@ -3279,6 +3557,7 @@ internal class NowBarOverlayView(
         mediaPrevBtn.setColors(bgColor = Color.TRANSPARENT, fgColor = primaryFg)
         mediaPlayBtn.setColors(bgColor = finalBtnBg, fgColor = primaryFg)
         mediaNextBtn.setColors(bgColor = Color.TRANSPARENT, fgColor = primaryFg)
+        quickActionButton.setColors(bgColor = finalBtnBg, fgColor = primaryFg, progressColor = primaryFg)
 
         val pillBg = lerpColor(0x12000000, 0x20FFFFFF, effDark)
         stackCountPill.setTextColor(secondaryFg)
@@ -4118,6 +4397,132 @@ internal class NowBarOverlayView(
         }
     }
 
+    /** 主岛右侧 28dp 圆形快捷按钮：自绘图标 + 长按外圈进度，颜色跟随现有前景色逻辑。 */
+    private inner class QuickActionButtonView(context: Context) : View(context) {
+        private var kind: NowBarIconKind? = null
+        private var progress: Float = 0f
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.WHITE
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            color = Color.WHITE
+        }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            color = Color.WHITE
+        }
+        private val path = Path()
+
+        fun setAction(newKind: NowBarIconKind?) {
+            if (kind == newKind) return
+            kind = newKind
+            invalidate()
+        }
+
+        fun setProgress(p: Float) {
+            val clamped = p.coerceIn(0f, 1f)
+            if (abs(progress - clamped) < 0.001f) return
+            progress = clamped
+            invalidate()
+        }
+
+        fun setColors(bgColor: Int, fgColor: Int, progressColor: Int) {
+            bgPaint.color = bgColor
+            fgPaint.color = fgColor
+            strokePaint.color = fgColor
+            ringPaint.color = progressColor
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val r = min(w, h) * 0.5f
+            canvas.drawCircle(cx, cy, r, bgPaint)
+
+            val ir = min(w, h) * 0.22f
+            fgPaint.strokeWidth = ir * 0.34f
+            strokePaint.strokeWidth = ir * 0.40f
+            when (kind) {
+                NowBarIconKind.PAUSE -> {
+                    val bw = ir * 0.42f
+                    val bh = ir * 1.28f
+                    val gap = ir * 0.28f
+                    val rr = bw * 0.45f
+                    canvas.drawRoundRect(cx - gap - bw, cy - bh * 0.5f, cx - gap, cy + bh * 0.5f, rr, rr, fgPaint)
+                    canvas.drawRoundRect(cx + gap, cy - bh * 0.5f, cx + gap + bw, cy + bh * 0.5f, rr, rr, fgPaint)
+                }
+                NowBarIconKind.PLAY -> {
+                    val tri = ir * 0.78f
+                    path.reset()
+                    path.moveTo(cx - tri * 0.62f + ir * 0.10f, cy - tri * 0.85f)
+                    path.lineTo(cx + tri * 0.92f + ir * 0.10f, cy)
+                    path.lineTo(cx - tri * 0.62f + ir * 0.10f, cy + tri * 0.85f)
+                    path.close()
+                    canvas.drawPath(path, fgPaint)
+                }
+                NowBarIconKind.STOP -> {
+                    val side = ir * 1.24f
+                    val half = side * 0.5f
+                    val rr = side * 0.16f
+                    canvas.drawRoundRect(cx - half, cy - half, cx + half, cy + half, rr, rr, fgPaint)
+                }
+                NowBarIconKind.HANG_UP -> {
+                    val rr = ir * 1.08f
+                    val rect = RectF(cx - rr, cy - rr * 0.42f, cx + rr, cy + rr * 1.18f)
+                    canvas.drawArc(rect, 202f, 136f, false, strokePaint)
+                    val endY = cy + rr * 0.12f
+                    canvas.drawCircle(cx - rr * 0.90f, endY, ir * 0.20f, fgPaint)
+                    canvas.drawCircle(cx + rr * 0.90f, endY, ir * 0.20f, fgPaint)
+                }
+                NowBarIconKind.SNOOZE -> {
+                    val cr = ir * 0.92f
+                    canvas.drawCircle(cx - ir * 0.16f, cy + ir * 0.16f, cr, strokePaint)
+                    val px = cx - ir * 0.16f
+                    val py = cy + ir * 0.16f
+                    canvas.drawLine(px, py, px, py - cr * 0.56f, strokePaint)
+                    canvas.drawLine(px, py, px + cr * 0.40f, py + cr * 0.16f, strokePaint)
+                    // 右上角的两个 z 形小折线表示稍后提醒
+                    val zx = cx + ir * 0.72f
+                    val zy = cy - ir * 0.92f
+                    val zs = ir * 0.36f
+                    path.reset()
+                    path.moveTo(zx, zy)
+                    path.lineTo(zx + zs, zy)
+                    path.lineTo(zx, zy + zs)
+                    path.lineTo(zx + zs, zy + zs)
+                    canvas.drawPath(path, strokePaint)
+                    val zx2 = zx + zs * 1.05f
+                    val zy2 = zy - zs * 0.85f
+                    val zs2 = zs * 0.68f
+                    path.reset()
+                    path.moveTo(zx2, zy2)
+                    path.lineTo(zx2 + zs2, zy2)
+                    path.lineTo(zx2, zy2 + zs2)
+                    path.lineTo(zx2 + zs2, zy2 + zs2)
+                    canvas.drawPath(path, strokePaint)
+                }
+                NowBarIconKind.PREV, NowBarIconKind.NEXT, NowBarIconKind.TEXT, null -> Unit
+            }
+
+            if (progress > 0.001f) {
+                val ringStroke = dp(2f)
+                ringPaint.strokeWidth = ringStroke
+                val ringR = r - ringStroke * 0.5f - dp(0.5f)
+                val rect = RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
+                canvas.drawArc(rect, -90f, 360f * progress, false, ringPaint)
+            }
+        }
+    }
+
     private inner class MediaControlButtonView(
         context: Context,
         private var kind: NowBarIconKind,
@@ -4197,6 +4602,9 @@ internal class NowBarOverlayView(
                     glyphPath.close()
                     canvas.drawPath(glyphPath, fgPaint)
                 }
+                NowBarIconKind.STOP,
+                NowBarIconKind.HANG_UP,
+                NowBarIconKind.SNOOZE,
                 NowBarIconKind.TEXT -> Unit
             }
         }

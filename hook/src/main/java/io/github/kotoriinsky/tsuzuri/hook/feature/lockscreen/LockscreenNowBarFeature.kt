@@ -100,6 +100,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     /** 已移除通知的墓碑（key → postTime）：挡住移除后管线迟到的 shouldHide / onEntryUpdated 把卡片补回来。 */
     private val removedTombstones = ConcurrentHashMap<String, Long>()
     private val reconcileRunnable = Runnable { reconcileWithActiveNotifications() }
+    /** 按钮动作 800ms 内不重复触发（等待通知刷新，不自行猜状态）。 */
+    @Volatile private var lastActionDispatchAt = 0L
     private val dismissedIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val hiddenIslandViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
@@ -185,6 +187,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         notifListenerRef = null
         activeNotificationsSeeded = false
         focusNotificationsSeeded = false
+        lastActionDispatchAt = 0L
         cachedShortcuts = null
         fullAodActive = false
         fullAodAnimating = false
@@ -1222,7 +1225,9 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         val rightAvatarBitmap = extractNotificationLargeIcon(n, hostContext)
         val bigPictureBitmap = extractNotificationBigPicture(extras, hostContext)
 
-        val actions = extractNotificationAndFocusActions(n, extras)
+        val extractedActions = extractNotificationActions(n, extras, kind, pkg, n.category)
+        val actions = extractedActions.actions
+        val quickAction = extractedActions.quickAction
 
         val badgeText = focusPayload?.badge?.takeIf { it.isNotBlank() && it != title }?.take(10)
             ?: extras.getCharSequence("android.shortCriticalText")?.toString()?.trim()?.takeIf { it.isNotBlank() }?.take(10)
@@ -1259,6 +1264,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             chronometerBase = chronoBase,
             chronometerCountDown = chronoDown,
             actions = actions,
+            quickAction = quickAction,
             onContentTap = contentIntent?.let { pi -> { launchPendingIntentFromLockscreen(pi) } },
             updatedAt = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis(),
         )
@@ -1437,28 +1443,113 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         return null
     }
 
-    private fun extractNotificationAndFocusActions(n: Notification, extras: Bundle): List<NowBarAction> {
-        val out = ArrayList<NowBarAction>(3)
+    private data class ActionDraft(
+        val label: String,
+        val onClick: () -> Unit,
+        val quickEligible: Boolean,
+    )
+
+    private data class ExtractedActionSet(
+        val actions: List<NowBarAction>,
+        val quickAction: NowBarAction?,
+    )
+
+    /**
+     * 统一抽取通知自带按钮、超级岛按钮与 CallStyle 挂断 / 接听 / 拒绝意图。
+     *
+     * - 展开页按钮：合成通话按钮优先（挂断 / 接听 / 拒绝），其余沿用通知与焦点动作顺序；
+     * - 主岛快捷按钮：过滤掉 `isAuthenticationRequired`、带 RemoteInput、没有 `actionIntent` 的按钮后由 core 选。
+     */
+    private fun extractNotificationActions(
+        n: Notification,
+        extras: Bundle,
+        kind: LockscreenNowBar.CardKind,
+        pkg: String,
+        category: String?,
+    ): ExtractedActionSet {
+        val drafts = ArrayList<ActionDraft>(5)
         val seenLabels = HashSet<String>()
-        fun appendAction(act: Notification.Action?) {
+
+        fun appendDraft(labelRaw: String?, pi: PendingIntent?, quickEligibleHint: Boolean = true) {
+            val label = labelRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            if (!seenLabels.add(label)) return
+            val eligible = quickEligibleHint && pi != null
+            drafts += ActionDraft(
+                label = label,
+                onClick = { dispatchActionPendingIntent(pi) },
+                quickEligible = eligible,
+            )
+        }
+
+        fun appendSystemAction(act: Notification.Action?) {
             act ?: return
-            if (out.size >= 3) return
             val label = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return
             if (!seenLabels.add(label)) return
             val pi: PendingIntent? = act.actionIntent
-            out += NowBarAction(label = label, iconKind = NowBarIconKind.TEXT) {
-                runCatching { pi?.send() }
-            }
+            val noRemote = act.remoteInputs.isNullOrEmpty() && act.dataOnlyRemoteInputs.isNullOrEmpty()
+            val authRequired = runCatching { act.isAuthenticationRequired() }.getOrDefault(false)
+            drafts += ActionDraft(
+                label = label,
+                onClick = { dispatchActionPendingIntent(pi) },
+                quickEligible = pi != null && !authRequired && noRemote,
+            )
         }
-        n.actions?.forEach { appendAction(it) }
+
+        // CallStyle 的挂断 / 来电接听 / 拒绝不在 n.actions 里，需要另取 extra 并合并进展开页
+        @Suppress("DEPRECATION")
+        val hangUpIntent: PendingIntent? = extras.getParcelable(Notification.EXTRA_HANG_UP_INTENT)
+        @Suppress("DEPRECATION")
+        val answerIntent: PendingIntent? = extras.getParcelable(Notification.EXTRA_ANSWER_INTENT)
+        @Suppress("DEPRECATION")
+        val declineIntent: PendingIntent? = extras.getParcelable(Notification.EXTRA_DECLINE_INTENT)
+        val callType = extras.getInt(Notification.EXTRA_CALL_TYPE, Notification.CallStyle.CALL_TYPE_UNKNOWN)
+        val incomingCall = callType == Notification.CallStyle.CALL_TYPE_INCOMING ||
+            answerIntent != null || declineIntent != null
+        val isCall = category == LockscreenNowBar.CATEGORY_CALL || hangUpIntent != null ||
+            answerIntent != null || declineIntent != null
+        if (isCall) {
+            if (answerIntent != null) appendDraft("接听", answerIntent)
+            if (declineIntent != null) appendDraft("拒绝", declineIntent)
+            if (hangUpIntent != null) appendDraft("挂断", hangUpIntent)
+        }
+
+        n.actions?.forEach { appendSystemAction(it) }
         val focusActs = extras.getBundle("miui.focus.actions")
         if (focusActs != null) {
             for (k in focusActs.keySet().orEmpty()) {
                 @Suppress("DEPRECATION")
-                appendAction(focusActs.getParcelable(k))
+                appendSystemAction(focusActs.getParcelable(k))
             }
         }
-        return out
+
+        val quickCandidates = drafts.filter { it.quickEligible }
+        val selection = LockscreenNowBar.selectQuickAction(
+            kind = kind,
+            packageName = pkg,
+            category = category,
+            buttonLabels = quickCandidates.map { it.label },
+            incomingCall = incomingCall,
+        )
+        val quickAction = selection?.let { sel ->
+            val draft = quickCandidates.getOrNull(sel.buttonIndex) ?: return@let null
+            val iconKind = when (sel.icon) {
+                LockscreenNowBar.QuickActionIcon.PAUSE -> NowBarIconKind.PAUSE
+                LockscreenNowBar.QuickActionIcon.RESUME -> NowBarIconKind.PLAY
+                LockscreenNowBar.QuickActionIcon.STOP -> NowBarIconKind.STOP
+                LockscreenNowBar.QuickActionIcon.HANG_UP -> NowBarIconKind.HANG_UP
+                LockscreenNowBar.QuickActionIcon.SNOOZE -> NowBarIconKind.SNOOZE
+            }
+            NowBarAction(
+                label = draft.label,
+                iconKind = iconKind,
+                onClick = draft.onClick,
+                longPress = sel.longPress,
+            )
+        }
+        return ExtractedActionSet(
+            actions = drafts.take(4).map { NowBarAction(label = it.label, iconKind = NowBarIconKind.TEXT, onClick = it.onClick) },
+            quickAction = quickAction,
+        )
     }
 
     private fun isChargingOrUsbNoise(extras: Bundle): Boolean {
@@ -1565,6 +1656,23 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         }
         hookCtx?.log(Log.DEBUG, "[$TAG] 对账：系统活跃=${keys.size} 卡片=${notifCards.size} 清理=$changed")
         if (changed) main.post { syncToView() }
+    }
+
+    /**
+     * 触发通知按钮：`isActivity` 的走锁屏解锁后启动，其余沿用 `send()`；
+     * 800ms 内不重复触发；不自行猜状态，等通知刷新。
+     */
+    private fun dispatchActionPendingIntent(pi: PendingIntent?) {
+        pi ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastActionDispatchAt < 800L) return
+        lastActionDispatchAt = now
+        if (pi.isActivity) {
+            launchPendingIntentFromLockscreen(pi)
+        } else {
+            runCatching { pi.send() }
+            hookCtx?.log(Log.INFO, "[$TAG] 通知按钮动作已发送：${pi.creatorPackage}")
+        }
     }
 
     private fun launchPendingIntentFromLockscreen(pi: PendingIntent) {
