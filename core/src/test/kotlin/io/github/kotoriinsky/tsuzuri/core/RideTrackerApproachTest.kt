@@ -97,6 +97,22 @@ class RideTrackerApproachTest {
     }
 
     @Test
+    fun `已有停站检测时，别的线路或远在前方的站连报两次仍 RESET`() {
+        // 只挡远在身后的误报；换了线、漏了一大段都得能重新起算，否则站序永远停在旧线上
+        for (far in listOf("花神庙站", "诚信大道站")) {
+            val t = tracker()
+            t.onStation("雨花门站", 0, "nanjing")
+            t.onDepart(30_000)
+            assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("卡子门站", 60_000, "nanjing"))
+            t.onStop(120_000)
+            t.onDepart(150_000)
+            assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation(far, 1_200_000, "nanjing"), far)
+            assertEquals(RideTracker.Verdict.RESET, t.onStation(far, 1_300_000, "nanjing"), far)
+            assertEquals(far, t.display().current)
+        }
+    }
+
+    @Test
     fun `已有停站检测时真折返仍按 TRANSFER 重新起算`() {
         val t = tracker()
         t.onStation("宏运大道站", 0, "nanjing")

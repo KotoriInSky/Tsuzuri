@@ -68,10 +68,16 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         /** 加速度采样断档超过 3 秒就重置走路判定（加速度采样 21–102 ms）。 */
         val maxAccelGapMs: Long = 3_000L,
         /**
-         * 平坦段起点距上一次被接受的发车（DEPART 的事件时间）不足这么久的不算停站。
+         * 平坦段起点距上一次被接受的发车（DEPART 的事件时间）不足这么久的，要平满 [earlyFlatDwellMs] 才算停站。
          * 依据 12-19 122542：三次隧道误判里的 230493、230809 距发车仅 16 秒；真停站 ≥36 秒。
          */
         val minStopAfterDepartMs: Long = 30_000L,
+        /**
+         * 刚发车就变平时要平满多久。站间隧道可能全程是平的，气压分不清「在开」和「到站」：
+         * 12-19 122542 明发广场发车后 9 秒就变平，一直平到出站共 127 秒；隧道误判最长只平 45 秒。
+         * 取 90 秒是为了晚报而不早报（那次 48 秒时列车还在隧道里）。
+         */
+        val earlyFlatDwellMs: Long = 90_000L,
         /**
          * 平坦段所在行驶段的比值 ratio =（平坦段起始 20 秒中位数 − 行驶最低值）/ 行驶极差；
          * 低于此值视为停在气压低谷，不按 25 秒判停，要平满 [lowRunDwellMs]。
@@ -308,22 +314,24 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                     }
                 } else if (flat && flatSince >= 0) {
                     val sinceDepart = if (lastDepartAt >= 0) flatSince - lastDepartAt else Long.MAX_VALUE
-                    if (sinceDepart >= cfg.minStopAfterDepartMs) {
-                        val span = flatRunMax - flatRunMin
-                        val level = medianOfFlatLevels()
-                        val ratio = if (span < cfg.minRunRangeHpa) 1.0 else (level - flatRunMin) / span
-                        val need = if (ratio < cfg.lowRunRatio) cfg.lowRunDwellMs else cfg.minDwellMs
-                        if (ts - flatSince >= need) {
-                            state = State.STOPPED
-                            platform = false
-                            stopQuietSince = flatSince
-                            runActive = false
-                            stopLevel = level
-                            platformShiftSince = -1L
-                            platformEpisodeSince = -1L
-                            platformPeakRange = 0.0
-                            return StopDetector.Event(StopDetector.Kind.STOP, flatSince, ts)
-                        }
+                    val span = flatRunMax - flatRunMin
+                    val level = medianOfFlatLevels()
+                    val ratio = if (span < cfg.minRunRangeHpa) 1.0 else (level - flatRunMin) / span
+                    val need = when {
+                        sinceDepart < cfg.minStopAfterDepartMs -> cfg.earlyFlatDwellMs
+                        ratio < cfg.lowRunRatio -> cfg.lowRunDwellMs
+                        else -> cfg.minDwellMs
+                    }
+                    if (ts - flatSince >= need) {
+                        state = State.STOPPED
+                        platform = false
+                        stopQuietSince = flatSince
+                        runActive = false
+                        stopLevel = level
+                        platformShiftSince = -1L
+                        platformEpisodeSince = -1L
+                        platformPeakRange = 0.0
+                        return StopDetector.Event(StopDetector.Kind.STOP, flatSince, ts)
                     }
                 }
             }

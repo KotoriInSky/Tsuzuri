@@ -357,7 +357,11 @@ class RideTracker(
         if (pendingCount >= cfg.pendingRepeat || (pendingCount > 1 && t - pendingFirst >= cfg.pendingMs)) {
             // 已有停站检测、方向已确认、同一站又远在身后（超过 maxSkip 站）：小爱误报（12-19 122542
             // 两次报 5 站外的大明路），不能把整趟站序清掉重算。真换向 / 换线走 transfer 或 followPending。
-            if (detectorSeen && directionConfirmed() && behindDistance(key) > cfg.maxSkip) return why
+            if (detectorSeen && directionConfirmed()) {
+                // 只拦「远在身后」；别的线路上的站、远在前方的站（换线 / 漏了一大段）仍要能重新起算
+                val behind = behindDistance(key)
+                if (behind != null && behind > cfg.maxSkip) return why
+            }
             start(name, t, city)
             return Verdict.RESET
         }
@@ -371,17 +375,18 @@ class RideTracker(
         return headings.size == 1 && (confirmedCount >= 2 || isOneWay())
     }
 
-    /** 该站在当前确认位置之前第几站；不在身后（或不是候选序列上的站）返回 Int.MAX_VALUE。 */
-    private fun behindDistance(key: String): Int {
-        if (key.isEmpty()) return Int.MAX_VALUE
-        var best = Int.MAX_VALUE
+    /** 该站在当前确认位置之前第几站；不在身后（或不是候选序列上的站）返回 null。 */
+    private fun behindDistance(key: String): Int? {
+        if (key.isEmpty()) return null
+        var best: Int? = null
         for (c in cands) {
             val seq = routes.sequences[c.seq]
-            val limit = if (seq.loop) seq.stops.size - 1 else c.confirmed
+            // 环线往回数总能绕到任何一站，只算离得更近的那半圈
+            val limit = if (seq.loop) seq.stops.size / 2 else c.confirmed
             var d = 1
             while (d <= limit) {
                 if (seq.at(c.confirmed - d)?.key == key) {
-                    if (d < best) best = d
+                    best = minOf(best ?: d, d)
                     break
                 }
                 d++

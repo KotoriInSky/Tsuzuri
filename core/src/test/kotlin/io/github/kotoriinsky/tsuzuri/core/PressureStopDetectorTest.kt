@@ -292,6 +292,31 @@ class PressureStopDetectorTest {
     }
 
     @Test
+    fun `刚发车就一路平到下一站：平满 90 秒才判停，不漏也不早报`() {
+        val rig = Rig()
+        val high = flatAt(base + 1.4f)
+        rig.run(380_000, pressure = { t ->
+            when {
+                t < 100_000 -> movingEndsHigh(t)
+                t < 160_000 -> high(t)
+                t < 172_000 -> movingEndsHigh(t)      // 只在出站时波动 12 秒
+                t < 310_000 -> high(t)                // 隧道全程平，到站后继续平
+                else -> movingEndsHigh(t)
+            }
+        }, walking = { false })
+        assertEquals(
+            listOf(
+                StopDetector.Kind.DEPART, StopDetector.Kind.STOP, StopDetector.Kind.DEPART,
+                StopDetector.Kind.STOP, StopDetector.Kind.DEPART,
+            ),
+            rig.events.map { it.kind },
+            eventsString(rig.events),
+        )
+        val late = rig.events[3]
+        assertTrue(late.detectedAt - late.t in 90_000L..91_000L, "${late.detectedAt - late.t}")
+    }
+
+    @Test
     fun `行驶极差很小：比值兜底不除零也不误拒`() {
         // 只看极差兜底：把发车后 30 秒门槛关掉，构造发车后气压几乎不变、10 秒窗仍因旧的波动不平
         val rig = Rig(PressureStopDetector.Config(minStopAfterDepartMs = 0L))
