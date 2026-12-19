@@ -10,9 +10,18 @@ import java.io.File
  */
 object RideReplay {
 
+    private const val OWN_FENCE_TOPIC = "metro_qr_code"
+
     data class Result(val outputs: List<RideEngine.Output>, val text: String)
 
-    fun run(lines: Sequence<String>, routes: MetroRoutes, city: String = "", engine: RideEngine = RideEngine(routes)): Result {
+    /** @param gated 按真机的取舍走：小爱报站太密先压着，到点再依次重送；有新报站被接受则压着的作废。 */
+    fun run(
+        lines: Sequence<String>,
+        routes: MetroRoutes,
+        city: String = "",
+        engine: RideEngine = RideEngine(routes),
+        gated: Boolean = false,
+    ): Result {
         val out = ArrayList<RideEngine.Output>()
         val sb = StringBuilder()
         var wall0 = 0L
@@ -31,6 +40,20 @@ object RideReplay {
             sb.append(clock(o.t)).append("  ").append(o.kind.padEnd(8)).append(o.detail.padEnd(40))
                 .append("→ ").append(o.display.text()).append('\n')
         }
+        val held = ArrayList<Pair<String, String>>()
+        var releaseAt = Long.MAX_VALUE
+        fun station(t: Long, st: String, c: String, src: String, gate: Boolean) {
+            val o = engine.onStation(t, st, c, src, gate)
+            when (o.verdict) {
+                RideTracker.Verdict.DEFER -> {
+                    held += st to c
+                    releaseAt = maxOf(t, engine.tracker.deferUntil) + 300L
+                }
+                RideTracker.Verdict.SAME, RideTracker.Verdict.REJECT_ORDER, RideTracker.Verdict.REJECT_SPEED -> Unit
+                else -> { held.clear(); releaseAt = Long.MAX_VALUE }
+            }
+            emit(o)
+        }
         for (raw in lines) {
             val line = raw.trimEnd()
             if (line.startsWith("#")) {
@@ -48,6 +71,13 @@ object RideReplay {
             val f = line.split(',')
             if (f.size < 2) continue
             val t = f[1].toLongOrNull() ?: continue
+            if (t >= releaseAt) {
+                val batch = held.toList()
+                held.clear()
+                val at = releaseAt
+                releaseAt = Long.MAX_VALUE
+                for ((st, c) in batch) station(at, st, c, "released", false)
+            }
             when (f[0]) {
                 "A" -> if (f.size >= 5) {
                     val o = engine.onAccel(t, f[2].toFloat(), f[3].toFloat(), f[4].toFloat())
@@ -63,7 +93,11 @@ object RideReplay {
                     when {
                         kind == "metro_in" -> {
                             val st = fields["station"].orEmpty()
-                            if (st.isNotEmpty()) emit(engine.onStation(t, st, fields["city"] ?: city, fields["sender"].orEmpty()))
+                            // 自家围栏的 topic 没有小爱的动作后缀，真机上不压
+                            val aicr = fields["topic"].orEmpty() != OWN_FENCE_TOPIC
+                            if (st.isNotEmpty()) {
+                                station(t, st, fields["city"] ?: city, fields["sender"].orEmpty(), gated && aicr && engine.tracker.active)
+                            }
                         }
                         kind == "geo_send" && fields["active"] == "true" -> {
                             // 我们自己的围栏发给 SystemUI 的，SystemUI 收到后也会作为 metro_in 再记一次；这里只留痕不喂引擎
@@ -71,6 +105,10 @@ object RideReplay {
                         }
                         kind == "engine" -> {
                             sb.append(clock(t)).append("  [真机]   ").append(fields["detail"].orEmpty().padEnd(40))
+                                .append("→ ").append(fields["show"].orEmpty()).append('\n')
+                        }
+                        kind == "live" -> {
+                            sb.append(clock(t)).append("  [岛]     ").append(fields["kind"].orEmpty().padEnd(40))
                                 .append("→ ").append(fields["show"].orEmpty()).append('\n')
                         }
                         kind == "metro_drop" || kind == "anchor" || kind == "start" || kind == "stop" -> {
@@ -90,7 +128,7 @@ object RideReplay {
         val ride = opts["ride"] ?: error("缺少 ride=<录制文件>")
         val seqs = opts["seqs"] ?: "app/src/main/assets/transit/metro_sequences.json"
         val routes = MetroRoutes.parseJson(File(seqs).readText(Charsets.UTF_8))
-        val res = File(ride).bufferedReader(Charsets.UTF_8).useLines { run(it, routes, opts["city"].orEmpty()).text }
+        val res = File(ride).bufferedReader(Charsets.UTF_8).useLines { run(it, routes, opts["city"].orEmpty(), gated = opts["gated"] == "true").text }
         val outPath = opts["out"]
         if (outPath.isNullOrEmpty()) {
             System.out.write(res.toByteArray(Charsets.UTF_8))

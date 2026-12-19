@@ -122,6 +122,15 @@ class RideTracker(
 
     val active: Boolean get() = current.isNotEmpty()
 
+    /** 收到过停站 / 开动事件：显示可以区分「快到 / 到站 / 下一站」。 */
+    val detecting: Boolean get() = detectorSeen
+
+    /** 行驶中报到了前方站、还没停稳。 */
+    val awaitingStop: Boolean get() = awaitingStopReport && !atStation
+
+    /** 候选序列所属的线路名（方向未定时可能不止一条）。 */
+    fun currentLines(): Set<String> = cands.mapTo(LinkedHashSet()) { routes.sequences[it.seq].line }
+
     /** 最近一次被接受的报站是否落在推算位置前方（「前方站」报站，说明人已在车上）。 */
     var lastStationAhead: Boolean = false
         private set

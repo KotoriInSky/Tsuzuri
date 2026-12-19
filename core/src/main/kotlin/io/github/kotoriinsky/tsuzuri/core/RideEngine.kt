@@ -19,6 +19,8 @@ class RideEngine(
         val kind: String,
         val detail: String,
         val display: RideTracker.Display,
+        /** 报站的取舍结果；停站 / 开动为 null。 */
+        val verdict: RideTracker.Verdict? = null,
     ) {
         fun fields(): Map<String, String> = linkedMapOf(
             "detail" to detail,
@@ -62,8 +64,17 @@ class RideEngine(
             pressureSeen = true
             detector.reset()
         }
-        val e = pressureDetector.feedPressure(t, hpa) ?: return null
-        return handle(e)
+        val wasOff = pressureDetector.leftTrain
+        val e = pressureDetector.feedPressure(t, hpa)
+        if (e != null) return handle(e)
+        // 报了「快到 Y」之后人下车就走：检测器不报停站，但人就在 Y
+        if (!wasOff && pressureDetector.leftTrain && tracker.awaitingStop) return arrivedOnFoot(t)
+        return null
+    }
+
+    private fun arrivedOnFoot(t: Long): Output {
+        val at = tracker.onStop(t)
+        return Output(t, "stop", "at=$t walked=${at.orEmpty()}", tracker.display())
     }
 
     private fun handle(e: StopDetector.Event): Output? = when (e.kind) {
@@ -77,10 +88,19 @@ class RideEngine(
         }
     }
 
-    fun onStation(t: Long, station: String, city: String = "", source: String = ""): Output {
-        val v = tracker.onStation(station, t, city)
-        // 站台模式中收到前方站报站：人已经在车上，退出站台发车的严格口径
-        if (pressureDetector.platformMode && tracker.lastStationAhead) pressureDetector.exitPlatform()
-        return Output(t, "station", "${v.name} $station${if (source.isEmpty()) "" else " src=$source"}", tracker.display())
+    /** @param gated 见 [RideTracker.onStation]。 */
+    fun onStation(t: Long, station: String, city: String = "", source: String = "", gated: Boolean = false): Output {
+        val v = tracker.onStation(station, t, city, gated)
+        if (v == RideTracker.Verdict.START) pressureDetector.assumeOnPlatform()
+        if (pressureDetector.platformMode && tracker.lastStationAhead) {
+            if (pressureDetector.leftTrain && tracker.awaitingStop) {
+                // 已经下车走了一阵才报到这站：报站晚了，人就在这站，不是又上了车
+                tracker.onStop(t)
+            } else {
+                // 站台等车时报到前方站：人已经在车上，退出站台发车的严格口径
+                pressureDetector.exitPlatform()
+            }
+        }
+        return Output(t, "station", "${v.name} $station${if (source.isEmpty()) "" else " src=$source"}", tracker.display(), v)
     }
 }

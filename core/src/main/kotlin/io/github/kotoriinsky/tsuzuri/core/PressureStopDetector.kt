@@ -58,6 +58,8 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         val platformDepartDurationMs: Long = 8_000L,
         /** 净偏离回到此值以内视为回到站台基准，重新累计波动幅度与时长。 */
         val platformNearBaselineHpa: Double = 0.3,
+        /** 站台模式下又平满这么久就把当前气压当新基准：上下楼换站台后旧基准差好几百帕斯卡，邻车一过就会误判发车。 */
+        val platformRebaseMs: Long = 10_000L,
         /** 走路判定：加速度模长 [walkWindowMs] 窗口内标准差 ≥ [walkStd]（与旧 StopDetector 同口径）。 */
         val walkWindowMs: Long = 2_000L,
         val walkStd: Double = 0.9,
@@ -121,6 +123,8 @@ class PressureStopDetector(private val cfg: Config = Config()) {
     private var flatSince = -1L
     private var activeSince = -1L
     private var platform = false
+    /** 站台模式是从「行驶中」静默进入的：车停了、人已经下来走路，但没报过停站。 */
+    private var platformAfterRun = false
     private var stopQuietSince = -1L
 
     // 上一次被接受的 DEPART 时间（事件时间，即气压开始不乱的时候）与之后行驶段的气压极值
@@ -156,6 +160,21 @@ class PressureStopDetector(private val cfg: Config = Config()) {
     /** 当前是否处于站台 / 换乘模式（调试 / 测试用）。 */
     val platformMode: Boolean get() = platform
 
+    /** 站台模式且上一次停站没报出来（下车就走，走满 30 秒静默进入）。 */
+    val leftTrain: Boolean get() = platform && platformAfterRun
+
+    /**
+     * 刚开始检测时人多半还在进站：下楼、扶梯的气压变化也是「连续波动」，按站台口径判发车，
+     * 免得还没上车就当成开了、在站台一等又当成到了下一站。已经有状态时不改。
+     */
+    fun assumeOnPlatform() {
+        if (state != State.IDLE) return
+        state = State.STOPPED
+        platform = true
+        platformAfterRun = false
+        stopLevel = Double.NaN
+    }
+
     fun reset() {
         smoothHead = 0; smoothSize = 0
         rawCount = 0
@@ -163,7 +182,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         lastPressureT = -1L
         state = State.IDLE
         flatSince = -1L; activeSince = -1L
-        platform = false; stopQuietSince = -1L
+        platform = false; platformAfterRun = false; stopQuietSince = -1L
         lastDepartAt = -1L; runMin = 0.0; runMax = 0.0; runActive = false
         flatLevelCount = 0; flatRunMin = 0.0; flatRunMax = 0.0
         stopLevel = 0.0; platformShiftSince = -1L; platformEpisodeSince = -1L; platformPeakRange = 0.0
@@ -305,6 +324,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                     if (ts - start >= cfg.platformWalkMs) {
                         state = State.STOPPED
                         platform = true
+                        platformAfterRun = true
                         stopQuietSince = flatSince
                         runActive = false
                         stopLevel = med
@@ -367,6 +387,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
 
     /** 站台模式的「净偏离 + 大幅波动 + 时长」判据：幅度与时长一起看，不是只看持续 25 秒。 */
     private fun updatePlatformDeparture(med: Double, range: Double, ts: Long) {
+        if (stopLevel.isNaN() || flatSince >= 0 && ts - flatSince >= cfg.platformRebaseMs) stopLevel = med
         val dev = kotlin.math.abs(med - stopLevel)
         if (dev < cfg.platformNearBaselineHpa) {
             platformPeakRange = 0.0
@@ -416,6 +437,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         val start = if (stopQuietSince >= 0) maxOf(walkRunStart, stopQuietSince) else walkRunStart
         if (t - start >= cfg.platformWalkMs) {
             platform = true
+            platformAfterRun = false
             platformShiftSince = -1L
             platformEpisodeSince = -1L
             platformPeakRange = 0.0
