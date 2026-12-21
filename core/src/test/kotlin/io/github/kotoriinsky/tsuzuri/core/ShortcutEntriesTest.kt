@@ -463,4 +463,68 @@ class ShortcutEntriesTest {
             ),
         )
     }
+
+    // ── 活动项（`activity:<pkg>/<cls>`）────────────────────────────────────
+
+    @Test
+    fun activityItemIsItsOwnKindWithCleanPackageAndActivityName() {
+        val raw = "activity:io.github.kotoriinsky.shiori/io.github.kotoriinsky.shiori.android.QuickScanActivity"
+        val item = ShortcutEntries.parse(raw)
+        assertEquals(ShortcutEntries.Kind.ACTIVITY, item.kind)
+        // 包名必须剥掉 `activity:` 前缀，否则 FanTargets 会把宿主当成未安装应用并丢弃
+        assertEquals("io.github.kotoriinsky.shiori", item.pkg)
+        assertEquals(null, item.id)
+        assertEquals("io.github.kotoriinsky.shiori.android.QuickScanActivity", item.activityName)
+        assertEquals(raw, item.raw)
+    }
+
+    @Test
+    fun activityPrefixIsCaseInsensitiveAndSupportsLeadingDotShorthand() {
+        val upper = "ACTIVITY:com.coolapk.market/.view.main.MainActivity"
+        val item = ShortcutEntries.parse(upper)
+        assertEquals(ShortcutEntries.Kind.ACTIVITY, item.kind)
+        assertEquals("com.coolapk.market", item.pkg)
+        assertEquals(".view.main.MainActivity", item.activityName)
+        assertEquals(null, item.id)
+        assertEquals(upper, item.raw)
+    }
+
+    @Test
+    fun malformedActivityItemKeepsActivityKindWithNullActivityName() {
+        val empty = ShortcutEntries.parse("activity:")
+        assertEquals(ShortcutEntries.Kind.ACTIVITY, empty.kind)
+        assertEquals("", empty.pkg)
+        assertEquals(null, empty.activityName)
+        assertEquals(null, empty.id)
+
+        val badCls = ShortcutEntries.parse("activity:com.foo/not_a_class")
+        assertEquals(ShortcutEntries.Kind.ACTIVITY, badCls.kind)
+        assertEquals("com.foo", badCls.pkg)
+        assertEquals(null, badCls.activityName)
+    }
+
+    @Test
+    fun activityPrefixOnlyMatchesStartAndLeavesShortcutsAndBareActivitiesUntouched() {
+        // 快捷方式 id 里含 `activity:` 不算活动项
+        val sc = ShortcutEntries.parse("com.foo/activity:bar")
+        assertEquals(ShortcutEntries.Kind.SHORTCUT, sc.kind)
+        assertEquals("com.foo", sc.pkg)
+        assertEquals("activity:bar", sc.id)
+        assertEquals(null, sc.activityName)
+
+        // 裸活动名仍保持 SHORTCUT（走启动侧自动识别，向后兼容）
+        val bare = ShortcutEntries.parse("com.foo/com.foo.MainActivity")
+        assertEquals(ShortcutEntries.Kind.SHORTCUT, bare.kind)
+        assertEquals("com.foo", bare.pkg)
+        assertEquals("com.foo.MainActivity", bare.id)
+    }
+
+    @Test
+    fun packageOfStripsActivityPrefix() {
+        assertEquals(
+            "io.github.kotoriinsky.shiori",
+            ShortcutEntries.packageOf("activity:io.github.kotoriinsky.shiori/io.github.kotoriinsky.shiori.android.QuickScanActivity"),
+        )
+        assertEquals("", ShortcutEntries.packageOf("activity:"))
+    }
 }

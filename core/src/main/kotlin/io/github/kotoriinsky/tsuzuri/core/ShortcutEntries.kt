@@ -103,6 +103,9 @@ object ShortcutEntries {
         /** `intent:...#Intent;...;end` = 由 `ACTION_CREATE_SHORTCUT` 回调创建的快捷方式 Intent。 */
         INTENT,
 
+        /** `activity:<pkg>/<cls>` = 用户显式声明的活动页面（见 [ActivityTargets]）。 */
+        ACTIVITY,
+
         /** 拆不出合法语义（空串、`/id`、`包名/`）。**唯一该丢的一类**。 */
         INVALID,
     }
@@ -161,6 +164,11 @@ object ShortcutEntries {
          * hook 侧必须在启动前再过一次校验（配置可能被手改过），见 `FanLinks.launch`。
          */
         val linkUri: String? = null,
+        /**
+         * 非空 = 格式合法的显式活动项（[Kind.ACTIVITY]），取值是规范化后的活动类名（如 `.MainActivity` 或全限定名）。
+         * 格式非法时为 `null`（仍保留 [Kind.ACTIVITY]，由启动侧给出具体格式错误提示，不静默丢弃）。
+         */
+        val activityName: String? = null,
     )
 
     /**
@@ -191,6 +199,20 @@ object ShortcutEntries {
         // ② 老式快捷方式 Intent（含 `/` 的 component=... 不能被误拆成 SHORTCUT）
         if (IntentTargets.isIntent(raw)) {
             return Item(raw, IntentTargets.packageOf(raw).orEmpty(), null, Kind.INTENT, IntentTargets.intentUriOf(raw))
+        }
+        // ③ 显式活动项（`activity:<pkg>/<cls>`，必须在按 `/` 拆之前剥离前缀，
+        // 否则 pkg 会带上 `activity:` 前缀并被误判为「宿主包已卸载」而丢弃）
+        if (ActivityTargets.isActivity(raw)) {
+            return when (val parsed = ActivityTargets.parse(raw)) {
+                is ActivityTargets.Result.Ok ->
+                    Item(raw, parsed.packageName, null, Kind.ACTIVITY, activityName = parsed.activityName)
+                is ActivityTargets.Result.Rejected -> {
+                    val body = ActivityTargets.targetOf(raw)
+                    val sep = body.indexOf(SEP)
+                    val pkg = if (sep > 0) body.substring(0, sep) else ""
+                    Item(raw, pkg, null, Kind.ACTIVITY)
+                }
+            }
         }
         val i = raw.indexOf(SEP)
         if (i < 0) {

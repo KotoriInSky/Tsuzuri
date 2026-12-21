@@ -560,6 +560,7 @@ internal object FanShortcuts {
     ): Int {
         if (target.isIntent) return FanIntents.launch(hook, context, target)
         if (target.isLink) return FanLinks.launch(hook, context, target)
+        if (target.isActivity) return launchExplicitActivity(hook, context, target, allowRoot, exact)
 
         val id = target.shortcutId
         if (id == null) return SystemUiEnv.launchInSmallWindow(hook, context, target.packageName)
@@ -688,7 +689,7 @@ internal object FanShortcuts {
         }
 
         if (activity is ActivityTargets.Result.Ok) {
-            val level = launchActivity(hook, context, activity.packageName, activity.activityName, allowRoot)
+            val level = launchActivity(hook, context, activity.packageName, activity.activityName, allowRoot, exact)
             if (level != LEVEL_FAILED) return level
             // 活动也起不来：**不再往下退化**。用户填的是一个具体页面，
             // 「打开应用首页」不是他要的东西 —— 那正是这次要修的 bug 本身。
@@ -741,6 +742,47 @@ internal object FanShortcuts {
     }
 
     /**
+     * 显式活动项（`activity:<pkg>/<cls>`）的直达启动：不经过 `LauncherApps.startShortcut`，
+     * 也不在失败时退化为打开宿主应用首页。
+     */
+    private fun launchExplicitActivity(
+        hook: HookContext,
+        context: Context,
+        target: FanTarget,
+        allowRoot: Boolean,
+        exact: ExactPlacement?,
+    ): Int = when (val activity = ActivityTargets.parse(target.key)) {
+        is ActivityTargets.Result.Ok -> {
+            val level = launchActivity(hook, context, activity.packageName, activity.activityName, allowRoot, exact)
+            if (level != LEVEL_FAILED) {
+                level
+            } else {
+                hook.log(
+                    Log.WARN,
+                    "活动项 \"${target.key}\" 启动失败，不再退化为「启动应用本身」" +
+                        "（打开首页不是用户要的那个页面）。请核对活动全名是否写对、" +
+                        "或者该活动是否需要参数",
+                )
+                ActivityRootLauncher.notice(
+                    hook,
+                    context,
+                    "打不开这个页面（详见模块日志）—— 可能活动名写错了，或该页面不允许被外部打开",
+                )
+                LEVEL_FAILED
+            }
+        }
+
+        is ActivityTargets.Result.Rejected -> {
+            hook.log(
+                Log.WARN,
+                "活动项 \"${target.key}\" 格式不合法（" + describeRejection(activity.reason) + "）",
+            )
+            ActivityRootLauncher.notice(hook, context, "活动项格式不对：" + describeRejection(activity.reason))
+            LEVEL_FAILED
+        }
+    }
+
+    /**
      * 按**活动**启动（`setClassName` 到具体页面）。**只在 [launch] 判定「这不是快捷方式」后调。**
      *
      * 三级降级，与链接那条路（[FanLinks.launch] 的 6/7/8）同构：MIUI 私有小窗选项 →
@@ -761,9 +803,12 @@ internal object FanShortcuts {
         pkg: String,
         activity: String,
         allowRoot: Boolean,
+        exact: ExactPlacement? = null,
     ): Int {
         // 第 9 级：MIUI 私有小窗选项
-        val miui = miuiOptions(context, pkg)?.also { SystemUiEnv.forceLaunchNewTask(hook, it) }
+        val miui = miuiOptions(context, pkg)
+            ?.also { SystemUiEnv.forceLaunchNewTask(hook, it) }
+            ?.also { place(hook, context, it, exact) }
         if (miui != null) {
             val r = tryStartActivity(hook, context, pkg, activity, miui, LEVEL_ACTIVITY_FREEFORM)
             if (r is Attempt.Ok) return r.level
@@ -871,8 +916,9 @@ internal object FanShortcuts {
         options: ActivityOptions?,
         level: Int,
     ): Attempt = try {
+        val resolved = if (activity.startsWith(".")) pkg + activity else activity
         val intent = Intent()
-            .setClassName(pkg, activity)
+            .setClassName(pkg, resolved)
             // SystemUI 没有 task 归属，不加这个标志会抛 AndroidRuntimeException
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (options == null) {

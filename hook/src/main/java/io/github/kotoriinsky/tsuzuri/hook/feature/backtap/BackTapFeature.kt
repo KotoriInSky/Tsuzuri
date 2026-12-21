@@ -274,7 +274,7 @@ internal object BackTapFeature : Feature(Catalog.require(Catalog.BACK_TAP)) {
                     ctx.log(Log.WARN, "[$TAG] 找不到应用启动入口：${entry.pkg}")
                 }
             }
-            ShortcutEntries.Kind.LINK, ShortcutEntries.Kind.INTENT, ShortcutEntries.Kind.INVALID -> Unit
+            ShortcutEntries.Kind.LINK, ShortcutEntries.Kind.INTENT, ShortcutEntries.Kind.ACTIVITY, ShortcutEntries.Kind.INVALID -> Unit
         }
     }
 

@@ -1,12 +1,14 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow
 
 import android.app.usage.UsageStatsManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
 import android.graphics.drawable.Drawable
 import android.util.Log
+import io.github.kotoriinsky.tsuzuri.core.ActivityTargets
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.IntentTargets
 import io.github.kotoriinsky.tsuzuri.core.Keys
@@ -48,17 +50,18 @@ internal data class FanTarget(
     val linkUri: String? = null,
     /** 非空 = 老式快捷方式（`ACTION_CREATE_SHORTCUT`）Intent URI，启动走 [FanIntents.launch]。 */
     val intentUri: String? = null,
+    /** 非空 = 显式活动项（`activity:<pkg>/<cls>`）的活动类名，启动直接走活动链。 */
+    val activityName: String? = null,
     /**
-     * 配置里的稳定键，**只有链接项需要显式给**。
+     * 配置里的稳定键，**链接 / Intent / 显式活动项需要显式给**。
      *
-     * 应用/快捷方式的键可以由 [packageName] / [shortcutId] 推出来，而链接项的键是
-     * 他当初被写进清单的那**整串**（`link:weixin://scanqrcode`）—— 它既不是包名也不是 id，
-     * 推不出来。这个键同时是**单项图标覆盖的键**：用户给某一条链接单独换的图标就存在
-     * 这一个键上（[Pool.linkIcon]），所以它必须与设置界面里那一行的键逐字相同。
+     * 应用/快捷方式的键可以由 [packageName] / [shortcutId] 推出来，而链接项与显式活动项的键是
+     * 它当初被写进清单的那**整串**（如 `link:weixin://scanqrcode`、`activity:pkg/cls`）。
+     * 这个键同时是**单项图标覆盖的键**，必须与设置界面里那一行的键逐字相同。
      */
     val rawKey: String? = null,
 ) {
-    /** 配置里的稳定键：应用是 `包名`，快捷方式是 `包名/快捷方式id`，链接是整串清单项。 */
+    /** 配置里的稳定键：应用是 `包名`，快捷方式是 `包名/快捷方式id`，链接/Intent/显式活动是整串清单项。 */
     val key: String
         get() = rawKey
             ?: shortcutId?.let { FanTargets.shortcutKey(packageName, it) }
@@ -71,6 +74,9 @@ internal data class FanTarget(
 
     /** 是老式快捷方式 Intent 项吗。 */
     val isIntent: Boolean get() = intentUri != null
+
+    /** 是显式活动项（`activity:`）吗。 */
+    val isActivity: Boolean get() = activityName != null || ActivityTargets.isActivity(key)
 }
 
 /**
@@ -339,6 +345,9 @@ internal object FanTargets {
          */
         private val linkIconCache = HashMap<String, Drawable?>()
 
+        /** 显式活动项图标的缓存（键 = 清单项原样，即 `activity:…` 整串）。 */
+        private val activityIconCache = HashMap<String, Drawable?>()
+
         /**
          * 链接项的**宿主包名**缓存（键 = 清单项原样）。
          *
@@ -556,6 +565,7 @@ internal object FanTargets {
                 iconCache.clear()
                 shortcutIconCache.clear()
                 linkIconCache.clear()
+                activityIconCache.clear()
             }
         }
 
@@ -572,6 +582,7 @@ internal object FanTargets {
                 iconCache.clear()
                 shortcutIconCache.clear()
                 linkIconCache.clear()
+                activityIconCache.clear()
             }
         }
 
@@ -589,7 +600,7 @@ internal object FanTargets {
             listSource = label(decide(configuredAppsMode()), padded = 0)
         }
 
-        /** 清单里的一项：应用（[shortcutId] 与 [linkUri] 都为 null）、快捷方式、或链接。 */
+        /** 清单里的一项：应用、快捷方式、链接、Intent 或显式活动。 */
         private class Entry(
             val key: String,
             val pkg: String,
@@ -598,6 +609,10 @@ internal object FanTargets {
             val linkUri: String? = null,
             /** 非空 = 老式快捷方式 Intent URI。 */
             val intentUri: String? = null,
+            /** 非空 = 显式活动项的活动类名。 */
+            val activityName: String? = null,
+            /** true = 显式活动项（含格式非法但仍保留显示的情形）。 */
+            val isActivity: Boolean = false,
         )
 
         /** 一次「用谁的清单」的判定结果。build 与 compose 都要用，所以抽出来只写一遍。 */
@@ -644,6 +659,10 @@ internal object FanTargets {
              * 「扇子里那个图标为什么点了没反应」不必先点一次就能从合成日志里查到。
              */
             val keptBadLinks: Int,
+            /** 保留的显式活动项条数（`activity:` 前缀）。 */
+            val keptActivities: Int,
+            /** [keptActivities] 里格式未通过校验的条数（仍显示，点击时提示格式原因）。 */
+            val keptBadActivities: Int,
             /** 保留的快捷方式里，目录**可用**但里面没有这条的条数（自定义 / 系统还没枚举到）。 */
             val keptCustom: Int,
             /**
@@ -737,6 +756,8 @@ internal object FanTargets {
             var keptUnverified = 0
             var keptLinks = 0
             var keptBadLinks = 0
+            var keptActivities = 0
+            var keptBadActivities = 0
             val droppedPackages = HashSet<String>(8)
             val picked = ArrayList<Entry>(stored.size)
             // **按用户顺序**逐项判定（见 decide 的 KDoc）
@@ -822,6 +843,16 @@ internal object FanTargets {
                         }
                     }
 
+                    ShortcutEntries.Kind.ACTIVITY -> {
+                        val act = item.activityName
+                        picked.add(Entry(item.raw, item.pkg, null, activityName = act, isActivity = true))
+                        keptActivities++
+                        if (act == null) {
+                            keptBadActivities++
+                            Log.w(TAG, "清单里有 1 条活动项格式不合法，仍显示但点了不会启动：\"${item.raw}\"")
+                        }
+                    }
+
                     ShortcutEntries.Kind.INVALID -> {
                         droppedInvalid++
                         // 原样打出来：用户要照着日志去找自己当初填的那串字符
@@ -843,6 +874,8 @@ internal object FanTargets {
                 keptUnverified = keptUnverified,
                 keptLinks = keptLinks,
                 keptBadLinks = keptBadLinks,
+                keptActivities = keptActivities,
+                keptBadActivities = keptBadActivities,
                 threshold = userAppsMinCount(),
                 ignored = ignored,
                 mode = mode,
@@ -922,9 +955,12 @@ internal object FanTargets {
                     // 三类的条数**必须分开数**：链接项既没有包名也不查目录，
                     // 混进「应用」那一栏会让日志里的 `N 应用` 与用户在设置里看到的
                     // 数量对不上 —— 而这个数字是排查这一层问题的唯一入口
-                    val apps = decision.picked.count { it.shortcutId == null && it.linkUri == null }
+                    val apps = decision.picked.count {
+                        it.shortcutId == null && it.linkUri == null && it.intentUri == null && !it.isActivity
+                    }
                     val sc = decision.picked.count { it.shortcutId != null }
-                    val links = decision.picked.count { it.linkUri != null }
+                    val links = decision.picked.count { it.linkUri != null || it.intentUri != null }
+                    val activities = decision.keptActivities
                     append("用户清单(").append(apps).append("应用")
                     if (sc > 0) {
                         append("+").append(sc).append("快捷方式[目录内")
@@ -945,6 +981,12 @@ internal object FanTargets {
                         // （启动时会被拒绝并打日志），不写在这里就得先点一次才知道
                         if (decision.keptBadLinks > 0) {
                             append("[其中").append(decision.keptBadLinks).append("条没通过校验，点了不会启动]")
+                        }
+                    }
+                    if (activities > 0) {
+                        append("+").append(activities).append("活动")
+                        if (decision.keptBadActivities > 0) {
+                            append("[其中").append(decision.keptBadActivities).append("条格式不合法，点了不会启动]")
                         }
                     }
                     append(")")
@@ -1157,6 +1199,46 @@ internal object FanTargets {
         }
 
         /**
+         * 显式活动项的图标（键 = 清单项原样 `activity:pkg/cls`，与设置预览 / 单项覆盖对齐）。
+         * 回退顺序：单项覆盖 → 宿主应用图标（套整体图标包）→ null。
+         */
+        private fun activityIcon(rawKey: String, pkg: String): Drawable? {
+            if (activityIconCache.containsKey(rawKey)) return activityIconCache[rawKey]
+            if (overrides.has(rawKey)) {
+                val single = overrides.drawable(moduleRef, context, rawKey, overrideIcons)
+                if (single != null) {
+                    Log.i(TAG, "单项图标覆盖：$rawKey 命中")
+                    activityIconCache[rawKey] = single
+                    return single
+                }
+                Log.w(TAG, "单项图标覆盖：$rawKey 声明了覆盖但解析失败，退回宿主应用图标")
+            }
+            val d = if (pkg.isEmpty()) null else appIcon(pkg)
+            activityIconCache[rawKey] = d
+            return d
+        }
+
+        /**
+         * 显式活动项的显示名：若该 Activity 自身声明了独立标签则优先使用，否则退回简短类名。
+         */
+        private fun activityLabel(pkg: String, activityName: String?, rawKey: String): String {
+            if (activityName.isNullOrEmpty()) return rawKey
+            val resolvedCls = if (activityName.startsWith(".")) pkg + activityName else activityName
+            val pm = context.packageManager
+            val explicit = try {
+                val ai = pm?.getActivityInfo(ComponentName(pkg, resolvedCls), 0)
+                if (ai != null && (ai.labelRes != 0 || !ai.nonLocalizedLabel.isNullOrBlank())) {
+                    ai.loadLabel(pm).toString().takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            return explicit ?: ActivityTargets.fallbackLabel(activityName)
+        }
+
+        /**
          * 清单里的一项 → 扇形里的一项（取标签 + 图标）。
          *
          * 三类的分派顺序与 `ShortcutEntries.Kind` 一致：**先判链接**（它既没有包名也没有 id，
@@ -1193,6 +1275,15 @@ internal object FanTargets {
                     packageName = linkHost(e.key, linkUri).orEmpty(),
                     icon = linkIcon(e.key, linkUri),
                     linkUri = linkUri,
+                    rawKey = e.key,
+                )
+            }
+            if (e.isActivity) {
+                return FanTarget(
+                    label = activityLabel(e.pkg, e.activityName, e.key),
+                    packageName = e.pkg,
+                    icon = activityIcon(e.key, e.pkg),
+                    activityName = e.activityName,
                     rawKey = e.key,
                 )
             }
