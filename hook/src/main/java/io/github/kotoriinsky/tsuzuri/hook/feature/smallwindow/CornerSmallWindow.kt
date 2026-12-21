@@ -15,6 +15,8 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.OverlayArbiter
 import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.PreviewWallpaperPush
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
+import io.github.kotoriinsky.tsuzuri.core.gesture.FanArmPolicy
+import io.github.kotoriinsky.tsuzuri.core.gesture.FanRetract
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.libxposed.api.XposedInterface.HookHandle
@@ -259,7 +261,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
 
         val br = FanGestureBridge(
             onShow = { right, x, y -> guarded(ctx, "展开") { onShow(rt, ov, right, x, y) } },
-            onPointer = { x, y -> guarded(ctx, "高亮") { ov.pointer(x, y) } },
+            onPointer = { x, y, fold -> guarded(ctx, "高亮") { ov.pointer(x, y, fold) } },
             onCommit = { x, y, allowHover -> guarded(ctx, "启动") { onCommit(rt, ov, x, y, allowHover) } },
             onCancel = { guarded(ctx, "取消") { ov.dismiss() } },
         )
@@ -853,6 +855,8 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         val old = rt.spec ?: return
         val spec = specFor(pages) ?: return
         if (old.screenW == spec.screenW && old.screenH == spec.screenH) return
+        // 旧几何作废，还在屏上的扇子必须立刻拆掉（不播动画：它的坐标已经是错的）
+        overlay?.dismiss(animate = false)
         applySpec(rt, spec, pages, rt.poolSize, "转屏重算几何")
     }
 
@@ -885,6 +889,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
             ctx.log(Log.WARN, "[$TAG] 拿不到 DisplayManager：转屏不会重算几何（退化为重启进程才生效）")
             return
         }
+        var lastRotation = runCatching { dm.getDisplay(Display.DEFAULT_DISPLAY)?.rotation }.getOrNull()
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) = Unit
@@ -895,9 +900,14 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
                     // 转屏时浮层若在显示 → 先收（照 Flyme `AppLauncherWindow.N()`：
                     // 转屏 stopForwarding + 收窗重建）。扇子画在旧几何上 =
                     // 「看到的图标和碰到的图标错位」的最快形态，不赌 WindowMetrics 的时序。
-                    if (overlay?.visible == true) {
-                        Log.i(TAG, "转屏 → 收起展开中的扇形（旧几何作废）")
-                        overlay?.dismiss()
+                    //
+                    // ⚠️ 只认方向真的变了。这个回调在刷新率切换时也会来，而手指一碰屏就可能
+                    // 60→120Hz —— 不比对的话扇形会在刚弹出时被当成转屏收掉。
+                    val rotation = runCatching { dm.getDisplay(displayId)?.rotation }.getOrNull()
+                    if (rotation == null || rotation != lastRotation) {
+                        lastRotation = rotation
+                        if (overlay?.visible == true) Log.i(TAG, "转屏 → 收起展开中的扇形（旧几何作废）")
+                        overlay?.dismiss(animate = false)
                     }
                     republishGeometry(myGeneration)
                 }
@@ -1106,7 +1116,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         try {
             body()
         } catch (t: Throwable) {
-            runCatching { overlay?.dismiss() }
+            runCatching { overlay?.dismiss(animate = false) }
             ctx.log(Log.ERROR, "[$TAG] $what 异常，已收起扇形", t)
         }
     }
@@ -1143,7 +1153,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
  */
 internal class FanGestureBridge(
     private val onShow: (Boolean, Float, Float) -> Unit,
-    private val onPointer: (Float, Float) -> Unit,
+    private val onPointer: (Float, Float, Float) -> Unit,
     private val onCommit: (Float, Float, Boolean) -> Unit,
     private val onCancel: () -> Unit,
 ) {
@@ -1161,6 +1171,9 @@ internal class FanGestureBridge(
 
     @Volatile
     private var py = 0f
+
+    @Volatile
+    private var pFold = 0f
 
     @Volatile
     private var commitAllowHover = true
@@ -1183,10 +1196,11 @@ internal class FanGestureBridge(
         }
     }
 
-    /** 手指位置变了：请主线程重新命中 + 重画。 */
-    fun pointer(x: Float, y: Float) {
+    /** 手指位置变了：请主线程重新命中 + 重画。[fold] = 扇子该收拢多少，见 [FanRetract.fold]。 */
+    fun pointer(x: Float, y: Float, fold: Float) {
         px = x
         py = y
+        pFold = fold
         pointerPending = true
         if (!pointerScheduled) {
             pointerScheduled = true
@@ -1235,7 +1249,7 @@ internal class FanGestureBridge(
         pointerScheduled = false
         if (!pointerPending) return@Runnable
         pointerPending = false
-        onPointer(px, py)
+        onPointer(px, py, pFold)
     }
 
     private val commitTick = Runnable { onCommit(px, py, commitAllowHover) }
@@ -1424,13 +1438,13 @@ internal class CornerFanDetector(
         //
         // ⚠️ 例外：**悬停**（2026-09-20 拍板）。抬手未选中时菜单故意保留着 ——
         // 这次 DOWN 要当成「续选手势」接住，而不是把菜单收掉。见 [onDownDuringHover]。
+        //
+        // 收掉之后**继续往下判**，不在这里结束：这次 DOWN 可能就是用户从底角重新划一次。
+        // 原来直接返回，悬停的 8 秒里每次重划都只能收掉菜单、划了也不出扇。
+        // 顺序是安全的：收窗与展开都走同一个主线程队列，先收后展。
         if (overlay.visible) {
-            if (overlay.hovering) {
-                return onDownDuringHover(event)
-            }
+            if (overlay.hovering && onDownDuringHover(event)) return true
             bridge.cancel()
-            noteGuardReject("守卫2（上一次没收窗）", event.x, event.y, runtime.spec)
-            return false
         }
         // 守卫 2.5：侧滑索引正在接管这次手势 → 不武装。
         // Flyme 那边靠「顶层有浮窗就不接管」这条守卫（它的扇形在另一个进程，管不到我们这层），
@@ -1529,24 +1543,20 @@ internal class CornerFanDetector(
      * 三种走向：
      *  - DOWN 落在**图标圆**里 → 整条手势归我们（直接进 `FAN`，不再过锥/距离闸——
      *    扇形已经在屏上了，用户就是在点它）；MOVE 跟着高亮，UP 命中 → 启动。
-     *  - DOWN 落在**扇形外** → 收掉悬停，这个 DOWN **原样放行** ——
-     *    点别处的正常操作（开应用、打字）不受悬停影响。这比 Flyme 好：
-     *    它悬停期间菜单点不动、新手势也被拒。
-     *  - 守卫已经不满足（息屏/锁屏/IME）或几何失效 → 收掉悬停，放行。
+     *  - DOWN 落在**扇形外** → 返回 false，由 [onDown] 收掉悬停并按普通起手继续判：
+     *    落在底角就是重新划一次，落在别处原样放行（开应用、打字不受悬停影响）。
+     *  - 守卫已经不满足（息屏/锁屏/IME）或几何失效 → 同上，返回 false。
      *
      * 为什么在输入线程上直接调 `hitTest`：纯内存数学（与 [FanTrigger.cornerAt] 同级），
      * 无 IPC、无分配。
      */
     private fun onDownDuringHover(event: MotionEvent): Boolean {
         val spec = runtime.spec
-        if (spec == null || !guards.ok) {
-            bridge.cancel()
-            return false
-        }
-        if (spec.hitTest(event.x, event.y, openToRight) < 0) {
-            bridge.cancel()
-            return false
-        }
+        if (spec == null || !guards.ok) return false
+        if (spec.hitTest(event.x, event.y, openToRight) < 0) return false
+        // 浮层不可触摸，只 return true 挡不住窗口（见 [SwipeEventHub] 的类注释）：
+        // 不抢指针的话，点扇子上的图标会同时点到它底下的应用。
+        SwipeEventHub.pilfer()
         phase = FAN
         downX = event.x
         downY = event.y
@@ -1595,7 +1605,7 @@ internal class CornerFanDetector(
     /**
      * 起手被**守卫**挡下的诊断（独立小预算，见 [GUARD_DIAG_MAX]）。
      *
-     * 守卫链（1=息屏/锁屏/输入法、2=上一次没收窗、2.5=索引接管、3=几何/清单、4=方向开关）
+     * 守卫链（1=息屏/锁屏、2.5=索引接管、3=几何/清单、4=方向开关）
      * 每一步以前都是**静默返回**，于是「我明明是照着正确姿势划的，怎么没反应」这类反馈
      * 完全查不下去 —— 有这条就能直接看是哪一关挡的。
      */
@@ -1695,7 +1705,7 @@ internal class CornerFanDetector(
                 bridge.cancel()
                 return true
             }
-            bridge.pointer(event.x, event.y)
+            bridge.pointer(event.x, event.y, foldAt(event.x, event.y))
             true
         }
 
@@ -1752,26 +1762,31 @@ internal class CornerFanDetector(
                 // 门槛 = **总位移 2dp**（Flyme 的量法，见 [FanTrigger.TAKEOVER_SLOP_DP]）
                 //      + 朝内分量过噪声地板 [FanTrigger.TAKEOVER_MIN_INWARD_DP]：
                 //   · 没到门槛 → 停在 ARMED、**一个事件都不消费**（纯竖直走这条 → 回桌面完好）；
-                //   · 够了但角度在锥外（太陡/太平）→ DEAD、不消费；
+                //   · 够了但太陡 → DEAD、不消费；太平 / 朝下 → 走到 10dp 才 DEAD（见下）；
                 //   · 够了且角度在锥内 → 接管。
                 // ⚠️ 这里原本写成"朝内 ≥ 2dp"，那是**错的抄法**：起手越接近竖直、朝内攒得越慢，
                 // 接管就越晚（实测有一次到 45dp 才接管 → 系统先到 → 还是回桌面）。
                 // Flyme 量的是**总位移**（`squaredHypot > 2dp²`，`WindowModeGestureListener.java:123`）。
-                if (d2 < spec.takeoverSlopPx * spec.takeoverSlopPx || inward < spec.takeoverMinInwardPx) {
-                    // 还没真正往屏内走。若位移已经很大而方向明显不对，早点放弃，
-                    // 免得用户斜滑到一半再拐弯时反复判。
-                    if (d2 >= runtime.strictFindPx2 && !FanTrigger.directionOk(inward, upward)) {
+                //
+                // **否决比认领晚**：2dp 处的方向多半是指腹滚动，「太平 / 朝下」要走到
+                // `decisionPx`（10dp）才放弃整条手势。规则与理由见 [FanArmPolicy]。
+                when (
+                    FanArmPolicy.judge(
+                        inward = inward,
+                        upward = upward,
+                        slopPx2 = spec.takeoverSlopPx * spec.takeoverSlopPx,
+                        minInwardPx = spec.takeoverMinInwardPx,
+                        settlePx2 = spec.decisionPx2,
+                        strictPx2 = runtime.strictFindPx2,
+                    )
+                ) {
+                    FanArmPolicy.Verdict.WAIT -> return false
+                    FanArmPolicy.Verdict.REJECT -> {
                         noteDecision("方向锥未过(未接管，这一条手势归系统)", inward, upward, d2, spec.density)
                         phase = DEAD
+                        return false
                     }
-                    return false
-                }
-                if (!FanTrigger.directionOk(inward, upward)) {
-                    // 方向反了（往屏幕外、往下、或纯水平/纯垂直）。彻底放弃本次，
-                    // 免得用户斜滑到一半又拐弯时反复触发。
-                    noteDecision("方向锥未过(未接管，这一条手势归系统)", inward, upward, d2, spec.density)
-                    phase = DEAD
-                    return false
+                    FanArmPolicy.Verdict.TAKE -> Unit
                 }
                 // **方向锥确认 = 这次触摸归我们**（2026-09-15 加）。
                 //
@@ -1832,6 +1847,17 @@ internal class CornerFanDetector(
     }
 
     /**
+     * 手指在 ([x], [y]) 时扇子该收拢多少（见 [FanRetract]）。
+     *
+     * 续选手势恒为 0：它的 DOWN 就在图标上，离起手点近不代表要撤回。
+     */
+    private fun foldAt(x: Float, y: Float): Float {
+        if (fromHover) return 0f
+        val spec = runtime.spec ?: return 0f
+        return FanRetract.fold(kotlin.math.hypot(x - downX, y - downY), spec.triggerPx, spec.innerReach)
+    }
+
+    /**
      * 抬手 / 取消。
      *
      * @param x,y 抬手位置；取消时传 NaN（只用来区分两种结束）
@@ -1856,7 +1882,12 @@ internal class CornerFanDetector(
             // 在这一路都是原样归系统和应用的 —— 即「轻点放行」。
             return false
         }
-        if (x.isNaN()) bridge.cancel() else bridge.commit(x, y, allowHover = !fromHover)
+        // 收过一半松手 = 撤回，不再进悬停
+        if (x.isNaN()) {
+            bridge.cancel()
+        } else {
+            bridge.commit(x, y, allowHover = !fromHover && !FanRetract.commits(foldAt(x, y)))
+        }
         fromHover = false
         // 扇子**起来之后**的结局也要记：用户反馈的「有时候拉起小窗时会响应返回桌面」
         // 正是这一段 —— 接管成功、扇子画出来了，人却回了桌面。此前这一段一个字段都没记。
