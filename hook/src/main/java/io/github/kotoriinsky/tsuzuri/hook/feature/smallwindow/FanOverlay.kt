@@ -1,5 +1,7 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.smallwindow
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
@@ -19,11 +21,13 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import io.github.kotoriinsky.tsuzuri.core.geometry.FanArcs
 import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.OverlayArbiter
 import io.github.kotoriinsky.tsuzuri.core.geometry.IconShape
 import io.github.kotoriinsky.tsuzuri.core.geometry.IconShapes
+import io.github.kotoriinsky.tsuzuri.core.gesture.FanRetract
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -42,6 +46,9 @@ private const val MORE_COLOR = 0xFF2B7BF3.toInt()
 
 /** 展开进度离 1 小于它就算动画已停：此时图标按整像素、不缩放地画（见 `FanView.drawSlot`）。 */
 private const val STEADY_EPSILON = 1e-3f
+
+/** 启动那一项在收起时放大多少（15%）。 */
+private const val LAUNCH_GROW = 0.15f
 
 /**
  * 扇形的一页：应用项 + 与之一一对应的圆形图标位图（扇上不显示名字，所以没有文字）。
@@ -176,6 +183,19 @@ internal class FanOverlay(private val context: Context) {
     private var root: FrameLayout? = null
     private var fan: FanView? = null
     private var animator: ValueAnimator? = null
+
+    /** 松手没到撤回线时，把扇子弹回展开态的动画。 */
+    private var unfoldAnimator: ValueAnimator? = null
+
+    /** 手指此刻是不是已经收过撤回线（跨线时振一下，告诉用户松手会撤回）。 */
+    private var pastRetractLine = false
+
+    /**
+     * 正在播收起动画的窗口。它与 [root] 是两回事：一开始收，[visible] / [root] 就已经清掉了，
+     * 手势判定不必等动画播完；这时再呼出，旧窗口由 [finishExit] 立刻拆掉。
+     */
+    private var exitRoot: FrameLayout? = null
+    private var exitAnimator: ValueAnimator? = null
 
     private var spec: FanSpec? = null
     private var openToRight = false
@@ -363,13 +383,19 @@ internal class FanOverlay(private val context: Context) {
         return true
     }
 
-    /** 手指位置更新：重新命中 + 重绘 + 「⋯」翻页。**主线程**。 */
-    fun pointer(x: Float, y: Float) {
+    /**
+     * 手指位置更新：重新命中 + 重绘 + 「⋯」翻页 + 跟手收拢。**主线程**。
+     *
+     * @param fold 手指往回收了多少（[FanRetract.fold]），0 = 没在收
+     */
+    fun pointer(x: Float, y: Float, fold: Float) {
         if (released) return
         if (!onMain("pointer")) return
         val v = fan ?: return
         val s = spec ?: return
         val idx = s.hitTest(x, y, openToRight)
+        // 手指在图标上就是在选，不是在撤回
+        followFold(v, s, if (idx >= 0) 0f else fold)
 
         // 「⋯」是边沿触发：手指刚挪到它上面就换一页；停着不动不会再翻。
         if (idx == moreSlot && moreSlot >= 0 && lastSlot != moreSlot && pages.size > 1) {
@@ -402,10 +428,11 @@ internal class FanOverlay(private val context: Context) {
      *  - `allowHover = false`（悬停后的续选手势）：落空 = 收窗 —— 悬停只给**一次**再选机会，
      *    不无限循环。
      *
-     * ⚠️ **偏离**：HyperGesture 抬手后会先播一个 150ms 的确认脉冲再收窗
+     *    往回收过撤回线再松手也走这一支（调用方判，见 [FanRetract]）。
+     *
+     * ⚠️ **偏离**：HyperGesture 抬手后会先播一个 150ms 的确认脉冲再启动
      * （`FanOverlayView.java:677-680` + `FanOverlayController` 的 `confirmationDurationMs`）。
-     * 我们**立刻收窗**：小窗启动本身有系统动画，压 150ms 只会让「抬手 → 应用起来」
-     * 这个主观延迟变长，而反馈（图标高亮 + 启动动画）已经够了。
+     * 我们**不等动画**：启动与收起同时进行，「抬手 → 应用起来」不会变慢。
      */
     fun commit(x: Float, y: Float, allowHover: Boolean = true): FanTarget? {
         if (released) return null
@@ -415,15 +442,41 @@ internal class FanOverlay(private val context: Context) {
         val idx = if (s != null) s.hitTest(x, y, openToRight) else -1
         val hit = if (idx >= 0 && idx == moreSlot) null else p?.items?.getOrNull(idx)
         if (hit != null) {
-            dismissInternal()
+            // 收起动画不挡启动：调用方拿到返回值就去启动，窗口在后面自己收
+            beginExit(launchSlot = idx)
             return hit
         }
         if (allowHover) {
             enterHover()
         } else {
-            dismissInternal()
+            beginExit()
         }
         return null
+    }
+
+    /** 扇子跟着手指收拢 / 再展开。 */
+    private fun followFold(v: FanView, s: FanSpec, fold: Float) {
+        unfoldAnimator?.cancel()
+        unfoldAnimator = null
+        val target = fold * FanRetract.HELD_MAX
+        if (v.collapse != target) v.collapse = target
+        val past = FanRetract.commits(fold)
+        if (past != pastRetractLine) {
+            pastRetractLine = past
+            if (s.haptic) tick()
+        }
+    }
+
+    /** 没收过撤回线就松手：弹回展开态。 */
+    private fun unfold(v: FanView, s: FanSpec) {
+        val from = v.collapse
+        if (from <= 0f) return
+        unfoldAnimator = ValueAnimator.ofFloat(from, 0f).apply {
+            duration = FanRetract.durationMs(FanRetract.EXIT_BASE_MS, from, 0f, s.animationSpeed)
+            interpolator = SETTLE
+            addUpdateListener { v.collapse = it.animatedValue as Float }
+            start()
+        }
     }
 
     /**
@@ -434,10 +487,13 @@ internal class FanOverlay(private val context: Context) {
      */
     private fun enterHover() {
         val v = fan
-        if (v == null || spec == null) {
+        val s = spec
+        if (v == null || s == null) {
             dismissInternal()
             return
         }
+        unfold(v, s)
+        pastRetractLine = false
         hovering = true
         v.selection = -1
         lastSlot = -1
@@ -460,10 +516,14 @@ internal class FanOverlay(private val context: Context) {
         main.removeCallbacks(hoverTick)
     }
 
-    /** 收窗。**主线程**。手势结束、取消、异常路径都走它。 */
-    fun dismiss() {
+    /**
+     * 收窗。**主线程**。
+     *
+     * @param animate false = 立刻拆窗（转屏、异常：旧画面已经不对了，多留一帧都是错的）
+     */
+    fun dismiss(animate: Boolean = true) {
         if (!onMain("dismiss")) return
-        dismissInternal()
+        if (animate) beginExit() else dismissInternal()
     }
 
     /**
@@ -489,6 +549,74 @@ internal class FanOverlay(private val context: Context) {
      * 代价是每次展开多一次 `addView`（1ms 量级），换来的是关态干净。
      */
     private fun dismissInternal() {
+        val r = root
+        endSession()
+        if (r != null) removeRoot(r)
+        finishExit()
+    }
+
+    /**
+     * 收起：图标沿来路收回角落、同时淡出，播完拆窗。**主线程**。
+     *
+     * 从**当前**姿态接着走（[FanView.collapse]）：跟手收到一半松手、展开到一半被取消，都不会跳。
+     * 对外的状态在第一行就清掉，所以动画期间手势照常可用（窗口本来就不可触摸）。
+     *
+     * @param launchSlot 选中要启动的那一项：它留在原地略微放大淡出，其余收回；-1 = 纯撤回
+     */
+    private fun beginExit(launchSlot: Int = -1) {
+        val r = root
+        val v = fan
+        val s = spec
+        endSession()
+        finishExit()
+        if (r == null) return
+        if (v == null || s == null || released) {
+            removeRoot(r)
+            return
+        }
+        exitRoot = r
+        // 变暗与模糊一次性归零，过渡交给系统；留到拆窗才撤的话，图标收完了屏幕还暗着
+        (r.layoutParams as? WindowManager.LayoutParams)?.let { lp ->
+            runCatching {
+                lp.dimAmount = 0f
+                lp.setBlurBehindRadius(0)
+                wm?.updateViewLayout(r, lp)
+            }
+        }
+        if (launchSlot < 0) v.selection = -1
+        v.launchSlot = launchSlot
+        val from = v.collapse
+        val base = if (launchSlot >= 0) FanRetract.LAUNCH_BASE_MS else FanRetract.EXIT_BASE_MS
+        exitAnimator = ValueAnimator.ofFloat(from, 1f).apply {
+            duration = FanRetract.durationMs(base, from, 1f, s.animationSpeed)
+            interpolator = SETTLE
+            addUpdateListener { v.collapse = it.animatedValue as Float }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (exitRoot === r) finishExit()
+                }
+            })
+            start()
+        }
+    }
+
+    /** 拆掉正在播收起动画的窗口（播完、被新一次呼出顶掉、卸载）。没有就什么都不做。 */
+    private fun finishExit() {
+        val r = exitRoot ?: return
+        val a = exitAnimator
+        exitRoot = null
+        exitAnimator = null
+        a?.cancel()
+        removeRoot(r)
+    }
+
+    private fun removeRoot(r: FrameLayout) {
+        r.removeAllViews()
+        runCatching { wm?.removeViewImmediate(r) }
+    }
+
+    /** 清掉这一次展开的全部状态，**不动窗口**。 */
+    private fun endSession() {
         visible = false
         hovering = false
         main.removeCallbacks(hoverTick)
@@ -496,11 +624,10 @@ internal class FanOverlay(private val context: Context) {
         main.removeCallbacks(staleTick)
         animator?.cancel()
         animator = null
-        val r = root
-        val v = fan
-        if (r != null && v != null) r.removeView(v)
+        unfoldAnimator?.cancel()
+        unfoldAnimator = null
+        pastRetractLine = false
         fan = null
-        root?.let { runCatching { wm?.removeViewImmediate(it) } }
         root = null
         spec = null
         pages = emptyList()
@@ -601,7 +728,7 @@ internal class FanOverlay(private val context: Context) {
             addUpdateListener {
                 val ms = it.animatedValue as Float
                 v.animMs = ms
-                v.alpha = (ms / fadeMs).coerceIn(0f, 1f)
+                v.syncAlpha()
                 v.invalidate()
             }
             start()
@@ -827,7 +954,7 @@ internal class FanOverlay(private val context: Context) {
     private val staleTick = Runnable {
         if (visible) {
             Log.w(TAG, "扇形停留超过 ${STALE_TIMEOUT_MS}ms，兜底收起")
-            dismissInternal()
+            beginExit()
         }
     }
 
@@ -841,7 +968,7 @@ internal class FanOverlay(private val context: Context) {
     private val hoverTick = Runnable {
         if (hovering) {
             Log.i(TAG, "扇形悬停超时，收起")
-            dismissInternal()
+            beginExit()
         }
     }
 
@@ -855,6 +982,9 @@ internal class FanOverlay(private val context: Context) {
          * Flyme 没有超时（只能等外部事件）—— 那条缺陷我们有意不抄，见 [hovering]。
          */
         const val HOVER_TIMEOUT_MS = 8_000L
+
+        /** 收起 / 弹回的曲线：起步快（接得住手指的速度）、末段软着陆。 */
+        val SETTLE = PathInterpolator(0.4f, 0f, 0.2f, 1f)
 
         /** 位移/缩放的展开基时长（`FanOverlayView.java:373` 的 170ms）。 */
         const val BASE_REVEAL_MS = 170f
@@ -1044,6 +1174,26 @@ private class FanView(
             invalidate()
         }
 
+    /**
+     * 整体收拢了多少：0 = 展开，1 = 收回角落。跟手收拢、弹回、收起动画写的都是它，
+     * 所以三者之间切换不会跳。
+     */
+    var collapse = 0f
+        set(value) {
+            field = value
+            syncAlpha()
+            invalidate()
+        }
+
+    /** 收起时正在启动的那一项；-1 = 没有。 */
+    var launchSlot = -1
+
+    /** 整体不透明度 = 展开淡入 × 收拢淡出。 */
+    fun syncAlpha() {
+        val fadeIn = if (fadeMs > 0f) (animMs / fadeMs).coerceIn(0f, 1f) else 1f
+        alpha = fadeIn * FanRetract.alpha(collapse)
+    }
+
     /** 展开动画已经播了多少毫秒；由 [FanOverlay] 的动画器写。 */
     var animMs = 0f
     var revealMs = 0f
@@ -1126,14 +1276,21 @@ private class FanView(
      *
      * @return 这一项的选中脉冲是否还在播（还需要下一帧）
      */
-    private fun drawSlot(canvas: Canvas, index: Int, reveal: Float, now: Long): Boolean {
+    private fun drawSlot(canvas: Canvas, index: Int, opened: Float, now: Long): Boolean {
         // 空槽（最后一页装不满时）什么都不画；「⋯」槽永远要画。
         // 命中判定仍然会返回空槽的下标，那种情况在 commit 里取不到应用 → 什么都不启动。
         val isMore = index == moreSlot
         if (!isMore && items.getOrNull(index) == null) return false
 
         val selected = index == selection
-        val pop = selectionPop(index, now)
+        val launching = index == launchSlot
+        val folded = if (launching || collapse <= 0f) {
+            0f
+        } else {
+            FanRetract.ringCollapse(collapse, spec.rings.getOrElse(index) { 0 }, spec.ringCount)
+        }
+        val reveal = opened * (1f - folded)
+        val pop = selectionPop(index, now) * (if (launching) 1f + LAUNCH_GROW * collapse else 1f)
         val diameter = spec.iconDiameter * (0.78f + 0.22f * reveal) *
             (if (selected) spec.selectionScale else 1f) * pop
         var r = diameter / 2f
@@ -1145,7 +1302,8 @@ private class FanView(
         var cx = ox + (spec.itemX(index, openToRight) - ox) * f
         var cy = oy + (spec.itemY(index) - oy) * f
 
-        val rotation = revealRotation(index)
+        // 收拢时倾角照原路转回去（与展开对称）
+        val rotation = revealRotation(index) + spec.rotationDegrees * (if (openToRight) -1f else 1f) * folded
         // 静止（展开动画走完、没在脉冲、没旋转）时位图**不缩放、落在整像素上**：
         // 原来每帧都按浮点直径缩放、落在半像素位置，开着 FILTER_BITMAP 等于整张图被插值糊半个像素；
         // 选中时还要把静止尺寸的位图放大到 selectionScale。这是「拉到 100% 还是发虚」剩下的那部分

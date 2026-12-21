@@ -16,6 +16,7 @@ import io.github.kotoriinsky.tsuzuri.core.geometry.IconShape
 import io.github.kotoriinsky.tsuzuri.core.geometry.IconShapeParams
 import io.github.kotoriinsky.tsuzuri.core.geometry.IconShapes
 import io.github.kotoriinsky.tsuzuri.core.geometry.WindowBounds
+import io.github.kotoriinsky.tsuzuri.core.gesture.FanArmPolicy
 import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
 import kotlin.math.max
 import kotlin.math.min
@@ -616,7 +617,10 @@ internal class FanSpec(
     val takeoverMinInwardPx: Float,
     val allowLeft: Boolean,
     val allowRight: Boolean,
-    /** 一级阈值：判方向要走的距离，`max(touchSlop, 10dp)`（`FanRuntime.java:402`）。 */
+    /**
+     * 一级阈值：`max(touchSlop, 10dp)`（`FanRuntime.java:402`）。
+     * 走到这么远，「太平 / 朝下」才否决这次手势；认领不等它（见 [FanArmPolicy]）。
+     */
     val decisionPx: Float,
     /** 二级阈值：距离闸 = `trigger_percent%` × 屏幕短边（`FanRuntime.java:1121`）。 */
     val triggerPx: Float,
@@ -821,6 +825,17 @@ internal class FanSpec(
             last = dist[i]
         }
         out
+    }
+
+    /** 弧心到最内圈命中圆内沿的距离（px）。撤回区不能越过它，见 `FanRetract.fold`。 */
+    val innerReach: Float = run {
+        var min2 = Float.MAX_VALUE
+        for (i in 0 until centers.size / 2) {
+            val x = centers[i * 2]
+            val y = centers[i * 2 + 1]
+            min2 = minOf(min2, x * x + y * y)
+        }
+        if (min2 == Float.MAX_VALUE) 0f else kotlin.math.sqrt(min2) - hitRadius
     }
 
     /** 层数（至少 1）。 */
@@ -1237,8 +1252,8 @@ internal object FanTrigger {
      * 副作用（与 Flyme 同形）：扇形自身最早那条弧从 12° 起（见 [FanArcs.START_DEG]），
      * 低于 20° 的部分**起手打不到**，只能先按合法角度起手、再滑过去。
      */
-    const val MIN_INWARD_TO_UPWARD = 0.123f
-    const val MIN_UPWARD_TO_INWARD = 0.364f
+    const val MIN_INWARD_TO_UPWARD = FanArmPolicy.MIN_INWARD_TO_UPWARD
+    const val MIN_UPWARD_TO_INWARD = FanArmPolicy.MIN_UPWARD_TO_INWARD
 
     /**
      * 按下点落在哪个角上（`GestureGeometry.cornerAt`，`:76-87`）。
@@ -1294,8 +1309,5 @@ internal object FanTrigger {
      * @param inward 相对按下点、朝**屏内**的位移；贴左是 `x - downX`，贴右是 `downX - x`
      * @param upward 相对按下点、朝**上**的位移；屏幕 y 轴朝下，所以是 `downY - y`
      */
-    fun directionOk(inward: Float, upward: Float): Boolean =
-        inward > 0f && upward > 0f &&
-            inward >= MIN_INWARD_TO_UPWARD * upward &&
-            upward >= MIN_UPWARD_TO_INWARD * inward
+    fun directionOk(inward: Float, upward: Float): Boolean = FanArmPolicy.directionOk(inward, upward)
 }
