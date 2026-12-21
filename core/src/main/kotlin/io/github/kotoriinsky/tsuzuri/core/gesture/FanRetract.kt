@@ -28,8 +28,8 @@ object FanRetract {
     /** 跟手收拢后松手，收完剩下那段 / 弹回展开的基时长。没跟手的收起是展开的倒放，用时同展开。 */
     const val EXIT_BASE_MS = 200f
 
-    /** 选中启动时，其余图标倒放收回的基时长。 */
-    const val LAUNCH_BASE_MS = 160f
+    /** 选中启动时原地淡掉的时长。不跟随「展开速度」：调慢展开的人也不想让扇子盖着小窗。 */
+    const val LAUNCH_HIDE_MS = 90L
     private const val MIN_MS = 80f
     private const val MAX_MS = 400f
 
