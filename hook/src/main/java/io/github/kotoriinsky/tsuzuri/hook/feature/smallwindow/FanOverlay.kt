@@ -556,12 +556,18 @@ internal class FanOverlay(private val context: Context) {
     }
 
     /**
-     * 收起：图标沿来路收回角落、同时淡出，播完拆窗。**主线程**。
+     * 收起：**把展开动画倒着放**，播完拆窗。**主线程**。
      *
-     * 从**当前**姿态接着走（[FanView.collapse]）：跟手收到一半松手、展开到一半被取消，都不会跳。
+     * 倒放就是让展开的时间轴（[FanView.animMs]）从当前位置往回走到 0，所以过冲、按层错峰的
+     * 自转、缩放、淡入全部自动反过来，用时也与展开相同；展开到一半被取消时从那一刻往回走。
+     *
+     * 例外：手指已经把扇子收拢了一截（[FanView.collapse] > 0）时，接着收完剩下的那段。
+     * 这时倒放会先原地转 100ms 左右才往回走，手上感觉是松手后卡了一下。
+     *
      * 对外的状态在第一行就清掉，所以动画期间手势照常可用（窗口本来就不可触摸）。
      *
-     * @param launchSlot 选中要启动的那一项：它留在原地略微放大淡出，其余收回；-1 = 纯撤回
+     * @param launchSlot 选中要启动的那一项：它留在原地略微放大淡出，其余倒放收回（放得更快，
+     *   免得盖着刚起来的小窗）；-1 = 纯撤回
      */
     private fun beginExit(launchSlot: Int = -1) {
         val r = root
@@ -584,13 +590,22 @@ internal class FanOverlay(private val context: Context) {
             }
         }
         if (launchSlot < 0) v.selection = -1
-        v.launchSlot = launchSlot
-        val from = v.collapse
-        val base = if (launchSlot >= 0) FanRetract.LAUNCH_BASE_MS else FanRetract.EXIT_BASE_MS
-        exitAnimator = ValueAnimator.ofFloat(from, 1f).apply {
-            duration = FanRetract.durationMs(base, from, 1f, s.animationSpeed)
-            interpolator = SETTLE
-            addUpdateListener { v.collapse = it.animatedValue as Float }
+        val launching = launchSlot >= 0
+        if (launching) v.holdForLaunch(launchSlot)
+        val folded = v.collapse
+        val openedMs = v.animMs
+        val finishFold = folded > 0f && !launching
+        exitAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = when {
+                finishFold -> FanRetract.durationMs(FanRetract.EXIT_BASE_MS, folded, 1f, s.animationSpeed)
+                launching -> FanRetract.durationMs(FanRetract.LAUNCH_BASE_MS, 0f, 1f, s.animationSpeed)
+                else -> openedMs.toLong().coerceAtLeast(1L)
+            }
+            interpolator = if (finishFold) SETTLE else LinearInterpolator()
+            addUpdateListener {
+                val p = it.animatedValue as Float
+                if (finishFold) v.collapse = folded + (1f - folded) * p else v.rewind(openedMs * (1f - p), p)
+            }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     if (exitRoot === r) finishExit()
@@ -1175,8 +1190,8 @@ private class FanView(
         }
 
     /**
-     * 整体收拢了多少：0 = 展开，1 = 收回角落。跟手收拢、弹回、收起动画写的都是它，
-     * 所以三者之间切换不会跳。
+     * 手指把扇子收拢了多少：0 = 展开，1 = 收回角落。跟手收拢、弹回、松手后收完写的都是它，
+     * 所以三者之间切换不会跳。没跟手的收起不走它，走 [rewind]。
      */
     var collapse = 0f
         set(value) {
@@ -1186,7 +1201,28 @@ private class FanView(
         }
 
     /** 收起时正在启动的那一项；-1 = 没有。 */
-    var launchSlot = -1
+    private var launchSlot = -1
+
+    /** 启动那一刻展开到了哪（毫秒）。那一项停在这个姿态上，不跟着倒放。 */
+    private var launchMs = 0f
+
+    /** 启动那一项的放大进度，`0..1`。 */
+    private var launchProgress = 0f
+
+    /** 收起时把 [slot] 留在原地（它正在启动），其余照常倒放。 */
+    fun holdForLaunch(slot: Int) {
+        launchSlot = slot
+        launchMs = animMs
+        launchProgress = 0f
+    }
+
+    /** 倒放一帧：展开时间轴退回到 [ms]。 */
+    fun rewind(ms: Float, progress: Float) {
+        animMs = ms
+        launchProgress = progress
+        syncAlpha()
+        invalidate()
+    }
 
     /** 整体不透明度 = 展开淡入 × 收拢淡出。 */
     fun syncAlpha() {
@@ -1262,7 +1298,7 @@ private class FanView(
 
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
-        val reveal = reveal()
+        val reveal = reveal(animMs)
         var pulseRunning = false
         for (i in 0 until spec.count) {
             if (drawSlot(canvas, i, reveal, now)) pulseRunning = true
@@ -1284,13 +1320,9 @@ private class FanView(
 
         val selected = index == selection
         val launching = index == launchSlot
-        val folded = if (launching || collapse <= 0f) {
-            0f
-        } else {
-            FanRetract.ringCollapse(collapse, spec.rings.getOrElse(index) { 0 }, spec.ringCount)
-        }
-        val reveal = opened * (1f - folded)
-        val pop = selectionPop(index, now) * (if (launching) 1f + LAUNCH_GROW * collapse else 1f)
+        // 与展开对称：位移和缩放各项一起走，只有自转按层错开（外层先转走）
+        val reveal = if (launching) reveal(launchMs) else opened * (1f - collapse)
+        val pop = selectionPop(index, now) * (if (launching) 1f + LAUNCH_GROW * launchProgress else 1f)
         val diameter = spec.iconDiameter * (0.78f + 0.22f * reveal) *
             (if (selected) spec.selectionScale else 1f) * pop
         var r = diameter / 2f
@@ -1302,8 +1334,11 @@ private class FanView(
         var cx = ox + (spec.itemX(index, openToRight) - ox) * f
         var cy = oy + (spec.itemY(index) - oy) * f
 
-        // 收拢时倾角照原路转回去（与展开对称）
-        val rotation = revealRotation(index) + spec.rotationDegrees * (if (openToRight) -1f else 1f) * folded
+        var rotation = revealRotation(index, if (launching) launchMs else animMs)
+        if (collapse > 0f && !launching) {
+            val turned = FanRetract.ringCollapse(collapse, spec.rings.getOrElse(index) { 0 }, spec.ringCount)
+            rotation += spec.rotationDegrees * (if (openToRight) -1f else 1f) * turned
+        }
         // 静止（展开动画走完、没在脉冲、没旋转）时位图**不缩放、落在整像素上**：
         // 原来每帧都按浮点直径缩放、落在半像素位置，开着 FILTER_BITMAP 等于整张图被插值糊半个像素；
         // 选中时还要把静止尺寸的位图放大到 selectionScale。这是「拉到 100% 还是发虚」剩下的那部分
@@ -1380,19 +1415,19 @@ private class FanView(
     }
 
     /** 位移/缩放的展开进度（不分项）：`easeOutBack` 到 1 为止。 */
-    private fun reveal(): Float {
+    private fun reveal(ms: Float): Float {
         if (revealMs <= 0f) return 1f
-        return easeOutBack((animMs / revealMs).coerceIn(0f, 1f))
+        return easeOutBack((ms / revealMs).coerceIn(0f, 1f))
     }
 
     /**
      * 第 [index] 项当前的展开倾角。按项错峰（`revealStartedAt + stagger × index`），
      * 方向由贴左/贴右取反（`FanOverlayView.java:719-720`）。
      */
-    private fun revealRotation(index: Int): Float {
+    private fun revealRotation(index: Int, ms: Float): Float {
         if (rotationMs <= 0f || spec.rotationDegrees == 0f) return 0f
         val ring = spec.rings.getOrElse(index) { 0 }
-        val t = ((animMs - staggerMs * ring) / rotationMs).coerceIn(0f, 1f)
+        val t = ((ms - staggerMs * ring) / rotationMs).coerceIn(0f, 1f)
         val p = easeOutBack(t)
         if (p >= 1f) return 0f
         val direction = if (openToRight) -1f else 1f

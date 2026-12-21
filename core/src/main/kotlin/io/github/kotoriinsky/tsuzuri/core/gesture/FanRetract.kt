@@ -22,10 +22,13 @@ object FanRetract {
     /** 手指还按着时最多收到这里：留一点轮廓，用户看得见还能推回去。 */
     const val HELD_MAX = 0.7f
 
-    /** 相邻两层的收拢错峰（占全程的比例）。外层先走、内层后走，与展开相反。 */
+    /** 相邻两层自转的错峰（占全程的比例）。外层先转、内层后转，与展开相反。 */
     const val RING_LAG = 0.12f
 
+    /** 跟手收拢后松手，收完剩下那段 / 弹回展开的基时长。没跟手的收起是展开的倒放，用时同展开。 */
     const val EXIT_BASE_MS = 200f
+
+    /** 选中启动时，其余图标倒放收回的基时长。 */
     const val LAUNCH_BASE_MS = 160f
     private const val MIN_MS = 80f
     private const val MAX_MS = 400f
@@ -48,7 +51,7 @@ object FanRetract {
     /** 松手时算不算撤回。 */
     fun commits(fold: Float): Boolean = fold >= COMMIT_FOLD
 
-    /** 第 [ring] 层（0 = 内层）在整体收拢 [collapse] 时自己收了多少。 */
+    /** 第 [ring] 层（0 = 内层）在整体收拢 [collapse] 时自转走了多少。 */
     fun ringCollapse(collapse: Float, ring: Int, ringCount: Int): Float {
         val c = collapse.coerceIn(0f, 1f)
         val lagTotal = RING_LAG * (ringCount - 1).coerceAtLeast(0)
