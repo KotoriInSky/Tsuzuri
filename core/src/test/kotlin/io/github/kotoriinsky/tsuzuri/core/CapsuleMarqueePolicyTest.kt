@@ -61,6 +61,12 @@ class CapsuleMarqueePolicyTest {
     }
 
     @Test
+    fun `控件宽度是取整后的文字宽度：差不到两像素不滚`() {
+        val plan = CapsuleMarqueePolicy.plan(215.6f, 600, 273, 215, adaptiveToViewWidth = true, pxPerSecond = pxPerSec)
+        assertFalse(plan.scroll)
+    }
+
+    @Test
     fun `实际宽度大于上限时仍取上限`() {
         assertEquals(273, CapsuleMarqueePolicy.limitPx(273, 400, adaptiveToViewWidth = true))
         // 布局未完成（宽度 0）先用上限

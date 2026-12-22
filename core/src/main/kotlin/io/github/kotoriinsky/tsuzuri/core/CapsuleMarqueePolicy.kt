@@ -25,6 +25,9 @@ object CapsuleMarqueePolicy {
     const val MIN_CYCLE_MS = 1_800L
     const val MAX_CYCLE_MS = 9_000L
 
+    /** 系统按取整后的文字宽度定控件宽度，差这么点不算放不下。 */
+    const val FIT_SLACK_PX = 2f
+
     /** 双份文本之间的间隔。 */
     const val GAP = "     "
 
@@ -85,7 +88,7 @@ object CapsuleMarqueePolicy {
         val cycle = cyclePx.coerceAtLeast(1)
         return Plan(
             limitPx = limit,
-            scroll = singlePx > limit,
+            scroll = singlePx > limit + FIT_SLACK_PX,
             cyclePx = cycle,
             cycleMs = cycleMs(cycle, pxPerSecond),
         )

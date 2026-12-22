@@ -38,7 +38,8 @@ object RideReplay {
         fun emit(o: RideEngine.Output) {
             out += o
             sb.append(clock(o.t)).append("  ").append(o.kind.padEnd(8)).append(o.detail.padEnd(40))
-                .append("→ ").append(o.display.text()).append('\n')
+                .append("→ ").append(o.display.text())
+                .append("  【").append(o.capsule?.title ?: "乘坐中").append("】\n")
         }
         val held = ArrayList<Pair<String, String>>()
         var releaseAt = Long.MAX_VALUE
@@ -95,6 +96,8 @@ object RideReplay {
                             val st = fields["station"].orEmpty()
                             // 自家围栏的 topic 没有小爱的动作后缀，真机上不压
                             val aicr = fields["topic"].orEmpty() != OWN_FENCE_TOPIC
+                            // 岛没挂着时再进站，真机从头起算
+                            if (gated && fields["current"] == "") engine.reset()
                             if (st.isNotEmpty()) {
                                 station(t, st, fields["city"] ?: city, fields["sender"].orEmpty(), gated && aicr && engine.tracker.active)
                             }

@@ -12,6 +12,9 @@ import kotlin.math.sqrt
  * 实现：气压按 1 秒桶取均值（抹平 5 Hz 突发），再取最近 [Config.medianWindow] 个均值的中位数
  * （抹掉单点毛刺），在 [Config.flatWindowMs] 窗口里看极差是否小于 [Config.flatRangeHpa]。
  * 全程只用固定大小的环形缓冲，不保存整趟数据。
+ *
+ * 平 / 乱比真实的停 / 开晚几十秒（站内低速和站外第一段隧道气压都是平的），所以能认出
+ * 开门 / 关门台阶（[DoorStepDetector]）时以台阶为准，认不出再用这里的判据。
  */
 class PressureStopDetector(private val cfg: Config = Config()) {
 
@@ -99,6 +102,27 @@ class PressureStopDetector(private val cfg: Config = Config()) {
          * 12-19 两趟真停站里最接近的是某次隧道 0.39 hPa，仍大于此值。
          */
         val minRunRangeHpa: Double = 0.25,
+        /** 开走后至少这么久才认下一站的开门：实录最短一段 96 秒。 */
+        val minDoorRunMs: Long = 50_000L,
+        /** 发车时刻不准时（刚上车、从站台态判出来的）只要求这么久。 */
+        val minDoorRunLooseMs: Long = 20_000L,
+        /** 开门后至少这么久才认关门：实录停站 16–36 秒。 */
+        val minDoorOpenMs: Long = 10_000L,
+        /** 关门后这么久内气压又回到开门时的值：车门重开，不是到了下一站。 */
+        val reopenMs: Long = 15_000L,
+        val reopenLevelHpa: Double = 0.08,
+        /** 连续走这么久才当作在走路而不认关门：坐着也会晃手机。 */
+        val doorWalkMs: Long = 10_000L,
+        /** 停稳后气压比开门时低了这么多：人在上楼，已经不在车厢里。 */
+        val leaveCarHpa: Double = 0.15,
+        /** 按「气压变乱」判开动时，真正关门大约还要早这么久（12-22 实录 29–77 秒，中位 38）。 */
+        val activeDepartLagMs: Long = 35_000L,
+        /** 进站的样子：最近 8 秒平下来，而且已经从隧道低压回到这段行驶的上半部分。开门前 15–30 秒出现。 */
+        val plateauWindowMs: Long = 8_000L,
+        val plateauRangeHpa: Double = 0.35,
+        val plateauRatio: Double = 0.5,
+        val plateauMinRunHpa: Double = 1.0,
+        val doorCfg: DoorStepDetector.Config = DoorStepDetector.Config(),
     )
 
     private enum class State { IDLE, MOVING, STOPPED }
@@ -159,6 +183,34 @@ class PressureStopDetector(private val cfg: Config = Config()) {
     private var walkRunStart = -1L
     private var lastWalkingAt = -1L
 
+    private val door = DoorStepDetector(cfg.doorCfg)
+    private var departByDoor = false
+    /** 发车时刻是估的，不能拿来和站间时间比。 */
+    var departLoose: Boolean = false
+        private set
+    private var doorLevel = Double.NaN
+
+    /**
+     * 按站间距离，离上次开走至少这么久才可能到下一站（0 = 不知道距离，不设门槛）。
+     * 由 [RideEngine] 随站序更新。
+     */
+    var legGateMs: Long = 0L
+
+    /** 最近一次开走（关门）的时刻；按波动判出的已扣掉滞后。没开走过为 -1。 */
+    var departedAt: Long = -1L
+        private set
+
+    /** 停着，而且人还在车厢里：没在走路，也没上楼。 */
+    val seated: Boolean get() = state == State.STOPPED && !platform && !walkedFor(lastPressureT, cfg.doorWalkMs) &&
+        (rawCount == 0 || stopLevel - medianOfRaw() < cfg.leaveCarHpa)
+
+    /** 行驶中，气压已经像是进了站。 */
+    var arriving: Boolean = false
+        private set
+
+    /** 最近 10 秒气压在大幅波动，而且人没在走：列车在跑。 */
+    val running: Boolean get() = lastRange >= cfg.flatRangeHpa && lastPressureT >= 0 && !isWalkingAt(lastPressureT)
+
     /** 最近一个窗口的气压极差（调试 / 录制用）。 */
     var lastRange: Double = 0.0
         private set
@@ -198,6 +250,8 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         stopLevel = 0.0; platformShiftSince = -1L; platformEpisodeSince = -1L; platformPeakRange = 0.0
         lastRange = 0.0
         leftPlatform = false
+        door.reset(); departByDoor = false; departLoose = false; doorLevel = Double.NaN
+        legGateMs = 0L; departedAt = -1L; arriving = false
         accelHead = 0; accelSize = 0
         lastAccelT = -1L
         walking = false; walkRunStart = -1L; lastWalkingAt = -1L
@@ -275,6 +329,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
     }
 
     private fun onBucket(ts: Long, rawMean: Double): StopDetector.Event? {
+        val step = door.feed(ts, rawMean)
         pushRaw(rawMean)
         val med = medianOfRaw()
         pushSmooth(ts, med)
@@ -318,13 +373,15 @@ class PressureStopDetector(private val cfg: Config = Config()) {
             if (med > runMax) runMax = med
         }
 
+        arriving = state == State.MOVING && runMax - runMin >= cfg.plateauMinRunHpa &&
+            windowRange(ts, cfg.plateauWindowMs) <= cfg.plateauRangeHpa &&
+            (med - runMin) / (runMax - runMin) >= cfg.plateauRatio
+        if (step != null) onDoor(step, med, ts)?.let { return it }
+
         when (state) {
             State.IDLE -> {
                 if (!flat && activeSince >= 0 && ts - activeSince >= cfg.departConfirmMs) {
-                    state = State.MOVING
-                    lastDepartAt = activeSince
-                    runMin = med; runMax = med; runActive = true
-                    return StopDetector.Event(StopDetector.Kind.DEPART, activeSince, ts)
+                    return departActive(activeSince, med, ts)
                 }
             }
             State.MOVING -> {
@@ -343,7 +400,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                         platformEpisodeSince = -1L
                         platformPeakRange = 0.0
                     }
-                } else if (flat && flatSince >= 0) {
+                } else if (flat && flatSince >= 0 && (departLoose || ts - departedAt >= legGateMs)) {
                     val sinceDepart = if (lastDepartAt >= 0) flatSince - lastDepartAt else Long.MAX_VALUE
                     val span = flatRunMax - flatRunMin
                     val level = medianOfFlatLevels()
@@ -354,14 +411,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                         else -> cfg.minDwellMs
                     }
                     if (ts - flatSince >= need) {
-                        state = State.STOPPED
-                        platform = false
-                        stopQuietSince = flatSince
-                        runActive = false
-                        stopLevel = level
-                        platformShiftSince = -1L
-                        platformEpisodeSince = -1L
-                        platformPeakRange = 0.0
+                        enterStopped(flatSince, level)
                         return StopDetector.Event(StopDetector.Kind.STOP, flatSince, ts)
                     }
                 }
@@ -378,26 +428,84 @@ class PressureStopDetector(private val cfg: Config = Config()) {
                     val durOk = !flat && activeSince >= 0 && ts - activeSince >= cfg.platformDepartConfirmMs
                     if ((ampOk || durOk) && !isWalkingAt(ts)) {
                         val start = if (ampOk && platformEpisodeSince >= 0) platformEpisodeSince else activeSince
-                        state = State.MOVING
-                        platform = false
-                        leftPlatform = false
-                        platformShiftSince = -1L
-                        platformEpisodeSince = -1L
-                        platformPeakRange = 0.0
-                        lastDepartAt = start
-                        runMin = med; runMax = med; runActive = true
-                        return StopDetector.Event(StopDetector.Kind.DEPART, start, ts)
+                        return departActive(start, med, ts)
                     }
                 } else if (!flat && activeSince >= 0 && ts - activeSince >= cfg.departConfirmMs) {
-                    state = State.MOVING
-                    platform = false
-                    lastDepartAt = activeSince
-                    runMin = med; runMax = med; runActive = true
-                    return StopDetector.Event(StopDetector.Kind.DEPART, activeSince, ts)
+                    return departActive(activeSince, med, ts)
                 }
             }
         }
         return null
+    }
+
+    private fun onDoor(step: DoorStepDetector.Step, med: Double, ts: Long): StopDetector.Event? = when {
+        step.kind == DoorStepDetector.Kind.OPEN && state == State.MOVING -> {
+            val since = step.t - departedAt
+            val reopened = departByDoor && since <= cfg.reopenMs &&
+                kotlin.math.abs(step.level - doorLevel) <= cfg.reopenLevelHpa
+            val enough = if (departLoose) step.t - lastDepartAt >= cfg.minDoorRunLooseMs else since >= maxOf(cfg.minDoorRunMs, legGateMs)
+            if (reopened || enough) {
+                enterStopped(step.t, step.level)
+                StopDetector.Event(StopDetector.Kind.STOP, step.t, ts, door = true, reopened = reopened)
+            } else {
+                null
+            }
+        }
+        step.kind == DoorStepDetector.Kind.CLOSE && state == State.STOPPED && !platform &&
+            step.t - stopQuietSince >= cfg.minDoorOpenMs && !walkedFor(ts, cfg.doorWalkMs) -> {
+            enterMoving(step.t, med)
+            departByDoor = true
+            doorLevel = step.level
+            // 关门后还要等十几秒才动、第一段隧道也可能是平的：平坦段从关门重新算，别接着停站那段
+            flatSince = -1L
+            flatLevelCount = 0
+            activeSince = -1L
+            StopDetector.Event(StopDetector.Kind.DEPART, step.t, ts, door = true)
+        }
+        else -> null
+    }
+
+    private fun departActive(since: Long, med: Double, ts: Long): StopDetector.Event {
+        val loose = platform || lastDepartAt < 0
+        enterMoving(since, med)
+        departLoose = loose
+        departedAt = since - cfg.activeDepartLagMs
+        return StopDetector.Event(StopDetector.Kind.DEPART, since, ts)
+    }
+
+    private fun enterMoving(since: Long, med: Double) {
+        state = State.MOVING
+        platform = false
+        leftPlatform = false
+        platformShiftSince = -1L
+        platformEpisodeSince = -1L
+        platformPeakRange = 0.0
+        lastDepartAt = since
+        departedAt = since
+        departByDoor = false
+        departLoose = false
+        arriving = false
+        runMin = med; runMax = med; runActive = true
+    }
+
+    private fun enterStopped(since: Long, level: Double) {
+        state = State.STOPPED
+        platform = false
+        stopQuietSince = since
+        runActive = false
+        arriving = false
+        stopLevel = level
+        platformShiftSince = -1L
+        platformEpisodeSince = -1L
+        platformPeakRange = 0.0
+    }
+
+    /** 收到前方站报站、气压又正在大幅波动：列车已经在跑，不等连续波动满时长。 */
+    fun assumeRunning(t: Long) {
+        if (state == State.MOVING) return
+        enterMoving(t, medianOfRaw())
+        departLoose = true
+        departedAt = t - cfg.activeDepartLagMs
     }
 
     /** 站台模式的「净偏离 + 大幅波动 + 时长」判据：幅度与时长一起看，不是只看持续 25 秒。 */
@@ -473,6 +581,8 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         }
     }
 
+    private fun walkedFor(t: Long, ms: Long): Boolean = isWalkingAt(t) && t - walkRunStart >= ms
+
     private fun isWalkingAt(t: Long): Boolean {
         if (walkRunStart < 0) return false
         return walking || (lastWalkingAt >= 0 && t - lastWalkingAt <= cfg.walkGraceMs)
@@ -484,6 +594,8 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         flatSince = -1L
         activeSince = -1L
         lastRange = 0.0
+        arriving = false
+        door.clearWindow()
     }
 
     private fun pushRaw(v: Double) {
@@ -524,13 +636,13 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         return Coverage(n >= cfg.minWindowSamples && now - oldest >= cfg.minWindowSpanMs)
     }
 
-    private fun windowRange(now: Long): Double {
+    private fun windowRange(now: Long, windowMs: Long = cfg.flatWindowMs): Double {
         var min = Double.MAX_VALUE
         var max = -Double.MAX_VALUE
         for (k in 0 until smoothSize) {
             val i = (smoothHead - 1 - k + SMOOTH_CAPACITY) % SMOOTH_CAPACITY
             val st = smoothTs[i]
-            if (now - st >= cfg.flatWindowMs) break
+            if (now - st >= windowMs) break
             val v = smoothVals[i]
             if (v < min) min = v
             if (v > max) max = v

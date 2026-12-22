@@ -105,7 +105,7 @@ class RideLiveRulesTest {
         assertEquals(listOf("stop", "alight"), out.map { it.kind }, out.toString())
         assertTrue(eng.alighted)
         val text = RideCapsule.of(eng.tracker.display(), eng.tracker.detecting, exiting = true)
-        assertEquals(RideCapsule.Text("出站", "点击亮码", "出站 卡子门站"), text)
+        assertEquals(RideCapsule.Text("出站", "点击亮码", "出站 卡子门站", "卡子门站"), text)
     }
 
     @Test
