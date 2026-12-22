@@ -19,7 +19,7 @@ class RideTrackerTest {
     private fun tracker() = RideTracker(routes)
 
     @Test
-    fun `南京 3 号线 12-07：顺序报站全接受，诚信大道之后回报天元西路被拒`() {
+    fun `顺序报站全接受，诚信大道之后回报天元西路被拒`() {
         val t = tracker()
         assertEquals(RideTracker.Verdict.START, t.onStation("南京南站", 0, "nanjing"))
         // 只确认一站，上下行都可能：不显示下一站、不显示方向
@@ -145,44 +145,43 @@ class RideTrackerTest {
     private fun at(hms: String): Long = hms.split(':').map { it.toLong() }.let { (h, m, s) -> ((h * 60 + m) * 60 + s) * 1000 }
 
     @Test
-    fun `南京 12-11 实录：1 号线南京南换乘 3 号线，两次回跳误报被拒，漏报九龙湖仍接得上`() {
+    fun `1 号线南京南换乘 3 号线，两次回跳误报被拒，漏报九龙湖仍接得上`() {
         val t = tracker()
-        // aicr debug_log 的进站时刻
-        assertEquals(RideTracker.Verdict.START, t.onStation("三山街站", at("13:59:02"), "nanjing"))
-        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("安德门站", at("14:06:34"), "nanjing"))
-        t.onStation("软件大道站", at("14:11:35"), "nanjing")
-        t.onStation("花神庙站", at("14:12:51"), "nanjing")
-        t.onStation("南京南站", at("14:15:26"), "nanjing")
+        assertEquals(RideTracker.Verdict.START, t.onStation("三山街站", at("0:00:00"), "nanjing"))
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("安德门站", at("0:07:32"), "nanjing"))
+        t.onStation("软件大道站", at("0:12:33"), "nanjing")
+        t.onStation("花神庙站", at("0:13:49"), "nanjing")
+        t.onStation("南京南站", at("0:16:24"), "nanjing")
         assertEquals("双龙大道站", t.display().next)
         // 南京南之后又报安德门：往回 4 站
-        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("安德门站", at("14:22:29"), "nanjing"))
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("安德门站", at("0:23:27"), "nanjing"))
         // 换乘 3 号线：宏运大道是南京南在 3 号线上的下一站
-        assertEquals(RideTracker.Verdict.TRANSFER, t.onStation("宏运大道站", at("14:23:30"), "nanjing"))
+        assertEquals(RideTracker.Verdict.TRANSFER, t.onStation("宏运大道站", at("0:24:28"), "nanjing"))
         assertEquals("胜太西路站", t.display().next)
         assertEquals("开往 秣陵站", t.display().heading)
-        t.onStation("胜太西路站", at("14:25:33"), "nanjing")
-        t.onStation("天元西路站", at("14:29:03"), "nanjing")
-        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("宏运大道站", at("14:30:47"), "nanjing"))
+        t.onStation("胜太西路站", at("0:26:31"), "nanjing")
+        t.onStation("天元西路站", at("0:30:01"), "nanjing")
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, t.onStation("宏运大道站", at("0:31:45"), "nanjing"))
         assertEquals("九龙湖站", t.display().next)
         // 九龙湖没报，直接报诚信大道
-        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("诚信大道站", at("14:35:46"), "nanjing"))
+        assertEquals(RideTracker.Verdict.ACCEPT, t.onStation("诚信大道站", at("0:36:44"), "nanjing"))
         assertEquals("东大九龙湖校区站", t.display().next)
     }
 
     @Test
-    fun `小爱报站间隔不足 140 秒先压着：12-11 实录花神庙压下，南京南照常接上`() {
+    fun `小爱报站间隔不足 140 秒先压着：花神庙压下，南京南照常接上`() {
         val t = tracker()
         fun v(s: String, hms: String) = t.onStation(s, at(hms), "nanjing", gated = true)
-        assertEquals(RideTracker.Verdict.START, v("三山街站", "13:59:02"))
-        assertEquals(RideTracker.Verdict.ACCEPT, v("安德门站", "14:06:34"))
-        assertEquals(RideTracker.Verdict.ACCEPT, v("软件大道站", "14:11:35"))
+        assertEquals(RideTracker.Verdict.START, v("三山街站", "0:00:00"))
+        assertEquals(RideTracker.Verdict.ACCEPT, v("安德门站", "0:07:32"))
+        assertEquals(RideTracker.Verdict.ACCEPT, v("软件大道站", "0:12:33"))
         // 软件大道之后 76 s 就报花神庙
-        assertEquals(RideTracker.Verdict.DEFER, v("花神庙站", "14:12:51"))
-        assertEquals(at("14:13:55"), t.deferUntil)
+        assertEquals(RideTracker.Verdict.DEFER, v("花神庙站", "0:13:49"))
+        assertEquals(at("0:14:53"), t.deferUntil)
         // 到点前南京南先来了：按漏一站接受，压着的花神庙作废
-        assertEquals(RideTracker.Verdict.ACCEPT, v("南京南站", "14:15:26"))
-        assertEquals(RideTracker.Verdict.REJECT_ORDER, v("安德门站", "14:22:29"))
-        assertEquals(RideTracker.Verdict.TRANSFER, v("宏运大道站", "14:23:30"))
+        assertEquals(RideTracker.Verdict.ACCEPT, v("南京南站", "0:16:24"))
+        assertEquals(RideTracker.Verdict.REJECT_ORDER, v("安德门站", "0:23:27"))
+        assertEquals(RideTracker.Verdict.TRANSFER, v("宏运大道站", "0:24:28"))
         assertEquals("胜太西路站", t.display().next)
     }
 

@@ -85,10 +85,10 @@ class PickupIslandTest {
 
     @Test
     fun 地点取门店行并去掉品牌前缀() {
-        val lines = mcdApp + l("麦当劳南京东南大学九龙湖校区餐厅>", 1690, 41, 180, 700) + l("收藏", 1687, 53, 1000, 80)
+        val lines = mcdApp + l("麦当劳示例市示例大学东校区餐厅>", 1690, 41, 180, 700) + l("收藏", 1687, 53, 1000, 80)
         val r = PickupIsland.extract(lines)!!
-        assertEquals("麦当劳南京东南大学九龙湖校区餐厅", r.place)
-        assertEquals("南京东南大学九龙湖校区餐厅", PickupIsland.placeLabel(r.place!!, "麦当劳"))
+        assertEquals("麦当劳示例市示例大学东校区餐厅", r.place)
+        assertEquals("示例市示例大学东校区餐厅", PickupIsland.placeLabel(r.place!!, "麦当劳"))
         assertEquals("菜鸟驿站东区3号", PickupIsland.placeOf(listOf(l("菜鸟驿站东区3号", 400, 40))))
         assertEquals("东区菜鸟驿站", PickupIsland.placeOf(listOf(l("东区菜鸟驿站", 400, 40))))
         // 瑞幸页面上没有门店行：宁缺不错

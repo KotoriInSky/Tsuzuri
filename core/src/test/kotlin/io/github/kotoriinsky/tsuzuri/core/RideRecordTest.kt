@@ -11,8 +11,8 @@ class RideRecordTest {
     @Test
     fun `文件名带本地时间且字典序即时间序`() {
         val tz = TimeZone.getTimeZone("Asia/Shanghai")
-        // 2026-12-07 14:41:21 +08:00
-        assertEquals("ride-20261207-144121.csv", RideRecord.fileName(1796625681000L, tz))
+        // 2026-01-01 00:00:00 +08:00
+        assertEquals("ride-20260101-000000.csv", RideRecord.fileName(1767196800000L, tz))
     }
 
     @Test
@@ -20,8 +20,8 @@ class RideRecordTest {
         assertEquals("A,1000,0.120,-9.810,0.000", RideRecord.accel(1000, 0.12f, -9.81f, 0f))
         assertEquals("P,1000,1012.250", RideRecord.pressure(1000, 1012.25f))
         assertEquals(
-            "L,1000,31.950000,118.840000,25.0,0.0,network",
-            RideRecord.location(1000, 31.95, 118.84, 25f, 0f, "network"),
+            "L,1000,30.000000,120.000000,25.0,0.0,network",
+            RideRecord.location(1000, 30.0, 120.0, 25f, 0f, "network"),
         )
         assertEquals(
             "C,1000,LTE:1:123456:7:8:-95|NR:0:99:3:8:-110",
@@ -37,14 +37,14 @@ class RideRecordTest {
 
     @Test
     fun `事件里的分隔符被清掉，不会串行或多出字段`() {
-        val line = RideRecord.event(5, "metro", mapOf("station" to "南京地铁(天元西路站),x", "lines" to "3号线;S1\n"))
-        assertEquals("E,5,metro,station=南京地铁(天元西路站) x;lines=3号线 S1", line)
+        val line = RideRecord.event(5, "metro", mapOf("station" to "示例地铁(人民广场站),x", "lines" to "3号线;S1\n"))
+        assertEquals("E,5,metro,station=示例地铁(人民广场站) x;lines=3号线 S1", line)
         assertEquals(4, line.split(',').size)
     }
 
     @Test
     fun `字段编码可往返`() {
-        val m = mapOf("active" to "true", "station" to "诚信大道")
+        val m = mapOf("active" to "true", "station" to "人民广场")
         assertEquals(m, RideRecord.decodeFields(RideRecord.encodeFields(m)))
         assertEquals(emptyMap(), RideRecord.decodeFields(null))
     }

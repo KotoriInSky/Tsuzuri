@@ -6,14 +6,14 @@ import kotlin.test.assertTrue
 
 class RideStationTrailTest {
     @Test
-    fun `南京 3 号线诚信大道后回报天元西路被丢弃`() {
+    fun `回报两站以前的站被丢弃`() {
         val t = RideStationTrail()
-        t.reset("南京南站")
-        for (s in listOf("宏运大道站", "胜太西路站", "天元西路站", "九龙湖站", "诚信大道站")) {
+        t.reset("甲站")
+        for (s in listOf("乙站", "丙站", "丁站", "戊站", "己站")) {
             assertTrue(t.accept(s), s)
         }
-        assertFalse(t.accept("天元西路站"))
-        assertTrue(t.accept("东大九龙湖校区站"))
+        assertFalse(t.accept("丁站"))
+        assertTrue(t.accept("庚站"))
     }
 
     @Test
