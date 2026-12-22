@@ -178,7 +178,7 @@ object PickupIsland {
 
     /**
      * 地点：以「餐厅 / 店 / 驿站 / 快递柜…」结尾的一行（去掉行尾的 `>` 箭头），取最靠上的那个。
-     * 真机：麦当劳 `麦当劳南京东南大学九龙湖校区餐厅>`。认不出返回 null —— 宁缺不错。
+     * 真机：麦当劳 `麦当劳示例市示例大学东校区餐厅>`。认不出返回 null —— 宁缺不错。
      */
     fun placeOf(lines: List<Line>): String? = lines.sortedBy { it.top }.firstNotNullOfOrNull { line ->
         val t = normalize(line.text).trimEnd('>', '›', '〉', '）').trimEnd()
@@ -189,7 +189,7 @@ object PickupIsland {
         }
     }
 
-    /** 展示用地点：去掉开头重复的品牌名（`麦当劳南京…餐厅` → `南京…餐厅`），超长交给系统省略号。 */
+    /** 展示用地点：去掉开头重复的品牌名（`麦当劳示例市…餐厅` → `示例市…餐厅`），超长交给系统省略号。 */
     fun placeLabel(place: String, brand: String): String {
         val b = brand.trim()
         val stripped = if (b.isNotEmpty() && place.startsWith(b) && place.length > b.length + 1) place.substring(b.length) else place

@@ -7,13 +7,13 @@ import kotlin.test.assertTrue
 
 class CapsuleMarqueePolicyTest {
 
-    // 真机数据：14sp、density 3.25 左右，「胜太西路站」实测宽 215px；64dp=208px，84dp≈273px。
+    // 真机数据：14sp、density 3.25 左右，5 字站名实测宽 215px；64dp=208px，84dp≈273px。
     private val density = 3.25f
     private fun dp(v: Float): Int = (v * density).toInt()
     private val pxPerSec = CapsuleMarqueePolicy.SCROLL_SPEED_DP_PER_SEC * density
 
     @Test
-    fun `右侧限宽从 64dp 提高到 84dp 后，胜太西路站放得下不滚动`() {
+    fun `右侧限宽从 64dp 提高到 84dp 后，5 字站名放得下不滚动`() {
         val single = 215f
         val old = CapsuleMarqueePolicy.plan(
             singlePx = single,
@@ -102,34 +102,34 @@ class CapsuleMarqueePolicyTest {
 
     @Test
     fun `循环文本是双份文本加间隔`() {
-        assertEquals("胜太西路站     胜太西路站", CapsuleMarqueePolicy.loopText("胜太西路站"))
+        assertEquals("人民广场站     人民广场站", CapsuleMarqueePolicy.loopText("人民广场站"))
     }
 
     @Test
     fun `内容判定：双份文本算循环中`() {
-        val full = "胜太西路站"
+        val full = "人民广场站"
         val loop = CapsuleMarqueePolicy.loopText(full)
         assertEquals(CapsuleMarqueePolicy.ContentMatch.LOOP, CapsuleMarqueePolicy.matchContent(loop, full))
     }
 
     @Test
     fun `内容判定：系统改回单份或被截断都算同一段，需要补回`() {
-        val full = "胜太西路站"
+        val full = "人民广场站"
         assertEquals(CapsuleMarqueePolicy.ContentMatch.SAME_CONTENT, CapsuleMarqueePolicy.matchContent(full, full))
-        assertEquals(CapsuleMarqueePolicy.ContentMatch.SAME_CONTENT, CapsuleMarqueePolicy.matchContent("胜太西路…", full))
-        assertEquals(CapsuleMarqueePolicy.ContentMatch.SAME_CONTENT, CapsuleMarqueePolicy.matchContent("胜太西路站   ", full))
+        assertEquals(CapsuleMarqueePolicy.ContentMatch.SAME_CONTENT, CapsuleMarqueePolicy.matchContent("人民广场…", full))
+        assertEquals(CapsuleMarqueePolicy.ContentMatch.SAME_CONTENT, CapsuleMarqueePolicy.matchContent("人民广场站   ", full))
         // createSafeText 把双份文本截断
         assertEquals(
             CapsuleMarqueePolicy.ContentMatch.SAME_CONTENT,
-            CapsuleMarqueePolicy.matchContent("胜太西路站     胜太…", full),
+            CapsuleMarqueePolicy.matchContent("人民广场站     人民…", full),
         )
     }
 
     @Test
     fun `内容判定：换成别的站名就停`() {
-        val full = "胜太西路站"
-        assertEquals(CapsuleMarqueePolicy.ContentMatch.OTHER, CapsuleMarqueePolicy.matchContent("雨花门站", full))
-        assertEquals(CapsuleMarqueePolicy.ContentMatch.OTHER, CapsuleMarqueePolicy.matchContent("九龙湖站", full))
+        val full = "人民广场站"
+        assertEquals(CapsuleMarqueePolicy.ContentMatch.OTHER, CapsuleMarqueePolicy.matchContent("体育馆站", full))
+        assertEquals(CapsuleMarqueePolicy.ContentMatch.OTHER, CapsuleMarqueePolicy.matchContent("中山路站", full))
         assertEquals(CapsuleMarqueePolicy.ContentMatch.OTHER, CapsuleMarqueePolicy.matchContent("", full))
         assertEquals(CapsuleMarqueePolicy.ContentMatch.OTHER, CapsuleMarqueePolicy.matchContent(null, full))
     }

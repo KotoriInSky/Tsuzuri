@@ -41,7 +41,7 @@ class RideTracker(
         val pendingMs: Long = 90_000L,
         /**
          * 报回上一站至少要隔这么久才直接认作折返。真折返要下车、换站台、等车再坐一站，
-         * 几分钟起步；小爱的回跳误报多在上一报站后 1 分 45 秒左右（12-07 / 12-11 实录）。
+         * 几分钟起步；小爱的回跳误报多在上一报站后 1 分 45 秒左右（实录）。
          * 不到这个间隔的先当待定，下一站能接在它后面再改认。
          */
         val minTurnBackMs: Long = 240_000L,
@@ -318,7 +318,7 @@ class RideTracker(
     }
 
     /**
-     * 新站是当前确认站在别的序列上的**紧邻**下一站：换乘（南京南 1 号线 → 3 号线宏运大道），
+     * 新站是当前确认站在别的序列上的**紧邻**下一站：换乘（在换乘站换到另一条线），
      * 或真的往回坐了一站（要隔够 [Config.minTurnBackMs]）。只认紧邻：回跳两站以前
      * 正是小爱最常见的误报，不能借这条路放过去。
      */
@@ -399,8 +399,8 @@ class RideTracker(
             pendingCands = startCands(name, city)
         }
         if (pendingCount >= cfg.pendingRepeat || (pendingCount > 1 && t - pendingFirst >= cfg.pendingMs)) {
-            // 已有停站检测、方向已确认、同一站又远在身后（超过 maxSkip 站）：小爱误报（12-19 122542
-            // 两次报 5 站外的大明路），不能把整趟站序清掉重算。真换向 / 换线走 transfer 或 followPending。
+            // 已有停站检测、方向已确认、同一站又远在身后（超过 maxSkip 站）：小爱误报（实录
+            // 两次报同一个 5 站外的站），不能把整趟站序清掉重算。真换向 / 换线走 transfer 或 followPending。
             if (detectorSeen && directionConfirmed()) {
                 // 只拦「远在身后」；别的线路上的站、远在前方的站（换线 / 漏了一大段）仍要能重新起算
                 val behind = behindDistance(key)

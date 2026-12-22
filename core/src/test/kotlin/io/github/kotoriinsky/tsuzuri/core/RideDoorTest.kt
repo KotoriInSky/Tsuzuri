@@ -7,7 +7,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** 开关门台阶 + 站间时间驱动的岛文字（2026-12-22 乘车反馈）。时间轴单位都是秒。 */
+/** 开关门台阶 + 站间时间驱动的岛文字。时间轴单位都是秒。 */
 class RideDoorTest {
 
     /** 一段行程：run 内隧道起伏，靠站前 25 秒回到高位变平，open 内门开着。 */

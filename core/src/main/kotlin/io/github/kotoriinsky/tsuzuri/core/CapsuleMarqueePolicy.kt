@@ -3,7 +3,7 @@ package io.github.kotoriinsky.tsuzuri.core
 /**
  * 超级岛胶囊态文字「限宽 + 无缝循环滚动」的判定策略（纯函数，供 hook 层与单测共用）。
  *
- * 背景（2026-12-19 真机）：右侧限宽写死 64dp = 208px，「胜太西路站」14sp 宽 215px，
+ * 背景（真机）：右侧限宽写死 64dp = 208px，5 字站名 14sp 宽 215px，
  * 只超 7px 就被判成要滚动。这里把「放不放得下、限宽取多少、循环多久、内容还算不算同一段」
  * 抽出来，口径可测。
  */
@@ -15,7 +15,7 @@ object CapsuleMarqueePolicy {
     /** 左侧默认限宽（dp）：保持原有行为。 */
     const val DEFAULT_LEFT_MAX_DP = 56f
 
-    /** 右侧默认限宽（dp）：84dp ≈ 6 个汉字，正好放得下「胜太西路站」。 */
+    /** 右侧默认限宽（dp）：84dp ≈ 6 个汉字，正好放得下 5 字站名。 */
     const val DEFAULT_RIGHT_MAX_DP = 84f
 
     /** 滚动速度（dp/s），周期按双份文本长度换算。 */

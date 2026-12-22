@@ -488,11 +488,11 @@ class PasscodeRulesTest {
 
     @Test
     fun `美团外卖分享取书名号店名`() {
-        val t = "分享给你美团外卖的『曼玲粥(九龙湖店)』，点击链接可进店查看详情 http://dpurl.cn/vGTW1Exz"
+        val t = "分享给你美团外卖的『曼玲粥(人民路店)』，点击链接可进店查看详情 http://dpurl.cn/aBcD1eFg"
         val m = match(t)
         assertNotNull(m)
         assertEquals("美团", m.platform?.name)
-        assertEquals("曼玲粥(九龙湖店)", m.core)
+        assertEquals("曼玲粥(人民路店)", m.core)
     }
 
     @Test
@@ -694,7 +694,7 @@ class PasscodeRulesTest {
         // CJK、括号、空格任一出现就不是号 —— 判错的后果是标题被塞进次行、字小到看不清
         assertFalse(PasscodeIsland.isIdLike("全棉四件套床上用品限时特价"))
         assertFalse(PasscodeIsland.isIdLike("小米平板9 Pro【国家补贴】"))
-        assertFalse(PasscodeIsland.isIdLike("曼玲粥(九龙湖店)"))
+        assertFalse(PasscodeIsland.isIdLike("曼玲粥(人民路店)"))
         assertFalse(PasscodeIsland.isIdLike("这是我最想安利的一集"))
         // 没有数字的纯单词也不是号
         assertFalse(PasscodeIsland.isIdLike("abc"))

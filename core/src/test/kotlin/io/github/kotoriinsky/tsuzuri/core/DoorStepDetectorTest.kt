@@ -4,7 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** 开关门台阶的数值取自 2026-12-22 实录的量级（开门掉 0.25、关门弹回 0.25 hPa）。 */
+/** 开关门台阶的数值取自实录的量级（开门掉 0.25、关门弹回 0.25 hPa）。 */
 class DoorStepDetectorTest {
 
     private fun feed(n: Int, p: (Int) -> Double): List<DoorStepDetector.Step> {
@@ -33,7 +33,7 @@ class DoorStepDetectorTest {
 
     @Test
     fun `进站冲高再回落不是开门，之后真开门才认`() {
-        // 12-22 九龙湖：先冲高 1 hPa 再回落 0.3，二十几秒后才真正开门
+        // 实录形态：先冲高 1 hPa 再回落 0.3，二十几秒后才真正开门
         val steps = feed(60) { i ->
             when {
                 i < 14 -> 1027.0 + i * 0.075

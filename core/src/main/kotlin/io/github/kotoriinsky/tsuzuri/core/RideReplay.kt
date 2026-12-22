@@ -5,7 +5,7 @@ import java.io.File
 /**
  * 回放一份乘车录制（[RideRecord] 格式），用 [RideEngine] 重新跑一遍，输出时间线。
  *
- * 用法：`./gradlew :core:rideReplay -Pride=<录制文件> [-Pcity=nanjing] [-Pout=<输出文件>]`
+ * 用法：`./gradlew :core:rideReplay -Pride=<录制文件> [-Pcity=<城市 id>] [-Pout=<输出文件>]`
  * 改了引擎或阈值后，对同一份录制重跑即可对比；真机影子运行写进录制的 `engine` 行会原样带出，方便对照。
  */
 object RideReplay {
