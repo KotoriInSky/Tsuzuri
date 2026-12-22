@@ -112,6 +112,8 @@ class RideTracker(
     private var detectorSeen = false
     /** 行驶中收到了到站 Y 的报站：下一次停站就是 Y，不能再往后推一站。 */
     private var awaitingStopReport = false
+    /** 最近一次「前方站」报站的时刻；到站 / 报了别的站后清掉。 */
+    private var aheadAt = -1L
     private var pendingKey = ""
     private var pendingFirst = 0L
     private var pendingCount = 0
@@ -153,6 +155,7 @@ class RideTracker(
         atStation = true
         detectorSeen = false
         awaitingStopReport = false
+        aheadAt = -1L
         lastStationAhead = false
         trail.reset()
         clearPending()
@@ -213,6 +216,7 @@ class RideTracker(
         detectorSeen = true
         if (atStation) return null
         atStation = true
+        aheadAt = -1L
         if (cands.isEmpty()) {
             awaitingStopReport = false
             return null
@@ -226,11 +230,35 @@ class RideTracker(
         return cands.map { seqAt(it.seq, it.pos)!!.name }.distinct().singleOrNull()
     }
 
-    /** 列车开动。 */
-    fun onDepart(t: Long) {
+    /**
+     * 列车开动。
+     * @param t 开动时刻；[exact] = 由关门判出，准到秒。否则是气压开始变乱的时刻，有几秒误差。
+     */
+    fun onDepart(t: Long, exact: Boolean = false) {
         if (!active) return
+        // 开动早于「前方站 Y」的报站，只是判出来得晚：开走的是上一站，车正往 Y 去，下一次停就是 Y
+        if (atStation && aheadAt >= 0 && t <= aheadAt + if (exact) 0L else DEPART_SLACK_MS) awaitingStopReport = true
+        aheadAt = -1L
         detectorSeen = true
         atStation = false
+    }
+
+    /** 刚关门又打开，车没动过：还在同一站。 */
+    fun onReopen() {
+        if (!active || atStation) return
+        atStation = true
+        awaitingStopReport = false
+    }
+
+    /** 正在跑的这一段的直线距离（米）；方向没定时取各候选里最短的。停着 / 不知道下一站返回 null。 */
+    fun legDistanceM(): Double? {
+        if (atStation) return null
+        val back = if (awaitingStopReport) 1 else 0
+        return cands.mapNotNull { c ->
+            val a = seqAt(c.seq, c.pos - back) ?: return@mapNotNull null
+            val b = seqAt(c.seq, c.pos - back + 1) ?: return@mapNotNull null
+            distanceM(a.lat, a.lon, b.lat, b.lon)
+        }.minOrNull()
     }
 
     fun display(): Display {
@@ -343,6 +371,7 @@ class RideTracker(
 
     private fun confirm(name: String, stop: MetroRoutes.Stop?, t: Long, aheadOfStop: Boolean = false) {
         lastStationAhead = aheadOfStop
+        aheadAt = if (aheadOfStop) t else -1L
         val ahead = cands.map { seqAt(it.seq, it.pos)?.name }.distinct().singleOrNull()
         val behindPrediction = cands.isNotEmpty() && cands.all { it.pos > it.confirmed }
         current = (if (behindPrediction) ahead else null) ?: stop?.name ?: name
@@ -428,6 +457,8 @@ class RideTracker(
     private fun seqAt(seq: Int, i: Int): MetroRoutes.Stop? = routes.sequences[seq].at(i)
 
     companion object {
+        private const val DEPART_SLACK_MS = 10_000L
+
         fun distanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val r = 6_371_000.0
             val p1 = Math.toRadians(lat1)

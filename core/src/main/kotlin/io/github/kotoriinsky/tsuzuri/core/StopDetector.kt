@@ -27,7 +27,15 @@ class StopDetector(private val cfg: Config = Config()) {
 
     enum class Kind { STOP, DEPART }
 
-    data class Event(val kind: Kind, val t: Long, val detectedAt: Long)
+    data class Event(
+        val kind: Kind,
+        val t: Long,
+        val detectedAt: Long,
+        /** 由开门 / 关门台阶判出，[t] 是准确时刻（[DoorStepDetector]）。 */
+        val door: Boolean = false,
+        /** 刚关上又打开，车没动过：还在同一站。 */
+        val reopened: Boolean = false,
+    )
 
     private enum class State { IDLE, MOVING, STOPPED }
 

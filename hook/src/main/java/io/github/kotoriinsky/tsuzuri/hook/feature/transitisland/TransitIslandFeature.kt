@@ -177,6 +177,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val verdict: RideTracker.Verdict,
         val capsule: RideCapsule.Text?,
         val shown: String,
+        val onLines: Set<String>,
         val deferUntil: Long,
         val ride: RidePhase,
     )
@@ -529,7 +530,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         runCatching { nm.notify(islandId, notif) }
             .onSuccess {
-                scheduleCapsuleMarquee(host, spec.leftCapsule, spec.rightCapsule)
+                navMarquee.schedule(host, spec.leftCapsule, spec.rightCapsule)
                 scheduleNavExpire(sourceKey, if (spec.arrived) NAV_ARRIVED_EXPIRE_MS else NAV_STALE_EXPIRE_MS, spec.arrived)
                 hookCtx?.log(
                     Log.INFO,
@@ -565,6 +566,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         capsule: RideCapsule.Text? = null,
         /** 岛上显示的站：停站推算会走在报站 [station] 前面。 */
         shown: String = station,
+        /** 报站 [station] 自己的线路，交给定位围栏用；岛上写的是下一站时与 [lineItems] 不同。 */
+        stationLines: String = lines,
+        stationItems: List<TransitIsland.LineBadge> = lineItems,
     ) {
         val nm = host.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(nm)
@@ -596,8 +600,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         val leftCapsule = ride?.left ?: if (riding) "乘坐中" else station
         val rightCapsule = ride?.right ?: if (riding) shown else TransitIsland.compactCapsuleLines(lines)
         val cardSubtitle = lines.ifBlank { detail }
-        // 展开态标题只给一个站，保持极简聚焦
-        val expandTitle = ride?.title ?: shown
+        // 展开态标题只给一个站，和胶囊两段说同一句话
+        val expandTitle = ride?.title ?: if (riding) "$leftCapsule $shown" else shown
         val shouldFloat = !riding && !silentUpdate
 
         val bigIsland = JSONObject()
@@ -708,7 +712,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
 
         val notif = Notification.Builder(host, CHANNEL)
             .setSmallIcon(icon)
-            .setContentTitle(station)
+            .setContentTitle(expandTitle)
             .setContentText(cardSubtitle)
             .setContentIntent(if (reminderOnly) closePi else openPi)
             .setAutoCancel(false)
@@ -731,9 +735,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         host = host,
                         active = true,
                         station = station,
-                        lines = lines,
-                        lineColor = primaryColorHex,
-                        lineItems = TransitIsland.encodeLineItems(lineItems),
+                        lines = stationLines,
+                        lineColor = stationItems.firstOrNull()?.color ?: primaryColorHex,
+                        lineItems = TransitIsland.encodeLineItems(stationItems),
                         cityId = resolvedCityId,
                         riding = riding,
                     )
@@ -742,7 +746,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 val keepMs = if (alightDeadline > 0L) alightDeadline - SystemClock.elapsedRealtime() else METRO_AUTO_EXPIRE_MS
                 main.postDelayed(metroExpireRunnable, keepMs.coerceAtLeast(0L))
                 // 大岛弹出后与缩回胶囊后各巡检一次，对超长站名/线路 TextView 启用循环滚动并锁定 14sp 字号
-                scheduleCapsuleMarquee(host, leftCapsule, rightCapsule, riding)
+                scheduleMetroMarquee(host, leftCapsule, rightCapsule, riding)
                 hookCtx?.log(
                     Log.INFO,
                     "$TAG: 已挂出地铁岛 station=$station show=$expandTitle riding=$riding float=$shouldFloat badges=${lineItems.size} reminderOnly=$reminderOnly provider=$provider",
@@ -751,14 +755,15 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             .onFailure { hookCtx?.log(Log.WARN, "$TAG: 发送地铁岛失败", it) }
     }
 
-    private val capsuleMarquee = IslandCapsuleMarquee(TAG) { p, m -> hookCtx?.log(p, m) }
+    private val metroMarquee = IslandCapsuleMarquee(TAG) { p, m -> hookCtx?.log(p, m) }
+    private val navMarquee = IslandCapsuleMarquee(TAG) { p, m -> hookCtx?.log(p, m) }
 
-    private fun scheduleCapsuleMarquee(host: Context, leftText: String, rightText: String, riding: Boolean = false) =
+    private fun scheduleMetroMarquee(host: Context, leftText: String, rightText: String, riding: Boolean = false) =
         if (riding) {
             // 「即将到站」正好 56dp，默认限宽会让它滚起来；换字动画放完再巡检
-            capsuleMarquee.schedule(host, leftText, rightText, leftMaxDp = RIDE_LEFT_MAX_DP, firstDelayMs = RIDE_MARQUEE_DELAY_MS)
+            metroMarquee.schedule(host, leftText, rightText, leftMaxDp = RIDE_LEFT_MAX_DP, firstDelayMs = RIDE_MARQUEE_DELAY_MS)
         } else {
-            capsuleMarquee.schedule(host, leftText, rightText)
+            metroMarquee.schedule(host, leftText, rightText)
         }
 
     private fun buildMetroExpandRemoteViews(
@@ -1014,11 +1019,13 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     if (nextNativePkg.isNotEmpty()) lastMetroNativePkg = nextNativePkg
                     if (!effectiveRiding) rideTrail.reset(station)
                     if (tracked != null) setRidePhase(tracked.ride)
+                    val shown = tracked?.shown ?: station
+                    val items = badgesFor(shown, station, lineItems, tracked?.onLines.orEmpty())
                     postMetroIsland(
                         host = host,
                         station = station,
-                        lines = lines,
-                        lineItems = lineItems,
+                        lines = if (items === lineItems) lines else items.joinToString(" · ") { it.name },
+                        lineItems = items,
                         detail = detail,
                         reminderOnly = reminderOnly,
                         cityId = cityId,
@@ -1026,7 +1033,9 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                         riding = effectiveRiding,
                         silentUpdate = effectiveRiding || activeMetroStation.isNotEmpty(),
                         capsule = tracked?.capsule,
-                        shown = tracked?.shown ?: station,
+                        shown = shown,
+                        stationLines = lines,
+                        stationItems = lineItems,
                     )
                     if (tracked != null) {
                         lastMetroPost = MetroPost(station, lines, lineItems, detail, cityId, cityName, now)
@@ -1181,6 +1190,15 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private fun sameMetroStation(a: String, b: String): Boolean =
         a.isNotEmpty() && b.isNotEmpty() && MetroRoutes.norm(a) == MetroRoutes.norm(b)
 
+    /** 色块条跟着岛上写的站走：不是刚报的那一站，就只留所乘线路，别把上一站的换乘线路带过去。 */
+    private fun badgesFor(
+        shown: String,
+        reported: String,
+        items: List<TransitIsland.LineBadge>,
+        onLines: Set<String>,
+    ): List<TransitIsland.LineBadge> =
+        if (sameMetroStation(shown, reported)) items else RideCapsule.badgesOnLines(items, onLines)
+
     private fun setRidePhase(phase: RidePhase) {
         when (phase) {
             RidePhase.RIDING -> alightDeadline = 0L
@@ -1222,9 +1240,10 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 val out = engine.onStation(now, station, city, gated = riding && gated)
                 val verdict = out.verdict ?: RideTracker.Verdict.UNKNOWN
                 val d = out.display
-                val capsule = if (riding) RideCapsule.of(d, engine.tracker.detecting, engine.exiting) else null
-                hookCtx?.log(Log.INFO, "$TAG: 站序 station=$station city=$city gated=$gated verdict=$verdict show=${d.text()} cands=${d.candidates}")
-                Tracked(verdict, capsule, if (riding) d.current else station, engine.tracker.deferUntil, phaseOf(engine))
+                val capsule = if (riding) out.capsule else null
+                hookCtx?.log(Log.INFO, "$TAG: 站序 station=$station city=$city gated=$gated verdict=$verdict show=${d.text()} cap=${capsule?.title} cands=${d.candidates}")
+                val shown = if (riding) capsule?.station ?: d.current else station
+                Tracked(verdict, capsule, shown, engine.tracker.currentLines(), engine.tracker.deferUntil, phaseOf(engine))
             }
         }.onFailure {
             synchronized(rideLock) { rideEngine = null }
@@ -1237,16 +1256,15 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         synchronized(rideLock) {
             val engine = rideEngine ?: return
             val out = feed(engine) ?: return
-            val capsule = RideCapsule.of(out.display, engine.tracker.detecting, engine.exiting)
             val phase = phaseOf(engine)
             val onLines = engine.tracker.currentLines()
             val gen = rideGen
-            main.post { if (gen == rideGen) onRideMove(out, capsule, onLines, phase) }
+            main.post { if (gen == rideGen) onRideMove(out, onLines, phase) }
         }
     }
 
-    /** 停站 / 开动：静默换掉岛上的文字，不弹卡、不震动。 */
-    private fun onRideMove(out: RideEngine.Output, capsule: RideCapsule.Text?, onLines: Set<String>, phase: RidePhase) {
+    /** 停站 / 开动 / 快到站：静默换掉岛上的文字，不弹卡、不震动。 */
+    private fun onRideMove(out: RideEngine.Output, onLines: Set<String>, phase: RidePhase) {
         val host = hostContext ?: return
         val last = lastMetroPost ?: return
         if (activeMetroStation.isEmpty()) return
@@ -1256,15 +1274,15 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
             return
         }
         setRidePhase(phase)
-        val shown = out.display.current
-        val sameStation = MetroRoutes.norm(shown) == MetroRoutes.norm(last.station)
-        val items = if (sameStation) last.lineItems else RideCapsule.badgesOnLines(last.lineItems, onLines)
-        hookCtx?.log(Log.INFO, "$TAG: 乘车状态 ${out.kind} ${out.detail} phase=$phase show=${out.display.text()}")
+        val capsule = out.capsule
+        val shown = capsule?.station ?: out.display.current
+        val items = badgesFor(shown, last.station, last.lineItems, onLines)
+        hookCtx?.log(Log.INFO, "$TAG: 乘车状态 ${out.kind} ${out.detail} phase=$phase show=${out.display.text()} cap=${capsule?.title}")
         markRide(host, "live", mapOf("kind" to out.kind, "show" to (capsule?.title ?: "乘坐中 $shown")))
         postMetroIsland(
             host = host,
             station = last.station,
-            lines = if (sameStation) last.lines else items.joinToString(" · ") { it.name },
+            lines = if (items === last.lineItems) last.lines else items.joinToString(" · ") { it.name },
             lineItems = items,
             detail = last.detail,
             cityId = last.cityId,

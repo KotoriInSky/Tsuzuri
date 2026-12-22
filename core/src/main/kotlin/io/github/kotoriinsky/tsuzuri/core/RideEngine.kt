@@ -21,6 +21,8 @@ class RideEngine(
         val display: RideTracker.Display,
         /** 报站的取舍结果；停站 / 开动为 null。 */
         val verdict: RideTracker.Verdict? = null,
+        /** 此刻岛上该显示的文字；说不出确切的站为 null。 */
+        val capsule: RideCapsule.Text? = null,
     ) {
         fun fields(): Map<String, String> = linkedMapOf(
             "detail" to detail,
@@ -31,6 +33,7 @@ class RideEngine(
             "at" to display.atStation.toString(),
             "pred" to display.predicted.toString(),
             "cands" to display.candidates.toString(),
+            "cap" to capsule?.title.orEmpty(),
         )
     }
 
@@ -42,6 +45,13 @@ class RideEngine(
     private var pressureSeen = false
     /** 上过车：进站下楼也会换层，不能当成出站。 */
     private var rode = false
+    /** 这一段已经说过「即将到站」：到站前不再改回「下一站」。 */
+    private var near = false
+    /** 「到站」最晚显示到什么时候；0 = 不限。 */
+    private var dwellUntil = 0L
+    /** 停够久，已经改说下一站：除非人真的下车了，不再改回来。 */
+    private var dwellOver = false
+    private var lastCapsule: RideCapsule.Text? = null
 
     /** 坐过车、已经下车走离站台（出站或换乘），直到下一次开动。 */
     val alighted: Boolean get() = rode && pressureDetector.leftPlatform
@@ -55,6 +65,48 @@ class RideEngine(
         tracker.reset()
         pressureSeen = false
         rode = false
+        near = false
+        dwellUntil = 0L
+        dwellOver = false
+        lastCapsule = null
+    }
+
+    /** 此刻岛上该显示的文字。 */
+    private fun capsule(): RideCapsule.Text? = RideCapsule.of(
+        tracker.display(),
+        tracker.detecting,
+        exiting,
+        near = if (pressureSeen && tracker.legDistanceM() != null) near else null,
+        dwellOver = dwellOver,
+    )
+
+    /**
+     * 快到了没有：气压像进了站、且按距离也该到了；或者按距离算已经该到了还没动静。
+     * 报站只说明在往那站去（小爱实录提前 11–71 秒，也有迟到的），不拿它当「快到」。
+     */
+    private fun updateClock(t: Long) {
+        // 人已经下车就不催着换下一站
+        if (dwellUntil in 1..t && pressureDetector.seated) dwellOver = true
+        if (pressureDetector.platformMode) dwellOver = false
+        val runMs = tracker.legDistanceM()?.let { RideTiming.runMs(it) }
+        pressureDetector.legGateMs = if (runMs == null) 0L else (runMs * RideTiming.GATE).toLong()
+        if (near || runMs == null || pressureDetector.departedAt < 0) return
+        if (pressureDetector.departLoose) {
+            near = pressureDetector.arriving
+            return
+        }
+        val elapsed = t - pressureDetector.departedAt
+        near = elapsed >= runMs || pressureDetector.arriving && elapsed >= runMs * RideTiming.GATE
+    }
+
+    private fun output(
+        t: Long,
+        kind: String,
+        detail: String,
+        verdict: RideTracker.Verdict? = null,
+    ): Output {
+        lastCapsule = capsule()
+        return Output(t, kind, detail, tracker.display(), verdict, lastCapsule)
     }
 
     fun onAccel(t: Long, x: Float, y: Float, z: Float): Output? {
@@ -75,6 +127,7 @@ class RideEngine(
         }
         val wasOff = pressureDetector.leftTrain
         val wasAlighted = alighted
+        updateClock(t)
         val e = pressureDetector.feedPressure(t, hpa)
         if (e != null) return handle(e)
         // 报了「即将到站 Y」之后人下车就走：检测器不报停站，但人就在 Y
@@ -82,25 +135,43 @@ class RideEngine(
         if (!wasAlighted && alighted) {
             // 停站没判出来、也没报站：人已经走到另一层，一定是到了下一站
             tracker.onStop(t)
-            return Output(t, "alight", "interchange=${tracker.atInterchange()}", tracker.display())
+            return output(t, "alight", "interchange=${tracker.atInterchange()}")
+        }
+        // 停够久 / 快到了：没有事件，文字也要换
+        if (tracker.detecting) {
+            val c = capsule()
+            if (c != lastCapsule) return output(t, "phase", c?.title.orEmpty())
         }
         return null
     }
 
     private fun arrivedOnFoot(t: Long): Output {
         val at = tracker.onStop(t)
-        return Output(t, "stop", "at=$t walked=${at.orEmpty()}", tracker.display())
+        near = false
+        return output(t, "stop", "at=$t walked=${at.orEmpty()}")
     }
 
     private fun handle(e: StopDetector.Event): Output? = when (e.kind) {
         StopDetector.Kind.STOP -> {
-            val predicted = tracker.onStop(e.t)
-            Output(e.detectedAt, "stop", "at=${e.t} predicted=${predicted.orEmpty()}", tracker.display())
+            near = false
+            dwellOver = false
+            // 按「平」判的停站从减速就开始算，离开门还差约 20 秒；至少留 15 秒让人看见
+            dwellUntil = maxOf(e.t + DWELL_SHOW_MS + if (e.door) 0L else FLAT_LEAD_MS, e.detectedAt + DWELL_MIN_MS)
+            val predicted = if (e.reopened) {
+                tracker.onReopen()
+                "reopen"
+            } else {
+                tracker.onStop(e.t).orEmpty()
+            }
+            output(e.detectedAt, "stop", "at=${e.t} predicted=$predicted${if (e.door) " door" else ""}")
         }
         StopDetector.Kind.DEPART -> {
             rode = true
-            tracker.onDepart(e.t)
-            Output(e.detectedAt, "depart", "at=${e.t}", tracker.display())
+            near = false
+            dwellUntil = 0L
+            dwellOver = false
+            tracker.onDepart(e.t, exact = e.door)
+            output(e.detectedAt, "depart", "at=${e.t}${if (e.door) " door" else ""}")
         }
     }
 
@@ -112,11 +183,26 @@ class RideEngine(
             if (pressureDetector.leftTrain && tracker.awaitingStop) {
                 // 已经下车走了一阵才报到这站：报站晚了，人就在这站，不是又上了车
                 tracker.onStop(t)
+            } else if (pressureDetector.running) {
+                // 车已经在跑，只是还没判出来：这一站是正要去的，不是刚离开的
+                pressureDetector.assumeRunning(t)
+                rode = true
+                near = false
+                dwellUntil = 0L
+                dwellOver = false
+                tracker.onDepart(t)
             } else {
                 // 站台等车时报到前方站：人已经在车上，退出站台发车的严格口径
                 pressureDetector.exitPlatform()
             }
         }
-        return Output(t, "station", "${v.name} $station${if (source.isEmpty()) "" else " src=$source"}", tracker.display(), v)
+        return output(t, "station", "${v.name} $station${if (source.isEmpty()) "" else " src=$source"}", v)
+    }
+
+    private companion object {
+        /** 「到站」从开门起最多显示这么久，实录停站 16–36 秒；关门更早就更早换。 */
+        const val DWELL_SHOW_MS = 40_000L
+        const val DWELL_MIN_MS = 15_000L
+        const val FLAT_LEAD_MS = 20_000L
     }
 }

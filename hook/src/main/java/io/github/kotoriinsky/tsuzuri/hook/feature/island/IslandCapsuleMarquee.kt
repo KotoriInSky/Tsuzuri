@@ -26,6 +26,14 @@ import io.github.kotoriinsky.tsuzuri.core.CapsuleMarqueePolicy
  * - 系统在 4.5 s 巡检后会重新 setText 把双份文本换回单份，动画还在滚就会滚到空白；
  *   每帧检查内容：还是同一段就补回双份（同一内容最多 3 次），换了别的就停动画回原位。
  * - 视图移出窗口时停动画，重新挂上时恢复滚动；监听器可移除、不重复注册。
+ *
+ * 2026-12-22 修复（乘车实录：胶囊停在上一站、长站名被切断）：
+ * - 右侧的 maxWidth 固定为配置上限，不再写成当时的控件宽度。系统换文字时按控件测量结果定岛宽，
+ *   写窄了就再也长不回去：「3号线」112px 锁死后，172px 的「九龙湖站」只剩一半。
+ * - 系统换了文字就放手，绝不写回自己记着的旧文字。
+ * - 每次发新岛先作废上一次还没跑完的巡检。
+ *
+ * 一个实例只管一座岛：[schedule] 会放掉本实例之前接管的文字。
  */
 internal class IslandCapsuleMarquee(
     private val tag: String,
@@ -38,14 +46,17 @@ internal class IslandCapsuleMarquee(
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private val pending = ArrayList<Runnable>()
 
     private class MarqueeState(
+        val owner: IslandCapsuleMarquee,
         val fullText: String,
         val targetSizePx: Float,
         val maxLimitPx: Int,
         val adaptiveToViewWidth: Boolean,
         val fadePx: Int,
         val enforceSize: Boolean,
+        val originalGravity: Int,
     ) {
         var animator: ValueAnimator? = null
         var loopText: String = ""
@@ -86,11 +97,30 @@ internal class IslandCapsuleMarquee(
         val leftMaxPx = (leftMaxDp * density).toInt()
         val rightMaxPx = (rightMaxDp * density).toInt()
         val fadePx = (8f * density).toInt()
+        pending.forEach { main.removeCallbacks(it) }
+        pending.clear()
+        renewStates(leftText, rightText)
         val delays = longArrayOf(firstDelayMs, firstDelayMs + 600L, 2500L, 4500L)
         for (delay in delays) {
-            main.postDelayed({
-                applyIslandMarquee(leftText, rightText, leftMaxPx, rightMaxPx, fadePx, enforceSize)
-            }, delay)
+            val pass = Runnable { applyIslandMarquee(leftText, rightText, leftMaxPx, rightMaxPx, fadePx, enforceSize) }
+            pending += pass
+            main.postDelayed(pass, delay)
+        }
+    }
+
+    /** 新岛的文字要来了：不再用的放手，还用的重新计补写次数。 */
+    private fun renewStates(leftText: String, rightText: String) {
+        for (root in getDynamicIslandRoots()) {
+            walkTextViews(root) { tv ->
+                val state = tv.tag as? MarqueeState ?: return@walkTextViews
+                if (state.owner !== this) return@walkTextViews
+                if (state.fullText == leftText || state.fullText == rightText) {
+                    state.restoreCount = 0
+                    state.exhausted = false
+                } else {
+                    release(tv, state)
+                }
+            }
         }
     }
 
@@ -110,12 +140,10 @@ internal class IslandCapsuleMarquee(
                 if (!tv.javaClass.name.contains("TimerTextEffectView")) return@walkTextViews
                 val raw = tv.text?.toString()?.trim().orEmpty()
                 if (raw.isEmpty()) return@walkTextViews
-                val cleanRaw = raw.trimEnd('…', '.')
-                val prevState = tv.tag as? MarqueeState
                 val target = when {
-                    leftText.isNotEmpty() && matchesCapsuleText(raw, cleanRaw, prevState?.fullText, leftText) ->
+                    showsText(raw, leftText) ->
                         Target(leftText, leftMaxPx, adaptiveToViewWidth = false)
-                    rightText.isNotEmpty() && matchesCapsuleText(raw, cleanRaw, prevState?.fullText, rightText) ->
+                    showsText(raw, rightText) ->
                         Target(rightText, rightMaxPx, adaptiveToViewWidth = true)
                     else -> return@walkTextViews
                 }
@@ -138,7 +166,7 @@ internal class IslandCapsuleMarquee(
                     stopAnimator(tv, state, resetScroll = true)
                     state.scrolling = false
                     removeListeners(tv, state)
-                    if (tv.text?.toString() != state.fullText) tv.text = state.fullText
+                    writeSingle(tv, state)
                     return@walkTextViews
                 }
                 val singlePx = tv.paint.measureText(target.fullText)
@@ -148,7 +176,7 @@ internal class IslandCapsuleMarquee(
                     singlePx = singlePx,
                     cyclePx = cyclePx,
                     maxLimitPx = target.maxLimitPx,
-                    viewWidthPx = tv.width,
+                    viewWidthPx = visibleWidth(tv),
                     adaptiveToViewWidth = target.adaptiveToViewWidth,
                     pxPerSecond = pxPerSec,
                 )
@@ -178,22 +206,21 @@ internal class IslandCapsuleMarquee(
         if (existing != null &&
             existing.fullText == target.fullText &&
             existing.maxLimitPx == target.maxLimitPx &&
-            existing.adaptiveToViewWidth == target.adaptiveToViewWidth
+            existing.adaptiveToViewWidth == target.adaptiveToViewWidth &&
+            existing.owner === this
         ) {
             return existing
         }
-        if (existing != null) {
-            stopAnimator(tv, existing, resetScroll = true)
-            existing.scrolling = false
-            removeListeners(tv, existing)
-        }
+        if (existing != null) release(tv, existing)
         return MarqueeState(
+            owner = this,
             fullText = target.fullText,
             targetSizePx = targetPx,
             maxLimitPx = target.maxLimitPx,
             adaptiveToViewWidth = target.adaptiveToViewWidth,
             fadePx = fadePx,
             enforceSize = enforceSize,
+            originalGravity = tv.gravity,
         ).also { tv.tag = it }
     }
 
@@ -203,18 +230,15 @@ internal class IslandCapsuleMarquee(
      */
     private fun applyPlan(tv: TextView, state: MarqueeState, plan: CapsuleMarqueePolicy.Plan): Boolean {
         state.appliedViewWidth = tv.width
+        // 固定为配置上限，不能写成 plan.limitPx：那是当前文字的宽度，会把下一个更长的文字锁窄
+        if (tv.maxWidth != state.maxLimitPx) tv.maxWidth = state.maxLimitPx
         if (!plan.scroll) {
             stopAnimator(tv, state, resetScroll = true)
             state.scrolling = false
             state.loopWritten = false
             state.restoreCount = 0
-            if (state.adaptiveToViewWidth) {
-                if (tv.maxWidth != plan.limitPx) tv.maxWidth = plan.limitPx
-                ensureListeners(tv, state)
-            } else {
-                removeListeners(tv, state)
-            }
-            if (tv.text?.toString() != state.fullText) tv.text = state.fullText
+            if (state.adaptiveToViewWidth) ensureListeners(tv, state) else removeListeners(tv, state)
+            writeSingle(tv, state)
             return false
         }
 
@@ -224,8 +248,6 @@ internal class IslandCapsuleMarquee(
         state.limitPx = plan.limitPx
         // 先清字数限制与右对齐，再开启单行水平滚动
         if (tv.filters.isNotEmpty()) tv.filters = emptyArray()
-        if (tv.maxWidth != plan.limitPx) tv.maxWidth = plan.limitPx
-        tv.maxEms = Int.MAX_VALUE
         if (tv.gravity != (Gravity.START or Gravity.CENTER_VERTICAL)) {
             tv.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         }
@@ -256,7 +278,7 @@ internal class IslandCapsuleMarquee(
                     tv.text = state.loopText
                 } else {
                     // 动画期间系统把文字换成了别的站名：只停动画，不覆盖新文字
-                    stopMarqueeKeepText(tv, state)
+                    release(tv, state)
                     return false
                 }
             }
@@ -268,16 +290,9 @@ internal class IslandCapsuleMarquee(
         return true
     }
 
-    private fun matchesCapsuleText(
-        raw: String,
-        cleanRaw: String,
-        prevFullText: String?,
-        target: String,
-    ): Boolean =
-        raw == target ||
-            prevFullText == target ||
-            raw.startsWith("$target$MARQUEE_GAP") ||
-            (cleanRaw.length >= 2 && target.startsWith(cleanRaw))
+    /** 控件里现在是不是这段文字（单份、双份、被系统截断的都算）。只看现在显示的，不看以前接管过什么。 */
+    private fun showsText(raw: String, target: String): Boolean =
+        target.isNotEmpty() && CapsuleMarqueePolicy.matchContent(raw, target) != CapsuleMarqueePolicy.ContentMatch.OTHER
 
     private fun enforceCapsuleFontSize(tv: TextView, targetPx: Float) {
         runCatching { tv.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE) }
@@ -295,7 +310,8 @@ internal class IslandCapsuleMarquee(
                 if (tv.tag !== state || state.exhausted) return@OnLayoutChangeListener
                 val w = (v as? View)?.width ?: return@OnLayoutChangeListener
                 if (w <= 0 || w == state.appliedViewWidth) return@OnLayoutChangeListener
-                reapplyFromView(tv, state)
+                // 布局过程中不改文字，等这一轮布局完
+                main.post { if (tv.tag === state && !state.exhausted) reapplyFromView(tv, state) }
             }
             state.layoutListener = l
             tv.addOnLayoutChangeListener(l)
@@ -325,6 +341,10 @@ internal class IslandCapsuleMarquee(
     }
 
     private fun reapplyFromView(tv: TextView, state: MarqueeState) {
+        if (CapsuleMarqueePolicy.matchContent(tv.text, state.fullText) == CapsuleMarqueePolicy.ContentMatch.OTHER) {
+            release(tv, state)
+            return
+        }
         val singlePx = tv.paint.measureText(state.fullText)
         val cyclePx = tv.paint.measureText("${state.fullText}$MARQUEE_GAP").toInt().coerceAtLeast(1)
         val density = tv.resources.displayMetrics.density
@@ -332,7 +352,7 @@ internal class IslandCapsuleMarquee(
             singlePx = singlePx,
             cyclePx = cyclePx,
             maxLimitPx = state.maxLimitPx,
-            viewWidthPx = tv.width,
+            viewWidthPx = visibleWidth(tv),
             adaptiveToViewWidth = state.adaptiveToViewWidth,
             pxPerSecond = CapsuleMarqueePolicy.SCROLL_SPEED_DP_PER_SEC * density,
         )
@@ -346,14 +366,31 @@ internal class IslandCapsuleMarquee(
         if (resetScroll && tv.scrollX != 0) tv.scrollTo(0, 0)
     }
 
-    /** 内容换成了别的文字：停动画、回原位，不碰系统刚写入的新文字。 */
-    private fun stopMarqueeKeepText(tv: TextView, state: MarqueeState) {
+    /** 不再管这个控件：停动画、回原位。双份文本收回单份，系统刚写入的新文字不碰。 */
+    private fun release(tv: TextView, state: MarqueeState) {
         stopAnimator(tv, state, resetScroll = true)
         state.scrolling = false
-        state.loopWritten = false
-        state.restoreCount = 0
         removeListeners(tv, state)
         if (tv.tag === state) tv.tag = null
+        if (tv.gravity != state.originalGravity) tv.gravity = state.originalGravity
+        if (CapsuleMarqueePolicy.matchContent(tv.text, state.fullText) == CapsuleMarqueePolicy.ContentMatch.LOOP) {
+            tv.text = state.fullText
+        }
+    }
+
+    /** 收回单份文本；控件里已经是别的文字就不碰。 */
+    private fun writeSingle(tv: TextView, state: MarqueeState) {
+        if (tv.text?.toString() == state.fullText) return
+        if (CapsuleMarqueePolicy.matchContent(tv.text, state.fullText) != CapsuleMarqueePolicy.ContentMatch.OTHER) {
+            tv.text = state.fullText
+        }
+    }
+
+    /** 系统把控件设成整段文字的宽度，再由父布局裁掉放不下的部分：以两者里窄的为准。 */
+    private fun visibleWidth(tv: TextView): Int {
+        val p = tv.parent as? View ?: return tv.width
+        val inner = p.width - p.paddingLeft - p.paddingRight
+        return if (inner > 0) minOf(tv.width, inner) else tv.width
     }
 
     /** 同一内容补写次数用尽：停动画、回到单份文本。 */
@@ -363,7 +400,7 @@ internal class IslandCapsuleMarquee(
         state.loopWritten = false
         state.restoreCount = 0
         removeListeners(tv, state)
-        if (tv.text?.toString() != state.fullText) tv.text = state.fullText
+        writeSingle(tv, state)
         if (tv.scrollX != 0) tv.scrollTo(0, 0)
     }
 
@@ -425,7 +462,7 @@ internal class IslandCapsuleMarquee(
                     }
                     CapsuleMarqueePolicy.ContentMatch.OTHER -> {
                         a.cancel()
-                        stopMarqueeKeepText(tv, state)
+                        release(tv, state)
                     }
                 }
             }
