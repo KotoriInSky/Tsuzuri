@@ -1,5 +1,8 @@
 package io.github.kotoriinsky.tsuzuri.hook.feature.gesture
 
+import android.os.SystemClock
+import io.github.kotoriinsky.tsuzuri.core.gesture.FanHomeArbiter
+
 /**
  * 边缘手势浮层之间的互斥：**扇形小窗 ↔ 侧滑索引**。
  *
@@ -45,7 +48,8 @@ object OverlayArbiter {
      * 就可能已经发起了（`MulWinSwitchGestureHandler.handleFirstMove` → `startHomeTransition`）。
      *
      * 写方：扇形手势生命周期（接管时置起；DOWN/抬手/多指结束清掉）。
-     * 读方：`CornerSmallWindow.installHomeBlock()` 那条 hook —— 它决定要不要拦下
+     * 读方：`CornerSmallWindow` 的两条 hook —— `installRecentsBlock()` 拦桌面的
+     * 最近任务动画（全面屏手势走的是这条），`installHomeBlock()` 拦多窗那条
      * `MulWinSwitchTransition.startHomeTransition()`。
      *
      * 为什么用"这次手势归我们"而不是"浮层在场"作条件：**纯竖直上滑（回桌面）永远不会被
@@ -54,11 +58,34 @@ object OverlayArbiter {
      */
     @Volatile
     var fanOwnsGesture: Boolean = false
+        private set
+
+    /** 扇形最近一次认领的时刻（`uptimeMillis`）；每次按下清零。见 [FanHomeArbiter.GRACE_MS]。 */
+    @Volatile
+    var fanTakenAtMs: Long = 0L
+        private set
+
+    /** 扇形认领了当前这次触摸。 */
+    fun fanTake() {
+        fanTakenAtMs = SystemClock.uptimeMillis()
+        fanOwnsGesture = true
+    }
+
+    /** 扇形的这次触摸结束了（抬手 / 取消 / 多指）。认领时刻留着，拦迟到的请求。 */
+    fun fanRelease() {
+        fanOwnsGesture = false
+    }
+
+    /** 新的一次按下：上一次的认领彻底作废。 */
+    fun fanReset() {
+        fanOwnsGesture = false
+        fanTakenAtMs = 0L
+    }
 
     /**
      * **系统最近一次发起「上滑回桌面」的时刻**（`SystemClock.uptimeMillis()`，0 = 从没发生过）。
      *
-     * 写方：`CornerSmallWindow.installHomeBlock()` 那条 hook —— 它**放行**时记一笔
+     * 写方：`CornerSmallWindow` 的 `installRecentsBlock()` / `installHomeBlock()` —— **放行**时记一笔
      * （拦下时不记，因为那次根本没发起）。
      * 读方：扇形判定 —— 用来实现「**一次手势只出一个结果**」：
      *
