@@ -33,6 +33,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 import io.github.kotoriinsky.tsuzuri.core.DisplayNameOverrides
+import io.github.kotoriinsky.tsuzuri.hook.compat.WindowBlurCompat
+import kotlin.math.roundToInt
 
 /**
  * 侧滑索引的浮层：**一个窗口、四层内容**。
@@ -743,8 +745,8 @@ internal class SideIndexOverlay(
             finishExit()
             return
         }
-        // 模糊与压暗是窗口属性，不跟 View 的 alpha 走：现在就归零，过渡交给系统。
-        // 留到拆窗才撤，面板淡完了背景还糊着
+        // 逐帧模糊不可用时才有这两个标志。它们是窗口属性，不跟 View 的 alpha 走，
+        // 归零是一帧到位；留到拆窗才撤的话，面板淡完了背景还糊着
         val lp = r.layoutParams as? WindowManager.LayoutParams
         if (lp != null && lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0) {
             runCatching {
@@ -753,6 +755,7 @@ internal class SideIndexOverlay(
                 wm?.updateViewLayout(r, lp)
             }
         }
+        // 展开时挂的更新回调还在，模糊会跟着 alpha 一起退（见 [fadeBlurWith]）
         r.animate().alpha(0f).setDuration(EXIT_MS).setInterpolator(showInterpolator)
             .withEndAction { if (exitRoot === r) finishExit() }
             .start()
@@ -812,7 +815,8 @@ internal class SideIndexOverlay(
         // Appindex 的 showFloatingWindow 在开模糊时做 `params.flags |= 6`
         // （FLAG_DIM_BEHIND | FLAG_BLUR_BEHIND），关窗口时 `&= -7` 清掉。
         // 我们这里不需要那对「加/清」，理由见 applyBlurStateToWindow 的注释。
-        if (blurActive) {
+        val fadeBlur = blurActive && WindowBlurCompat.available
+        if (blurActive && !fadeBlur) {
             flags = flags or
                 WindowManager.LayoutParams.FLAG_DIM_BEHIND or
                 WindowManager.LayoutParams.FLAG_BLUR_BEHIND
@@ -842,7 +846,7 @@ internal class SideIndexOverlay(
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             gravity = Gravity.TOP or Gravity.START
-            applyBlurStateToWindow(this)
+            if (!fadeBlur) applyBlurStateToWindow(this)
             // 触摸穿透的悬浮窗会被系统压到 alpha=0.8（扇形小窗真机实测），面板与图标整体发透
             io.github.kotoriinsky.tsuzuri.hook.feature.gesture.TrustedOverlay.mark(this)
         }
@@ -855,6 +859,12 @@ internal class SideIndexOverlay(
         if (!ok) {
             Log.w(TAG, "加浮窗失败，本次侧滑索引不显示")
             return null
+        }
+
+        if (fadeBlur) {
+            // 压暗与模糊都跟着根节点的 alpha 走；压暗的量与窗口标志那条路相同
+            r.setBackgroundColor(Color.argb((BLUR_DIM_AMOUNT * 255).roundToInt(), 0, 0, 0))
+            fadeBlurWith(r)
         }
 
         // 遮罩在下、字母条与面板在上
@@ -886,6 +896,12 @@ internal class SideIndexOverlay(
             }
         })
         return r
+    }
+
+    /** 模糊半径 = 设定值 × [r] 当前的 alpha，淡入淡出都走它。 */
+    private fun fadeBlurWith(r: FrameLayout) {
+        val full = look.blurRadiusPx(density)
+        r.animate().setUpdateListener { WindowBlurCompat.setRadius(r, (full * r.alpha).roundToInt()) }
     }
 
     /**
