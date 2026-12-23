@@ -9,11 +9,13 @@ import android.os.Handler
 import android.provider.Settings
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.core.Catalog
+import io.github.kotoriinsky.tsuzuri.core.ScopeTarget
 import io.github.kotoriinsky.tsuzuri.core.VpnHotspot
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
 import io.github.kotoriinsky.tsuzuri.hook.InstallReport
+import io.github.kotoriinsky.tsuzuri.hook.compat.LoadedPackageCompat
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.Collections
@@ -54,9 +56,9 @@ internal object VpnHotspotTetheringFeature : Feature(Catalog.require(Catalog.VPN
 
     override fun install(ctx: HookContext): InstallReport {
         hookCtx = ctx
-        val cl = ctx.classLoader
-        val monitorCls = runCatching { Class.forName(CLS_UPSTREAM_MONITOR, false, cl) }.getOrNull()
+        val cl = tetheringClassLoader(ctx.classLoader)
             ?: return InstallReport(0, missing = listOf(CLS_UPSTREAM_MONITOR))
+        val monitorCls = Class.forName(CLS_UPSTREAM_MONITOR, false, cl)
         val stateCls = runCatching { Class.forName(CLS_UPSTREAM_STATE, false, cl) }.getOrNull()
             ?: return InstallReport(0, missing = listOf(CLS_UPSTREAM_STATE))
 
@@ -203,6 +205,17 @@ internal object VpnHotspotTetheringFeature : Feature(Catalog.require(Catalog.VPN
         hookCtx = null
         super.uninstall()
     }
+
+    /**
+     * TetheringNext 自己的 ClassLoader；它还没加载时返回 null，等下一次包回调再试。
+     *
+     * 本进程由 NetworkStack 与 TetheringNext 共用。进程启动时每个包各回调一次，总会轮到对的那个；
+     * 热重载不重放包回调，[given] 只会是 NetworkStack 的，得按包名去找。
+     */
+    private fun tetheringClassLoader(given: ClassLoader): ClassLoader? =
+        sequenceOf({ given }, { LoadedPackageCompat.classLoader(ScopeTarget.NETWORK_STACK_TETHERING.packageName) })
+            .mapNotNull { it() }
+            .firstOrNull { cl -> runCatching { Class.forName(CLS_UPSTREAM_MONITOR, false, cl) }.isSuccess }
 
     private fun hookSkipOffloadForVpn(
         ctx: HookContext,
