@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
  *
  * 形状裁切发生在这一层**之后**，而且轮廓采样 `IconShapes.outline` 本来就在 `core`
  * 里（纯数学），真机与预览共用同一份 —— 所以预览侧拿到位图后自己裁形即可，
- * 不需要把 `FanOverlay.circularIcon` 那套绘制搬出来。
+ * 不需要把 `FanIcons.render` 那套绘制搬出来。
  * 唯一的例外是 [COVER_SCALE]：真机为了让图标出血到形状外，会先把图标按它放大再裁，
  * 预览必须用**同一个系数**，否则同一张图在两边大小不一样。所以它定义在这里，
  * `FanOverlay` 反过来引用它（不许写两个字面量）。
@@ -162,7 +162,7 @@ object FanIconPreview {
     /**
      * 把 drawable 栅格化成 `size × size` 的方形位图。
      *
-     * 与 `FanOverlay.circularIcon` 的区别只有一处：**这里不裁形** ——
+     * 与 `FanIcons.render` 的区别只有一处：**这里不裁形** ——
      * 预览的形状裁切发生在 Compose 那侧（用同一份 `IconShapes.outline` 采样），
      * 在这里先裁一刀等于裁两次。其余（cover 放大、居中、ARGB_8888）逐项对齐。
      */

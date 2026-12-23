@@ -318,14 +318,14 @@ internal object FanIconAlpha {
  * ① 取谁的图标（回退链，一个字都没改）
  *      单项覆盖 → 单项图标包 → 整体图标包（含 iconback/mask/upon 合成）→ 自带图标
  * ② 裁成什么形状（这里）
- *      [FanOverlay.circularIcon] 把 ① 的结果按 [IconShape] 的轮廓裁一遍
+ *      [FanIcons.render] 把 ① 的结果按 [IconShape] 的轮廓裁一遍
  * ```
  *
  * ## 为什么裁剪落在**绘制层**而不是取图标那条链上
  *
  * 取图标那条链（`FanTargets.Pool.appIcon` / `shortcutIcon`）产出的是**原始 drawable**，
  * 它可以被图标包的 `iconback/mask/upon` 再合成一次；而屏幕上真正决定「圆 / 圆角方」的
- * 一直是 `FanOverlay.circularIcon` 里那个硬编码的 `addCircle` —— 也就是说
+ * 一直是 `FanIcons.render` 里那个硬编码的 `addCircle` —— 也就是说
  * **今天所有扇形图标都是被它裁成圆的**。形状只要不落在这里，就会被那个圆再裁一次，
  * 圆角方形的四个角会当场消失（「改了没反应」）。
  *
@@ -446,7 +446,7 @@ internal object FanIconShape {
  *
  * ## ⚠️ 这条边**不跟** `icon_alpha`（2026-09-19 解耦，别改回去）
  *
- * 上一版细边**烙在图标位图里面**：`FanOverlay.circularIcon` 把 drawable 与描边画进
+ * 上一版细边**烙在图标位图里面**：`FanIcons.render` 把 drawable 与描边画进
  * 同一张 `ARGB_8888`，之后 `FanView.drawSlot` 用 `iconPaint`（alpha = `icon_alpha`）
  * 画这张位图 —— 描边与图标共用同一个 alpha。当时的注释把这写成「耦合的正确实现」，
  * 还专门警告「不要为了让它跟着淡再给 `iconEdgePaint` 设一次 alpha，那会变成 alpha²」。
@@ -662,7 +662,7 @@ internal class FanSpec(
     /**
      * 图标的**形状**（`icon_shape`）。见 [FanIconShape] / [IconShape]。
      *
-     * 它只被绘制层用一次（[FanOverlay.circularIcon] 拿它替代原来写死的圆），
+     * 它只被绘制层用一次（[FanIcons.render] 拿它替代原来写死的圆），
      * 但**必须随几何一起发布**：[FanIconAlpha] 的注释里那条纪律同样适用 ——
      * 浮层是每次手势新建的，而配置是每次「清单或配置变化」时发布一次的，
      * 两者共用同一份快照才能保证「拖完滑杆立刻生效」且展开那一帧不读 Binder。
@@ -1099,7 +1099,7 @@ internal class FanConfig(
         // 图标不透明度（只影响图标位图的画笔，见 [FanIconAlpha]）。同样在这里读。
         val alpha = FanIconAlpha.resolve()
         // 图标形状（`icon_shape`）+ 它的两个可调数值（圆角 / 柔度）。同样在这里读：形状是
-        // **绘制那一层**的事（[FanOverlay.circularIcon] 用它替代原来的硬编码圆），
+        // **绘制那一层**的事（[FanIcons.render] 用它替代原来的硬编码圆），
         // 所以随几何一起，而不是在浮层里每帧现读配置 —— 展开期读 Binder 会拖慢第一帧
         // （见 [FanIconShape]）。三个键的解析（形状枚举 + 0→默认值 + 越界夹取）全在
         // `FanIconShape.resolve` 一处完成，绘制链只拿最终结果。

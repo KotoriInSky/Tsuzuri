@@ -131,6 +131,8 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
     private var bridge: FanGestureBridge? = null
     private var overlay: FanOverlay? = null
     private var guards: FanGuards? = null
+    /** 启动专用线程。不与清单扫描共用：那条优先级最低，还可能正忙着扫几秒。 */
+    private var launcher: ExecutorService? = null
     private var executor: ExecutorService? = null
     private var sampler: FanTargets.Recents.Sampler? = null
 
@@ -294,6 +296,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
             }
         }
         executor = exec
+        launcher = Executors.newSingleThreadExecutor { r -> Thread(r, "fp-fan-launch").apply { isDaemon = true } }
         startScan(ctx, myGeneration, attempt = 1)
         registerUnlockWatcher(ctx, app)
         watchRotation(ctx)
@@ -492,6 +495,8 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
 
         executor?.shutdownNow()
         executor = null
+        launcher?.shutdown()
+        launcher = null
 
         bridge?.stop()
         bridge = null
@@ -912,6 +917,17 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
             " first=" + pages[0].size + " " + screenDesc + " " + spec.describe() +
             " 严格判定距离=" + strictFind.toInt() + "px(4×slop)"
         Log.i(TAG, headline + "：" + lastSummary)
+        prewarmIcons(spec, pages)
+    }
+
+    /** 图标位图在后台先画好。拆卸途中线程池可能已经关了，那时展开会当场补画，不算错。 */
+    private fun prewarmIcons(spec: FanSpec, pages: List<List<FanTarget>>) {
+        val ov = overlay ?: return
+        runCatching {
+            executor?.execute {
+                runCatching { ov.prewarm(spec, pages) }.onFailure { Log.w(TAG, "预画扇形图标失败，展开时补画", it) }
+            }
+        }
     }
 
     /**
@@ -1105,7 +1121,18 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         if (hit == null) return
         val app = appContext ?: return
         val ctx = hookContext ?: return
+        val exec = launcher ?: return
+        // 启动全是同步的跨进程调用，真机一次占 107ms。放在主线程上，扇子的淡出（90ms）
+        // 一帧都放不出来：图标先僵在原地，再直接消失
+        exec.execute {
+            // 不用 [guarded]：它会去收扇子，那是主线程的事，而且这时已经在收了
+            runCatching { launch(ctx, app, hit) }
+                .onFailure { ctx.log(Log.ERROR, "[$TAG] 启动异常：${hit.key}", it) }
+        }
+    }
 
+    /** 真正的启动。**在 [launcher] 线程上跑**；要给用户看的提示由各启动路径自己切回主线程。 */
+    private fun launch(ctx: HookContext, app: Context, hit: FanTarget) {
         // ⚠️ 扇子里的项有**两类**（应用 / 快捷方式），必须走 [FanShortcuts.launch] 分发：
         // 它按 `shortcutId` 是不是 null 决定用 `LauncherApps.startShortcut` 还是既有那套
         // 三级降级的小窗启动。**不能只按包名启动** —— 用户点的是「微信·扫一扫」，
@@ -1135,8 +1162,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         // （成功 = 「小窗自检：xxx 已在 freeform（mode=5）」，失败 = WARN + 观察到的 mode），
         // 这样这条链路才有可验证的证据，而不是只有「hook 挂上了」。
         //
-        // 它内部起自己的后台线程做轮询 + Binder 调用，所以在主线程上这么调是安全的
-        // （规范禁的是输入线程/主线程上的同步 IPC，不是「有个后台线程在跑」）。
+        // 它内部起自己的后台线程做轮询 + Binder 调用，不会占住这条启动线程。
         //
         // 只对**应用项**做这个自检，三个条件缺一不可：
         //
