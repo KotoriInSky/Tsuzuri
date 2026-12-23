@@ -33,6 +33,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 import io.github.kotoriinsky.tsuzuri.core.DisplayNameOverrides
+import io.github.kotoriinsky.tsuzuri.hook.compat.WindowBlurCompat
+import kotlin.math.roundToInt
 
 /**
  * 侧滑索引的浮层：**一个窗口、四层内容**。
@@ -217,6 +219,11 @@ internal class SideIndexOverlay(
 
     /** 液态玻璃：本次手势开始时截的屏（折射底图），和挂上它的折射层。收窗时一起清。 */
     private var liquidBackdrop: android.graphics.Bitmap? = null
+
+    /** 正在淡出的窗口与它还在用的底图。对外它已经不存在了，见 [beginExit]。 */
+    private var exitRoot: FrameLayout? = null
+    private var exitBackdrop: android.graphics.Bitmap? = null
+    private val exitTimeout = Runnable { finishExit() }
     private var liquidLayer: SideIndexLiquidLayer? = null
 
     /** 视口。固定 1–3 行高，内容超出时由 [scrollTick] 滚动。 */
@@ -673,15 +680,18 @@ internal class SideIndexOverlay(
 
     // ── 收窗 ──────────────────────────────────────────────────────────
 
-    /** 收起浮层。**主线程**。手势结束、异常路径都走它。 */
-    fun dismiss() {
+    /**
+     * 收起浮层。**主线程**。手势结束、异常路径都走它。
+     *
+     * @param animate false = 立刻拆窗（卸载）
+     */
+    fun dismiss(animate: Boolean = true) {
         if (!onMain("dismiss")) return
-        val w = wm ?: return
+        if (wm == null) return
         stopScroll()
-        root?.let { runCatching { w.removeViewImmediate(it) } }
+        beginExit(animate)
         root = null
         liquidLayer = null
-        liquidBackdrop?.recycle()
         liquidBackdrop = null
         bar = null
         bubble = null
@@ -720,6 +730,51 @@ internal class SideIndexOverlay(
     }
 
     /**
+     * 把当前窗口交出去淡掉，淡完再拆。**主线程**。
+     *
+     * 状态由 [dismiss] 当场清空，所以淡出期间再划一次照常响应；窗口本来就不可触摸，
+     * 多留这 [EXIT_MS] 不挡任何操作。
+     */
+    private fun beginExit(animate: Boolean) {
+        val r = root ?: return
+        finishExit()
+        exitRoot = r
+        exitBackdrop = liquidBackdrop
+        // alpha 还是 0 = 第一帧都没画出来，没有东西可淡
+        if (!animate || released || r.alpha <= 0f) {
+            finishExit()
+            return
+        }
+        // 逐帧模糊不可用时才有这两个标志。它们是窗口属性，不跟 View 的 alpha 走，
+        // 归零是一帧到位；留到拆窗才撤的话，面板淡完了背景还糊着
+        val lp = r.layoutParams as? WindowManager.LayoutParams
+        if (lp != null && lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0) {
+            runCatching {
+                lp.dimAmount = 0f
+                lp.setBlurBehindRadius(0)
+                wm?.updateViewLayout(r, lp)
+            }
+        }
+        // 展开时挂的更新回调还在，模糊会跟着 alpha 一起退（见 [fadeBlurWith]）
+        r.animate().alpha(0f).setDuration(EXIT_MS).setInterpolator(showInterpolator)
+            .withEndAction { if (exitRoot === r) finishExit() }
+            .start()
+        // 息屏时动画没有帧可跑，不能让窗口一直挂着
+        main.postDelayed(exitTimeout, EXIT_TIMEOUT_MS)
+    }
+
+    /** 拆掉淡出中的窗口（播完、被下一次呼出顶掉、卸载）。没有就什么都不做。 */
+    private fun finishExit() {
+        val r = exitRoot ?: return
+        exitRoot = null
+        main.removeCallbacks(exitTimeout)
+        r.animate().cancel()
+        runCatching { wm?.removeViewImmediate(r) }
+        exitBackdrop?.recycle()
+        exitBackdrop = null
+    }
+
+    /**
      * 卸载时收干净。可以**从任何线程**调（[SideIndex.uninstall] 跑在框架线程上）：
      * 不在主线程就转投主线程。
      *
@@ -728,15 +783,12 @@ internal class SideIndexOverlay(
      */
     fun release() {
         released = true
-        if (onMain("release")) {
-            dismiss()
+        val clear = Runnable {
+            dismiss(animate = false)
+            finishExit()
             layout = null
-        } else {
-            main.post {
-                dismiss()
-                layout = null
-            }
         }
+        if (onMain("release")) clear.run() else main.post(clear)
     }
 
     // ── 窗口 ──────────────────────────────────────────────────────────
@@ -744,6 +796,7 @@ internal class SideIndexOverlay(
     private fun ensureWindow(): FrameLayout? {
         root?.let { return it }
         val w = wm ?: return null
+        finishExit()
         val r = FrameLayout(context)
 
         // TYPE_APPLICATION_OVERLAY(2038)：和 Appindex 同一个层级，也是我们上一版用的。
@@ -762,7 +815,8 @@ internal class SideIndexOverlay(
         // Appindex 的 showFloatingWindow 在开模糊时做 `params.flags |= 6`
         // （FLAG_DIM_BEHIND | FLAG_BLUR_BEHIND），关窗口时 `&= -7` 清掉。
         // 我们这里不需要那对「加/清」，理由见 applyBlurStateToWindow 的注释。
-        if (blurActive) {
+        val fadeBlur = blurActive && WindowBlurCompat.available
+        if (blurActive && !fadeBlur) {
             flags = flags or
                 WindowManager.LayoutParams.FLAG_DIM_BEHIND or
                 WindowManager.LayoutParams.FLAG_BLUR_BEHIND
@@ -792,7 +846,7 @@ internal class SideIndexOverlay(
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             gravity = Gravity.TOP or Gravity.START
-            applyBlurStateToWindow(this)
+            if (!fadeBlur) applyBlurStateToWindow(this)
             // 触摸穿透的悬浮窗会被系统压到 alpha=0.8（扇形小窗真机实测），面板与图标整体发透
             io.github.kotoriinsky.tsuzuri.hook.feature.gesture.TrustedOverlay.mark(this)
         }
@@ -805,6 +859,12 @@ internal class SideIndexOverlay(
         if (!ok) {
             Log.w(TAG, "加浮窗失败，本次侧滑索引不显示")
             return null
+        }
+
+        if (fadeBlur) {
+            // 压暗与模糊都跟着根节点的 alpha 走；压暗的量与窗口标志那条路相同
+            r.setBackgroundColor(Color.argb((BLUR_DIM_AMOUNT * 255).roundToInt(), 0, 0, 0))
+            fadeBlurWith(r)
         }
 
         // 遮罩在下、字母条与面板在上
@@ -820,17 +880,28 @@ internal class SideIndexOverlay(
         // 但关档必须关得彻底：显式置 false 比「碰巧不会触发」可信。
         r.setHapticFeedbackEnabled(hapticMode != SideIndexHaptics.Mode.OFF)
 
-        // 淡入：Flyme `ASearchLayout.animateShow()` —— alpha 0 → 1、150ms、
-        // `PathInterpolator(0.33f, 0f, 0.67f, 1f)`（Appindex 是同语义的 160ms alpha 动画，
-        // 形态值取 Flyme 的）。alpha 作用在根节点上，之后加进来的条与面板都跟着淡入，
-        // 所以这里设一次就够。
+        // 淡入。曲线取自 Flyme `ASearchLayout.animateShow()`。alpha 作用在根节点上，
+        // 之后加进来的条与面板都跟着淡入。
         //
-        // 退出**不做动画**：我们的窗口是每次手势新建、抬手就拆，给退出加 150ms
-        // 就意味着「抬手后窗口还得活着一会儿」，那会让「关态与未安装完全一致」
-        // 多出一段尾巴（还得在卸载路径上把它掐掉）。得不偿失，Flyme 是常驻窗口才这么做的。
+        // 从**首帧布局完**才开始计时：第一帧要量整个面板，在 addView 时就起跑的话，
+        // 这段时间会把动画吃掉一大截，看起来是直接蹦出来的。
         r.alpha = 0f
-        r.animate().alpha(1f).setDuration(SHOW_MS).setInterpolator(showInterpolator).start()
+        r.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                r.viewTreeObserver.removeOnPreDrawListener(this)
+                if (root === r) {
+                    r.animate().alpha(1f).setDuration(SHOW_MS).setInterpolator(showInterpolator).start()
+                }
+                return true
+            }
+        })
         return r
+    }
+
+    /** 模糊半径 = 设定值 × [r] 当前的 alpha，淡入淡出都走它。 */
+    private fun fadeBlurWith(r: FrameLayout) {
+        val full = look.blurRadiusPx(density)
+        r.animate().setUpdateListener { WindowBlurCompat.setRadius(r, (full * r.alpha).roundToInt()) }
     }
 
     /**
@@ -2323,8 +2394,14 @@ internal class SideIndexOverlay(
          *  因为余量真的可以是 0 —— 那时是「没余量可抬」，要走去底色的那一支）。 */
         const val NO_MEASURE = Int.MIN_VALUE
 
-        /** 浮层淡入：Flyme `ASearchLayout.animateShow()` 的 150ms。 */
-        const val SHOW_MS = 150L
+        /** 浮层淡入。Flyme 是 150ms，这里从首帧画完才计时，收短一点总时长相当。 */
+        const val SHOW_MS = 120L
+
+        /** 浮层淡出。比淡入短：抬手后画面要尽快让给打开的应用。 */
+        const val EXIT_MS = 100L
+
+        /** 淡出没跑完也强制拆窗的时限。 */
+        const val EXIT_TIMEOUT_MS = 400L
 
         /** 模糊的压暗量，取自 Appindex 的 `configureBlurBehavior`。
          *

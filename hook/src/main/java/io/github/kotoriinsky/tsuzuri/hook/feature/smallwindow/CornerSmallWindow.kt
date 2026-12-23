@@ -16,6 +16,7 @@ import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.PreviewWallpaperPush
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
 import io.github.kotoriinsky.tsuzuri.core.gesture.FanArmPolicy
+import io.github.kotoriinsky.tsuzuri.core.gesture.FanHomeArbiter
 import io.github.kotoriinsky.tsuzuri.core.gesture.FanRetract
 import io.github.kotoriinsky.tsuzuri.hook.Feature
 import io.github.kotoriinsky.tsuzuri.hook.HookContext
@@ -114,6 +115,9 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
     private const val BLOCKLIST_PORTRAIT = "blocklist_portrait"
     private const val BLOCKLIST_LANDSCAPE = "blocklist_landscape"
 
+    /** 最近任务动画的执行者（SystemUI 内的 WM Shell）。见 [installRecentsBlock]。 */
+    private const val RECENTS_HANDLER = "com.android.wm.shell.recents.RecentsTransitionHandler"
+
     /** 已打过的「拦下回桌面」条数。 */
     private var homeBlockedCount = 0
 
@@ -127,6 +131,8 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
     private var bridge: FanGestureBridge? = null
     private var overlay: FanOverlay? = null
     private var guards: FanGuards? = null
+    /** 启动专用线程。不与清单扫描共用：那条优先级最低，还可能正忙着扫几秒。 */
+    private var launcher: ExecutorService? = null
     private var executor: ExecutorService? = null
     private var sampler: FanTargets.Recents.Sampler? = null
 
@@ -277,7 +283,9 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         detector = det
         SwipeEventHub.addListener(det)
         val hub = SwipeEventHub.ensureInstalled(ctx)
+        homeBlockedCount = 0
         val homeBlock = installHomeBlock(ctx)
+        val recentsBlock = installRecentsBlock(ctx)
         val imeWatch = FanImeState.install(ctx) { track(it) }
 
         // 应用清单在后台扫：要 loadLabel 上百个包，在安装路径上同步做会把这次回调拖住几百毫秒。
@@ -288,6 +296,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
             }
         }
         executor = exec
+        launcher = Executors.newSingleThreadExecutor { r -> Thread(r, "fp-fan-launch").apply { isDaemon = true } }
         startScan(ctx, myGeneration, attempt = 1)
         registerUnlockWatcher(ctx, app)
         watchRotation(ctx)
@@ -304,14 +313,19 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         return InstallReport(
             // ⚠️ 计数口径：hub 那条输入通道 + 「拦回桌面」那条 hook 各自算一个，
             // 任一为 0 都要能从这行看出来（`hooked=0` 当失败处理）。
-            hooked = (if (hub.isEffective) 1 else 0) + homeBlock,
-            missing = hub.missing,
-            notes = hub.notes + listOf("corners=" + cfg.corners, "homeBlock=" + homeBlock, "imeWatch=" + imeWatch),
+            hooked = (if (hub.isEffective) 1 else 0) + homeBlock + recentsBlock,
+            missing = hub.missing + if (recentsBlock == 0) listOf(RECENTS_HANDLER) else emptyList(),
+            notes = hub.notes + listOf(
+                "corners=" + cfg.corners,
+                "homeBlock=" + homeBlock,
+                "recentsBlock=" + recentsBlock,
+                "imeWatch=" + imeWatch,
+            ),
         )
     }
 
     /**
-     * 拦住「上滑回桌面」那个转移 —— **扇形接管之后不让系统再把人送回桌面**。
+     * 拦住**多窗切换**自己发起的回桌面转移。全面屏手势的回桌面不走这里，见 [installRecentsBlock]。
      *
      * 落点（`research/decompiled/wms/.../miuimultiwinswitch/MulWinSwitchTransition.java:495-506`）：
      * 方法末尾那句 `mContext.startActivityAsUser(getHomeIntent(mContext), ...)` 就是**真正去桌面**。
@@ -370,6 +384,75 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         return n
     }
 
+    /**
+     * 拦住桌面发起的**最近任务动画**：全面屏手势回桌面 / 切最近任务走的都是它。
+     *
+     * 桌面（原生进程，挂不进去）把动画请求发到 SystemUI 的 `RecentsTransitionHandler`，
+     * 由 Shell 主线程执行；扇形的判定也在这个线程上，所以扇形已认领时一定拦得到。
+     * 为什么抢指针不够用，见 [FanHomeArbiter]。
+     *
+     * 拒绝时必须通知桌面，否则它会一直等动画开始。系统自己起不来转移时调的就是
+     * `onAnimationCanceledWithToHome`，这里只把 `toHome` 换成 false —— 人还在原来的应用里。
+     */
+    private fun installRecentsBlock(ctx: HookContext): Int {
+        val cls = try {
+            Class.forName(RECENTS_HANDLER, false, ctx.classLoader)
+        } catch (t: Throwable) {
+            ctx.log(Log.WARN, "[$TAG] 找不到 RecentsTransitionHandler，全面屏手势冲突无法消除")
+            return 0
+        }
+        var n = 0
+        for (m in cls.declaredMethods) {
+            // 同名还有一个 (IBinder, RemoteTransition) 重载，那是远程动画，不是手势
+            if (m.name != "startRecentsTransition") continue
+            val runnerAt = m.parameterTypes.indexOfFirst { it.simpleName == "IRecentsAnimationRunner" }
+            if (runnerAt < 0) continue
+            try {
+                track(
+                    ctx.module.hook(m).intercept { chain ->
+                        val now = android.os.SystemClock.uptimeMillis()
+                        val block = FanHomeArbiter.blocksRecents(
+                            OverlayArbiter.fanOwnsGesture, OverlayArbiter.fanTakenAtMs, now,
+                        )
+                        // 通知不到桌面就不拦：两个结果叠在一起，也好过桌面卡在等待里
+                        if (block && refuseRecents(ctx, chain.getArg(runnerAt))) {
+                            if (homeBlockedCount < HOME_BLOCK_LOG_MAX) {
+                                homeBlockedCount++
+                                ctx.log(
+                                    Log.INFO,
+                                    "[$TAG] 拦下桌面的最近任务动画：本次手势已归扇形（第 " + homeBlockedCount + " 次）",
+                                )
+                            }
+                            null // 系统自己拒绝时返回的也是 null
+                        } else {
+                            OverlayArbiter.homeStartedAtMs = now
+                            chain.proceed()
+                        }
+                    },
+                )
+                n++
+            } catch (t: Throwable) {
+                ctx.log(Log.WARN, "[$TAG] hook startRecentsTransition 失败", t)
+            }
+        }
+        if (n == 0) ctx.log(Log.WARN, "[$TAG] startRecentsTransition 一个都没匹配到")
+        return n
+    }
+
+    /** 告诉桌面「这次动画取消了，留在原应用」。@return 通知送到了没有 */
+    private fun refuseRecents(ctx: HookContext, runner: Any?): Boolean {
+        if (runner == null) return false
+        return try {
+            val m = runner.javaClass.methods.first { it.name == "onAnimationCanceledWithToHome" && it.parameterCount == 3 }
+            m.isAccessible = true
+            m.invoke(runner, null, null, false)
+            true
+        } catch (t: Throwable) {
+            ctx.log(Log.WARN, "[$TAG] 通知桌面取消动画失败，本次放行", t)
+            false
+        }
+    }
+
     override fun uninstall() {
         // 关态 = 和没装模块完全一致：摘监听、收窗口、停线程、丢清单、停守卫。
         // ForegroundTracker 与侧滑索引共用：按 key 释放，两个都卸了才真正停
@@ -389,6 +472,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
             it.reset()
         }
         detector = null
+        OverlayArbiter.fanReset()
 
         guards?.stop()
         guards = null
@@ -411,6 +495,8 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
 
         executor?.shutdownNow()
         executor = null
+        launcher?.shutdown()
+        launcher = null
 
         bridge?.stop()
         bridge = null
@@ -831,6 +917,17 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
             " first=" + pages[0].size + " " + screenDesc + " " + spec.describe() +
             " 严格判定距离=" + strictFind.toInt() + "px(4×slop)"
         Log.i(TAG, headline + "：" + lastSummary)
+        prewarmIcons(spec, pages)
+    }
+
+    /** 图标位图在后台先画好。拆卸途中线程池可能已经关了，那时展开会当场补画，不算错。 */
+    private fun prewarmIcons(spec: FanSpec, pages: List<List<FanTarget>>) {
+        val ov = overlay ?: return
+        runCatching {
+            executor?.execute {
+                runCatching { ov.prewarm(spec, pages) }.onFailure { Log.w(TAG, "预画扇形图标失败，展开时补画", it) }
+            }
+        }
     }
 
     /**
@@ -1024,7 +1121,18 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         if (hit == null) return
         val app = appContext ?: return
         val ctx = hookContext ?: return
+        val exec = launcher ?: return
+        // 启动全是同步的跨进程调用，真机一次占 107ms。放在主线程上，扇子的淡出（90ms）
+        // 一帧都放不出来：图标先僵在原地，再直接消失
+        exec.execute {
+            // 不用 [guarded]：它会去收扇子，那是主线程的事，而且这时已经在收了
+            runCatching { launch(ctx, app, hit) }
+                .onFailure { ctx.log(Log.ERROR, "[$TAG] 启动异常：${hit.key}", it) }
+        }
+    }
 
+    /** 真正的启动。**在 [launcher] 线程上跑**；要给用户看的提示由各启动路径自己切回主线程。 */
+    private fun launch(ctx: HookContext, app: Context, hit: FanTarget) {
         // ⚠️ 扇子里的项有**两类**（应用 / 快捷方式），必须走 [FanShortcuts.launch] 分发：
         // 它按 `shortcutId` 是不是 null 决定用 `LauncherApps.startShortcut` 还是既有那套
         // 三级降级的小窗启动。**不能只按包名启动** —— 用户点的是「微信·扫一扫」，
@@ -1054,8 +1162,7 @@ object CornerSmallWindow : Feature(Catalog.require(Catalog.CORNER_SMALL_WINDOW))
         // （成功 = 「小窗自检：xxx 已在 freeform（mode=5）」，失败 = WARN + 观察到的 mode），
         // 这样这条链路才有可验证的证据，而不是只有「hook 挂上了」。
         //
-        // 它内部起自己的后台线程做轮询 + Binder 调用，所以在主线程上这么调是安全的
-        // （规范禁的是输入线程/主线程上的同步 IPC，不是「有个后台线程在跑」）。
+        // 它内部起自己的后台线程做轮询 + Binder 调用，不会占住这条启动线程。
         //
         // 只对**应用项**做这个自检，三个条件缺一不可：
         //
@@ -1419,7 +1526,7 @@ internal class CornerFanDetector(
         fromHover = false
         // 上一次手势可能没走到 endGesture（比如事件流被系统掐断）——新的一次 DOWN 来了，
         // 说明上一次已经结束。这里兜底清掉，否则「拦回桌面」会一直是开的（回桌面就坏了）。
-        OverlayArbiter.fanOwnsGesture = false
+        OverlayArbiter.fanReset()
 
         // 守卫 1：息屏 / 锁屏 / 输入法可见
         if (!guards.ok) {
@@ -1566,7 +1673,7 @@ internal class CornerFanDetector(
         // 先摘悬停超时：别让它在手势做到一半时把扇子收走
         overlay.endHover()
         // 这次手势从头到尾都归我们（连 DOWN 一起消费），回桌面转移也不许发起
-        OverlayArbiter.fanOwnsGesture = true
+        OverlayArbiter.fanTake()
         return true
     }
 
@@ -1803,22 +1910,21 @@ internal class CornerFanDetector(
                 // 抢之前先让位：**系统在这次手势里已经发起回桌面** → 这次不接管。
                 // 回桌面发起后没法撤销，所以"谁先到归谁"——让用户拿到干净的桌面，
                 // 而不是"桌面 + 扇子"两个结果叠在一起（用户 2026-09-15 提的场景）。
-                if (OverlayArbiter.homeStartedAtMs >= downAtMs && downAtMs != 0L) {
+                if (FanHomeArbiter.systemWon(OverlayArbiter.homeStartedAtMs, downAtMs)) {
                     noteDecision("系统已先回桌面 → 本次不出扇（谁先到归谁）", inward, upward, d2, spec.density)
                     phase = DEAD
                     return false
                 }
+                // 先置标志再抢指针：抢指针会让桌面收尾，标志必须在那之前就位
+                OverlayArbiter.fanTake()
                 SwipeEventHub.pilfer()
                 noteDecision("方向锥确认→已抢指针", inward, upward, d2, spec.density)
-                // 这次触摸归我们 → 从现在起，系统那条「上滑回桌面」转移不许发起
-                // （见 CornerSmallWindow.installHomeBlock 与 OverlayArbiter.fanOwnsGesture）。
-                OverlayArbiter.fanOwnsGesture = true
                 phase = DECIDED
             }
 
             // 出扇前再让一次位：抢指针与出扇之间还隔着 `triggerPx`（本机 109px），
             // 系统那条回桌面完全可能在这段里发起（它比我们只数总距离要快）。
-            if (d2 >= spec.triggerPx2 && OverlayArbiter.homeStartedAtMs >= downAtMs && downAtMs != 0L) {
+            if (d2 >= spec.triggerPx2 && FanHomeArbiter.systemWon(OverlayArbiter.homeStartedAtMs, downAtMs)) {
                 noteDecision("系统在出扇前已回桌面 → 不出扇（谁先到归谁）", inward, upward, d2, spec.density)
                 phase = DEAD
                 return false
@@ -1866,7 +1972,7 @@ internal class CornerFanDetector(
         val wasFan = phase == FAN
         val endedAs = phase
         phase = IDLE
-        OverlayArbiter.fanOwnsGesture = false
+        OverlayArbiter.fanRelease()
         if (!wasFan) {
             // 抬手时还没出扇：**快划**（还没走到 4×slop 就抬手）是「很容易回桌面」最可能的形态，
             // 必须能和「起手都没成立」区分开 —— 所以这里把抬手时的 phase 也记一笔。
@@ -1900,7 +2006,7 @@ internal class CornerFanDetector(
     private fun onExtraPointer(): Boolean {
         val wasFan = phase == FAN
         phase = DEAD
-        OverlayArbiter.fanOwnsGesture = false
+        OverlayArbiter.fanRelease()
         if (wasFan) {
             bridge.cancel()
             return true

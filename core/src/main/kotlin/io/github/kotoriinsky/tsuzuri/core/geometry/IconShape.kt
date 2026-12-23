@@ -15,7 +15,7 @@ import kotlin.math.sin
  * 某个形状」必须有 `android.graphics.Canvas` / `Path`。所以：
  *
  *  - **这里**放形状的枚举与几何参数，以及一个**纯数学的轮廓采样函数**（[IconShapes.outline]）；
- *  - **hook 侧**（`FanOverlay.circularIcon`）拿采样出来的多边形去建 `Path`、裁位图。
+ *  - **hook 侧**（`FanIcons.render`）拿采样出来的多边形去建 `Path`、裁位图。
  *
  * 把采样函数放在这里而不是让 hook 自己算，理由与扇形几何同一条：
  * **设置界面的预览要和真机画出一模一样的形状**（预览只能依赖 core），

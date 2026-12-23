@@ -19,6 +19,7 @@ import android.os.Vibrator
 import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
@@ -27,7 +28,11 @@ import io.github.kotoriinsky.tsuzuri.core.geometry.FanArcs
 import io.github.kotoriinsky.tsuzuri.hook.feature.gesture.OverlayArbiter
 import io.github.kotoriinsky.tsuzuri.core.geometry.IconShape
 import io.github.kotoriinsky.tsuzuri.core.geometry.IconShapes
+import io.github.kotoriinsky.tsuzuri.core.gesture.FanDim
 import io.github.kotoriinsky.tsuzuri.core.gesture.FanRetract
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -118,15 +123,11 @@ internal class FanEdgeDrawing(
  *     就是同一条边缘上的第二个 touch owner。命中走 [FanSpec.hitTest]。
  *  2. **多加 `FLAG_NOT_FOCUSABLE`**：绝不抢输入焦点、绝不改 IME 目标。
  *
- * 变暗：Flyme 用魅族私有 flag `SHOW_WINDOW_MODE_DIM` + 一个独立的 `windowModeDim` 窗口
- * 我们没有那个 flag，**选了 `FLAG_DIM_BEHIND` + `dimAmount`** ——
- * 它就是 WM 提供的「独立变暗层」，语义和 Flyme 的独立 dim 窗口最接近，而且不用自己再画
- * 一层全屏 alpha（那要多一次全屏合成）。代价是变暗没有淡入：Flyme 的 dim 动画在
- * 未实测，没有可对齐的目标值。
+ * 变暗：窗口里自己画一层黑（[FanView.scrim]），随扇子一起进退（见 [FanDim]）。
+ * 原来用 `FLAG_DIM_BEHIND`，真机逐帧量过：出现有约 100ms 过渡，但 `dimAmount` 归零或拆窗时
+ * 是**一帧跳回原亮度**，系统不做收起过渡，也没法跟着手指收拢。
  *
- * 模糊：对照机上桌面被强模糊，这里**尝试** `setBlurBehindRadius`（公开 API 31+），
- * 设备不支持时 WM 会忽略它（不崩）。这是与侧滑索引浮层不同的一处选择 —— 那边明确不做模糊
- * （多一次 GPU 合成），但底角扇的模糊是实测到的 Flyme 视觉要素，且只在手势那 1~2 秒存在。
+ * 没有模糊。原来写过 `setBlurBehindRadius`，但一直缺 `FLAG_BLUR_BEHIND`，从来没生效过。
  *
  * ## 线程纪律
  *
@@ -142,6 +143,13 @@ internal class FanOverlay(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val vibrator = context.getSystemService(Vibrator::class.java)
     private val vibratorUsable = vibrator?.hasVibrator() ?: false
+
+    /** 振动专用线程，空闲 [HAPTIC_IDLE_MS] 自动退出。 */
+    private val haptics = ThreadPoolExecutor(
+        1, 1, HAPTIC_IDLE_MS, TimeUnit.MILLISECONDS, LinkedBlockingQueue(),
+        { r -> Thread(r, "fp-fan-haptic").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardPolicy(),
+    ).apply { allowCoreThreadTimeOut(true) }
 
     /**
      * 扇形是不是正展开着。
@@ -209,36 +217,14 @@ internal class FanOverlay(private val context: Context) {
 
     private var lastTickAt = -1L
 
-    /**
-     * 预渲染图标用的**复用**对象（见 [circularIcon]）。
-     *
-     * 它们只在 `show()` 里被主线程用一次，但 `FanOverlay` 是常驻单例
-     * （[CornerSmallWindow] 只建一个），每次展开都新建 `Path` / `Paint` 纯属浪费；
-     * 复用还能顺手保证「绘制期的分配」只有位图那一种。
-     */
-    private val iconClip = Path()
+    /** 图标位图，清单发布时在后台画好（见 [FanIcons]）。 */
+    private val iconBitmaps = FanIcons()
 
-    /**
-     * 细白边的轮廓。与 [iconClip] 同一件事的第二条路径（比它再缩一个线宽）。
-     *
-     * 为什么要两条：[iconClip] 决定**裁**到哪里，细边必须画在裁切**之后**且**再往里**
-     * 缩半个线宽 —— 否则线的外半边会被裁掉（原来是 `drawCircle(半径 − 线宽/2)`，
-     * 换成形状之后同样要「按轮廓缩进去描」）。
-     */
+    /** [IconShapeMask.prepare] 会一并给出裁切轮廓，这里只要细边，裁切那条用不到。 */
+    private val scratchClip = Path()
+
+    /** 细白边的轮廓：按裁切轮廓往外放半个线宽（正圆不用它，见 [edgeCircleRadius]）。 */
     private val iconEdgePath = Path()
-
-    /**
-     * 选中尺寸那一份位图用的裁切轮廓与（用不到的）描边轮廓。
-     *
-     * 为什么要第二份位图（2026-10-29，用户：「拉到 100% 图标还是发虚」）：位图原来只按静止尺寸画，
-     * 选中那一项要放大到 `selectionScale`（默认 122%），等于把小图拉大来画，必然发糊。
-     * 按选中尺寸另画一份，选中时直接用它，不再放大采样。
-     */
-    private val iconClipSelected = Path()
-    private val scratchEdgePath = Path()
-
-    /** 这一屏要不要按形状裁（`false` = 方形：保留原图边界，见 [IconShapes]）。 */
-    private var clipIcons = true
 
     /**
      * 细边的**圆**半径（px）；`> 0` 时用 `drawCircle` 画、`0` 时按 [iconEdgePath] 描边。
@@ -266,7 +252,7 @@ internal class FanOverlay(private val context: Context) {
      *
      * **那是错的**，理由是一条用户实测现象：`icon_alpha` 拉到 100% 时图标**依然看着有点透明**。
      * 因为 [ICON_EDGE_COLOR] 自带 `0x88`（= 53%）的 alpha，而这条边在「没有白底」
-     * 的前提下**是图标边界唯一的视觉来源**（见 [circularIcon] 的证据段）——
+     * 的前提下**是图标边界唯一的视觉来源**（见 [FanIcons.render] 的证据段）——
      * 它最高只有 53% 白，与壁纸混色后就表现为「整个图标发灰」。
      * 换句话说：`icon_alpha` 号称是「图标不透明度」，实际却连边都管不住，
      * 而它**唯一能调的那一层**（位图）在 100% 时本来就没有可调空间。
@@ -298,6 +284,9 @@ internal class FanOverlay(private val context: Context) {
     /** 这一屏的细边要不要画（`icon_edge`）。见 [FanIconEdge]。 */
     private var edgeEnabled = true
 
+    /** 清单或几何刚发布：把图标画好等着展开用。**后台线程**。 */
+    fun prewarm(spec: FanSpec, pages: List<List<FanTarget>>) = iconBitmaps.prewarm(spec, pages)
+
     // ── 生命周期（全部主线程） ─────────────────────────────────────────
 
     /**
@@ -326,16 +315,10 @@ internal class FanOverlay(private val context: Context) {
         this.page = 0
         this.lastSlot = -1
         // 形状轮廓**每屏建一次**（形状只与 形状/尺寸/线宽 有关，每一项都一样）。
-        // 必须在 `circularIcon` 之前：那里要拿它去裁每一个图标。
         prepareShape(spec)
-        val restSize = restIconSize(spec)
-        val selSize = selectedIconSize(spec)
         this.pages = pages.map { page ->
-            FanPage(
-                page,
-                page.map { t -> circularIcon(spec, t, restSize, iconClip) },
-                if (selSize > restSize) page.map { t -> circularIcon(spec, t, selSize, iconClipSelected) } else emptyList(),
-            )
+            val drawn = page.map { t -> iconBitmaps.get(spec, t) }
+            FanPage(page, drawn.map { it?.rest }, drawn.map { it?.selected })
         }
         // 图标不透明度（`icon_alpha`）**在展开前设一次**、不在 onDraw 里每帧算：
         // 它设在 [FanView] 的 `iconPaint` / `placeholderPaint` 上（那两把画笔是**每次展开新造**的，
@@ -361,6 +344,7 @@ internal class FanOverlay(private val context: Context) {
         }
         val v = FanView(context, spec, openToRight, moreSlot, edgeDrawing)
         v.setPage(this.pages[0])
+        root.addView(v.scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
         fan = v
         visible = true
@@ -529,6 +513,8 @@ internal class FanOverlay(private val context: Context) {
      */
     fun release() {
         released = true
+        iconBitmaps.release()
+        haptics.shutdown()
         if (onMain("release")) {
             dismissInternal()
         } else {
@@ -577,14 +563,6 @@ internal class FanOverlay(private val context: Context) {
             return
         }
         exitRoot = r
-        // 变暗与模糊一次性归零，过渡交给系统；留到拆窗才撤的话，图标收完了屏幕还暗着
-        (r.layoutParams as? WindowManager.LayoutParams)?.let { lp ->
-            runCatching {
-                lp.dimAmount = 0f
-                lp.setBlurBehindRadius(0)
-                wm?.updateViewLayout(r, lp)
-            }
-        }
         if (!launching) v.selection = -1
         val folded = v.collapse
         val openedMs = v.animMs
@@ -592,14 +570,16 @@ internal class FanOverlay(private val context: Context) {
         exitAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = when {
                 finishFold -> FanRetract.durationMs(FanRetract.EXIT_BASE_MS, folded, 1f, s.animationSpeed)
-                launching -> FanRetract.LAUNCH_HIDE_MS
+                launching -> FanDim.LAUNCH_MS
                 else -> openedMs.toLong().coerceAtLeast(1L)
             }
             interpolator = if (finishFold) SETTLE else LinearInterpolator()
             addUpdateListener {
                 val p = it.animatedValue as Float
+                v.undim(p)
                 when {
-                    launching -> v.hide(p)
+                    // 图标先走完，变暗多留一会儿：背景慢慢亮回来，小窗正好这时出现
+                    launching -> v.hide((p * FanDim.LAUNCH_MS / FanRetract.LAUNCH_HIDE_MS).coerceAtMost(1f))
                     finishFold -> v.collapse = folded + (1f - folded) * p
                     else -> v.rewind(openedMs * (1f - p))
                 }
@@ -657,8 +637,7 @@ internal class FanOverlay(private val context: Context) {
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-            WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         val lp = WindowManager.LayoutParams(
             // 显式用物理屏幕尺寸，而不是 MATCH_PARENT。
             //
@@ -678,10 +657,7 @@ internal class FanOverlay(private val context: Context) {
             // 窗口内容默认仍会被状态栏与导航栏 inset 裁掉 —— 变暗层就盖不到状态栏。
             fitInsetsTypes = 0
             gravity = Gravity.TOP or Gravity.START
-            dimAmount = DIM_AMOUNT
         }
-        // 跨窗口模糊：Flyme 的底角扇背后是强模糊。取不到/不支持就静默降级。
-        runCatching { lp.setBlurBehindRadius((BLUR_DP * density).toInt()) }
         // 不标的话系统把这个触摸穿透的悬浮窗压到 alpha=0.8，图标整体只有 80%（真机 dumpsys 实测）
         io.github.kotoriinsky.tsuzuri.hook.feature.gesture.TrustedOverlay.mark(lp)
 
@@ -731,11 +707,13 @@ internal class FanOverlay(private val context: Context) {
         v.rotationMs = rotationMs
         v.staggerMs = ringStaggerMs
         v.fadeMs = fadeMs
+        v.totalMs = tail
         v.animMs = 0f
-        v.alpha = 0f
+        // 不是 0：全透明的 View 会被整个跳过，图标贴图就得等动画第一帧才上传
+        v.alpha = PRIME_ALPHA
 
         animator?.cancel()
-        animator = ValueAnimator.ofFloat(0f, tail).apply {
+        val a = ValueAnimator.ofFloat(0f, tail).apply {
             duration = tail.toLong().coerceAtLeast(1L)
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -744,8 +722,18 @@ internal class FanOverlay(private val context: Context) {
                 v.syncAlpha()
                 v.invalidate()
             }
-            start()
         }
+        animator = a
+        // **首帧布局完才起跑**：新窗口的第一帧要向系统要画布，真机占 11–35ms。
+        // 在这之前就开始计时，动画开头会被它整段吃掉
+        val observer = v.viewTreeObserver
+        observer.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                v.viewTreeObserver.removeOnPreDrawListener(this)
+                if (animator === a) a.start()
+                return true
+            }
+        })
     }
 
     /**
@@ -764,168 +752,25 @@ internal class FanOverlay(private val context: Context) {
     private fun prepareShape(spec: FanSpec) {
         val prepared = IconShapeMask.prepare(
             params = spec.iconShapeParams,
-            clip = iconClip,
+            clip = scratchClip,
             edge = iconEdgePath,
-            // 位图边长取整数（与 [circularIcon] 里 createBitmap 的尺寸同一个表达式），
+            // 位图边长取整数（与 [FanIcons] 建位图的尺寸同一个表达式），
             // 否则轮廓与位图会差半个像素
-            size = max(1f, spec.iconDiameter).toInt().toFloat(),
-            // ⚠️ **px 而不是 dp**：这是上一版写死在 circularIcon 里的那个 `0.5f`
+            size = FanIcons.restSize(spec).toFloat(),
+            // ⚠️ **px 而不是 dp**：这是上一版写死在图标裁切里的那个 `0.5f`
             // （`addCircle(center, center, center - 0.5f)`）。保留它才能让「不配形状」
             // （= 正圆）的渲染逐像素不变 —— 顺手「修正」成 0.5dp 会让所有图标的半径
             // 多缩 1.6px，那是这次改动不该顺手改的东西。
-            inset = ICON_CLIP_INSET_PX,
+            inset = FanIcons.CLIP_INSET_PX,
             // 负的半个线宽 = 细边整条画在图标**外面**（2026-10-29）。原来往里缩半个线宽，
             // 53% 白的边就压在图标最外圈那 1dp 上，用户看着是「图标边缘有点透」，
             // icon_alpha 拉满也去不掉。挪到外面后图标像素一个不盖，白边仍是外轮廓。
             edgeInset = -spec.iconEdgeWidthPx / 2f,
         )
-        clipIcons = prepared.clipIcons
         edgeCircleRadius = prepared.edgeCircleRadius
-        val selSize = selectedIconSize(spec)
-        if (selSize > restIconSize(spec)) {
-            IconShapeMask.prepare(
-                params = spec.iconShapeParams,
-                clip = iconClipSelected,
-                edge = scratchEdgePath,
-                size = selSize.toFloat(),
-                inset = ICON_CLIP_INSET_PX,
-                edgeInset = -spec.iconEdgeWidthPx / 2f,
-            )
-        }
         edgeEnabled = spec.iconEdgeEnabled && spec.iconEdgeWidthPx > 0f
         // 线宽同时更新到画笔上（每一屏一次，不是每个图标一次）
         iconEdgePaint.strokeWidth = spec.iconEdgeWidthPx
-    }
-
-    /**
-     * 把一个应用图标渲染成**用户选的形状**的位图（缺省是正圆）。
-     *
-     * ## 依据（HyperGesture `xposed/FanOverlayView.java`）
-     *
-     * ```
-     * 底座   **没有白底**；它画的是一个近全透明的黑圆 + 投影（`showBackdrop` 另有角部径向渐变）
-     *        0x01000000 + shadowLayer(9dp, dy 3dp, 0x5C000000)          :115-116,412-414
-     * 裁切   图标按 **cover 放大到 1.16 × 直径**，再被「半径 = 直径/2」的圆裁掉
-     *        target = 1.16 * diameter; scale = max(target/iw, target/ih)  :642-647
-     *        iconClipPath.addCircle(cx, cy, diameter/2) + clipPath()      :652-657
-     * 描边   半径 − 0.5dp 处一条 1dp、53% 白（0x88FFFFFF）的细边         :117-119,423-426
-     * 圆角   **没有圆角半径这个参数**，就是纯圆（`addCircle` 做 clipPath）  :652-657
-     * ```
-     *
-     * ## 形状是后加的**一层**（原来的「纯圆」是它的缺省值）
-     *
-     * 参照实现与我们的缺省都是正圆 —— `icon_shape` 没声明时走的就是原来那条
-     * `addCircle` 分支（逐字保留），所以**不配形状 = 和加这个参数之前一模一样**。
-     * 用户选了别的形状时，[IconShapeMask] 把轮廓换成对应的多边形
-     * （采样在契约层，和设置界面的预览**共用同一个函数**，所以预览与真机逐点一致）。
-     *
-     * ⚠️ 形状**不参与「谁赢」**：这里收到的 [target] 已经是
-     * 「单项覆盖 > 单项图标包 > 整体图标包 > 自带图标」那条链的最终结果，
-     * 这一步只是把它裁一刀（见 [IconShapeMask] 的类注释）。
-     *
-     * ## 为什么扇形这边没有「图标圆角半径」设置项
-     *
-     * 侧滑索引那边有 `icon_radius`（0–18dp，`core/Catalog.kt` 的 `SIDE_INDEX`）—— 那条
-     * pref 对的是**Flyme 侧滑索引把图标直贴、不裁圆角**的形态。扇形这边的形状是
-     * **枚举**（圆 / 圆角方 / 超椭圆 / 水滴 / 方），不是一个半径量程：两条证据
-     *
-     *  1. 参照实现只有 `force_circular_icons` 这个**布尔**（`ConfigContract.java:222`），
-     *     形状永远是纯圆，没有任何半径量程；
-     *  2. 魅族真机截图里的圆是**正圆**：`meizu-04-corner-clean.png` 上图标边界在 8 个方向
-     *     的半径 = 70…74px（均值 ≈72、标准差 ≈1.2），换算是 1.7% —— 圆角方形的轴/对角
-     *     半径会差 20% 上下，这里是圆。
-     *
-     * ```
-     *
-     * ## ⚠️ 上一版这里是「白底圆 + 缩到 0.76 的图标」，两处都错
-     *
-     *  - **没有白底**。魅族真机截图（`research/compare/meizu-04-corner-clean.png`）的径向
-     *    像素剖线：微信图标从圆心到半径 ≈72px 都是绿色（`100,192,138`），到 72px 直接
-     *    变成背景灰 `196,196,196`，**中间没有白色环**；QQ 的白色圆盘半径同样是 ≈72px。
-     *    也就是说那些看着像「白底圆」的图标（QQ / AI / VSCode）**是应用图标自己的白底
-     *    被裁成了圆**，浮层没有额外画底。参照片（微信绿底铺满整个圆）与参照代码一致。
-     *  - **不是 0.76 的「安全区」**，是**放大到 1.16 倍再裁**（`max()` 取 cover，故意让它
-     *    出血）。0.76 那个数没有出处 —— 上一版注释写的「启动器画自适应图标的常规安全区」
-     *    是我按常识猜的；真机上图标是铺满整个圆的（微信绿底一直长到圆边）。
-     *
-     * 细白边保留（宽度/开不开现在可调，见 [FanIconEdge]）：去掉白底之后，它是图标边界
-     * 唯一的视觉来源 —— 深色图标压在深色壁纸上会糊成一片，而选中描环是画在 `r + 6dp` 上的
-     * （在图标**外面**），救不了边界。
-     * 它比裁切轮廓**再缩进半个线宽**画，让整条边留在位图里（上游是让边压住裁切圆，
-     * 外缘会超出裁切圆半个线宽；我们的位图尺寸就 = 图标直径，超出会被位图边界切掉）。
-     *
-     * ⚠️ **细白边不在这里画**（2026-09-19 解耦）：它由 [`FanView.drawSlot`]
-     * 用 `iconEdgePaint` 单独描一笔，**不经过位图、不经过 `iconPaint`**，所以
-     * `icon_alpha` 怎么调它都恒为 53% —— 见 [iconEdgePaint] 里那条完整论证。
-     * 这里只负责「drawable 转成形状」这一件事。
-     *
-     * **这个方法在 [show] 里调**（展开前一次性做好），`onDraw` 只做 `drawBitmap` ——
-     * 绘制路径里不许分配 / 不许建位图（见 [FanView.onDraw]）。
-     */
-    /** 静止尺寸位图的边长：与 [prepareShape] 里轮廓的尺寸同一个表达式，否则轮廓与位图差半个像素。 */
-    private fun restIconSize(spec: FanSpec): Int = max(1f, spec.iconDiameter).toInt()
-
-    /** 选中尺寸位图的边长（选中放大 ≤ 1 时与静止尺寸相同，不另画）。 */
-    private fun selectedIconSize(spec: FanSpec): Int =
-        max(restIconSize(spec), (spec.iconDiameter * spec.selectionScale).roundToInt())
-
-    private fun circularIcon(spec: FanSpec, target: FanTarget, size: Int, iconClip: Path): Bitmap? {
-        return try {
-            val d = target.icon ?: return null
-            val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val c = Canvas(b)
-            val center = size / 2f
-            // cover：取 max 而不是 min，图标溢出形状的边界，由下面的 clipPath 裁掉。
-            // intrinsic 为 0 的 drawable（部分自适应图标）会让除法炸掉，兜成 1。
-            val cover = ICON_COVER_SCALE * size
-            val iw = max(1, d.intrinsicWidth)
-            val ih = max(1, d.intrinsicHeight)
-            val scale = max(cover / iw, cover / ih)
-            val dw = (iw * scale).roundToInt()
-            val dh = (ih * scale).roundToInt()
-            c.save()
-            // 轮廓由 [prepareShape] 在展开前建好；方形那一档**不裁**（保留原图边界）
-            if (clipIcons) {
-                c.clipPath(iconClip)
-                // ── 抗锯齿底（2026-09-19 加）───────────────────────────────────
-                // 为什么在这里：`clipPath` 是**带抗锯齿**的，圆周那圈像素只有部分覆盖，
-                // 于是它们的 alpha 是从 1 渐降到 0 的中间值（典型 0.3–0.6）。
-                // 这圈像素紧接着被 `drawSlot` 的 `drawBitmap` **缩放采样**（`diameter` 是
-                // 动态的：展开动画 0.78→1.0、选中放大、脉冲），采样又会把邻近的几个
-                // 半透明像素混在一起 → 边界整圈带着「发虚」的观感。
-                //
-                // 更关键的是：这圈混色**不是 `icon_alpha` 造成的**，所以它也**修不掉** ——
-                // `icon_alpha` 走 `Paint.setAlpha`，是**乘性**的（`结果 = 位图alpha × paint alpha`），
-                // 100% 时乘 1，边缘该多少还是多少。用户报的「拉到 100% 还是有点透明」
-                // 就是这个：圆内部是实心的，只有边界那圈是半透明。
-                //
-                // 在 clip 之后铺一层**近全透明的白**，把这些像素的 alpha 抬到 1（本来就
-                // 该是 1 —— 它们在圆内），同时色相影响小到看不见。`ALPHA_8` 那种
-                // 「直接把 alpha 拍平」的做法在这里不可行：底图是 `ARGB_8888`，
-                // 而且我们要保留 drawable 自己的半透明区域（部分图标带透明边）。
-                c.drawColor(ICON_AA_BACKING_COLOR)
-            }
-            d.setBounds(
-                (center - dw / 2f).roundToInt(),
-                (center - dh / 2f).roundToInt(),
-                (center + dw / 2f).roundToInt(),
-                (center + dh / 2f).roundToInt(),
-            )
-            d.draw(c)
-            c.restore()
-            // ⚠️ **细白边不在这里画**（2026-09-19 解耦）：
-            //
-            // 上一版把它和 drawable 画进**同一张位图**，于是位图整体由 `iconPaint`
-            // （alpha = `icon_alpha`）画出去时边也跟着淡 —— 结果是「`icon_alpha` 拉满、
-            // 图标依然有点透明」，因为 `ICON_EDGE_COLOR` 自带 `0x88`（53%）的 alpha。
-            // 边现在改由 [`FanView.drawSlot`] 用 `iconEdgePaint` **单独描一笔**，
-            // 不经过位图、不经过 `iconPaint`，所以**恒为 53%**。
-            // 理由与「为什么不再烙进位图」的完整论证见 [iconEdgePaint]。
-            b
-        } catch (t: Throwable) {
-            Log.w(TAG, "图标转形状失败，改用占位圆", t)
-            null
-        }
     }
 
     /**
@@ -945,8 +790,11 @@ internal class FanOverlay(private val context: Context) {
         val now = SystemClock.uptimeMillis()
         if (lastTickAt >= 0 && now - lastTickAt < TICK_MIN_INTERVAL_MS) return
         lastTickAt = now
-        runCatching {
-            vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+        // 振动是一次同步的跨进程调用，真机占 4–5ms，120Hz 下就是半帧多，不能放在主线程上
+        haptics.execute {
+            runCatching {
+                vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+            }
         }
     }
 
@@ -1021,26 +869,13 @@ internal class FanOverlay(private val context: Context) {
         const val STAGGER_BASE_MS = 1200f
 
         const val TICK_MIN_INTERVAL_MS = 35L
+        const val HAPTIC_IDLE_MS = 5_000L
+
+        /** 起跑前那一帧的不透明度：看不见，但足够让图标贴图先上传。 */
+        const val PRIME_ALPHA = 0.01f
 
         /** 停留兜底时长。见 [staleTick]。 */
         const val STALE_TIMEOUT_MS = 10_000L
-
-        /** 变暗强度。Flyme 的 dim 数值未实测，取一个「明显压暗但不至于看不清」的值。 */
-        const val DIM_AMOUNT = 0.45f
-
-        /** 跨窗口模糊半径。Flyme 的模糊半径未实测，取系统常用量级。 */
-        const val BLUR_DP = 22f
-
-        /**
-         * 图标按 **cover** 放大到「图标直径 × 它」再裁圆（`FanOverlayView.java:642`）。
-         *
-         * 1.16 不是拍脑袋的：等价于「只保留图标原始尺寸的中央 1/1.16 ≈ 86%」，
-         * 也就是**故意让图标出血**、由圆去裁。上一版这里是 0.76（缩到安全区内），
-         * 方向正好相反 —— 见 [circularIcon] 的证据段。
-         */
-        // 值定义在 FanIconPreview：设置界面的预览要用**同一个**系数，
-        // 否则同一张图标在预览与真机上大小不一样。这里只做转发，**不许再写一个 1.16**
-        const val ICON_COVER_SCALE = FanIconPreview.COVER_SCALE
 
         /**
          * ⚠️ **这两个常量已经不在了**（`ICON_EDGE_STROKE_DP = 1f` / `ICON_EDGE_DP = 0.5f`）：
@@ -1053,16 +888,6 @@ internal class FanOverlay(private val context: Context) {
          *    是 0.5px、在低密度机器上却是 2dp —— 同一个参数两种粗细。
          * 这里不再留常量，就是为了让「谁算这个数」只有一个答案。
          */
-
-        /**
-         * 裁切轮廓相对位图边缘的缩进（**px**）。
-         *
-         * ⚠️ 它是 px 不是 dp，这是**有意保留**的历史值：上一版这里写的是
-         * `iconClip.addCircle(center, center, center - 0.5f)` —— 那个 0.5 是像素。
-         * 改成 `0.5dp`（本机 1.625px）看着更「对」，但会把所有图标的裁切半径改小 1.6px，
-         * 也就是**顺手改了渲染**。这次改动只加形状，不动缺省形状的样子。
-         */
-        const val ICON_CLIP_INSET_PX = 0.5f
 
         /**
          * 细白边颜色 `0x88FFFFFF` —— 53% 白（`FanOverlayView.java:119` 的 `-1996488705`）。
@@ -1079,45 +904,6 @@ internal class FanOverlay(private val context: Context) {
          * （`FanOverlayView.java:117-119`，那边没有图标不透明度这个概念）。
          */
         const val ICON_EDGE_COLOR = 0x88FFFFFF.toInt()
-
-        /**
-         * 裁切边缘的**抗锯齿底**：`0xF0FFFFFF`（94% 白）。
-         *
-         * ## 它解决什么（用户报的「拉到 100% 还是有点透明」）
-         *
-         * `clipPath(iconClip)` 带抗锯齿 → 圆周那圈像素只有部分覆盖 → alpha 是中间值
-         * （0.3–0.6）。而 `drawSlot` 的 `drawBitmap` 几乎**总在缩放**这张位图
-         * （`diameter = iconDiameter × (0.78 + 0.22 × reveal) × 选中放大 × 脉冲`），
-         * 缩放采样又把这几个半透明像素混在一起 → 边界整圈发虚。
-         *
-         * 这圈混色**不是 `icon_alpha` 造成的，所以也修不掉**：那个参数走
-         * `Paint.setAlpha`，是**乘性**的（`结果 = 位图alpha × paint alpha`），
-         * 100% 时乘 1，边缘该多少还是多少。圆内部本来就是实心的 ——
-         * 用户看到的「透明」全在边界那一圈上。完整链路见 [circularIcon]。
-         *
-         * ## 为什么是这个值（两个约束把它夹出来的）
-         *
-         *  - **alpha 要够高**：底是画在 drawable **下面**的，最终像素 = `底 × (1−a) + 图 × a`，
-         *    其中 `a` 是被覆盖的比例。想把 0.4 的覆盖抬到接近 1，底色 alpha 得 0.9 以上 ——
-         *    取 94% 时最差的 0.3 覆盖也能抬到 `0.94 + 0.06×0.3 ≈ 0.96`。
-         *  - **色相要够淡**：它只在**圆内**可见（clip 之外被裁掉），而圆内像素马上会被
-         *    drawable 自己盖住 —— drawable 是 **cover 放大 1.16 倍**画的，必然铺满整个圆。
-         *    所以底色实际上**只在抗锯齿那圈露出来**，也就是它唯一的作用范围。
-         *
-         * ## 为什么不写纯白（`0xFFFFFFFF`）
-         *
-         * 那样就没给自己留余地了：`drawable` 如果**自带透明边**（部分图标是这样，
-         * 也是我们刻意保留的），纯白底会在那些位置透出一圈白。留 6% 的余量让它淡一点，
-         * 既够抬 alpha、又不至于把「图标自己的透明」变成白。
-         *
-         * ## 与 `icon_edge` 的关系
-         *
-         * **两者独立，互不替代**：这条底解决「边缘发虚」（抗锯齿混色），
-         * 细白边解决「深色图标压在深色壁纸上糊成一片」（对比度）。
-         * 底是**无条件的**（只要裁切就有混色，与用户开不开描边无关）；
-         * 描边由用户决定。这就是「两个都做、但底更淡」的组合。
-         */
-        const val ICON_AA_BACKING_COLOR = 0xF0FFFFFF.toInt()
     }
 }
 
@@ -1168,7 +954,7 @@ private class FanView(
      *
      * 为什么要传进来而不是让 [FanView] 自己建：轮廓与线宽**每屏只该算一次**
      * （形状只与形状/尺寸/线宽有关，每一项都一样），而 `prepareShape` 已经在主线程上
-     * 做完了这件事 —— 那边同时给 [circularIcon] 用同一批轮廓去裁图标。
+     * 做完了这件事 —— [FanIcons] 裁图标用的是同一个 [IconShapeMask]。
      * 两边各建一份会让「边落在哪」与「图标裁到哪」有漂移的空间。
      *
      * `null` = 这一屏不画边（`icon_edge` 关着或线宽 0）—— 见 [FanEdgeDrawing]。
@@ -1218,7 +1004,35 @@ private class FanView(
     fun syncAlpha() {
         val fadeIn = if (fadeMs > 0f) (animMs / fadeMs).coerceIn(0f, 1f) else 1f
         alpha = fadeIn * FanRetract.alpha(collapse) * (1f - hidden)
+        if (dimAtExit < 0f) setDim(FanDim.opening(animMs, totalMs) * FanRetract.alpha(collapse))
     }
+
+    /** 背后的变暗层。只改不透明度、不重画内容，由 [FanOverlay] 垫在本 View 下面。 */
+    val scrim: View = View(context).apply {
+        setBackgroundColor(Color.BLACK)
+        alpha = 0f
+    }
+    private var dim = 0f
+
+    /** 开始收起那一刻的变暗程度；< 0 = 还没在收。 */
+    private var dimAtExit = -1f
+
+    /** 收起一帧：变暗从开始收的那一刻往 0 退，[progress] 是收起动画的进度。 */
+    fun undim(progress: Float) {
+        if (dimAtExit < 0f) dimAtExit = dim
+        setDim(FanDim.closing(dimAtExit, progress))
+    }
+
+    private fun setDim(level: Float) {
+        dim = level
+        scrim.alpha = FanDim.STRENGTH * level
+    }
+
+    /**
+     * 图标之间不叠（细边在图标外沿），淡入淡出直接乘到每一笔上。
+     * 默认的 true 会让系统每帧先画到一张全屏离屏图上再合成。
+     */
+    override fun hasOverlappingRendering(): Boolean = false
 
     /** 展开动画已经播了多少毫秒；由 [FanOverlay] 的动画器写。 */
     var animMs = 0f
@@ -1226,6 +1040,9 @@ private class FanView(
     var rotationMs = 0f
     var staggerMs = 0f
     var fadeMs = 0f
+
+    /** 展开动画总长，变暗按它铺满全程。 */
+    var totalMs = 0f
 
     private var items: List<FanTarget> = emptyList()
     private var icons: List<Bitmap?> = emptyList()
