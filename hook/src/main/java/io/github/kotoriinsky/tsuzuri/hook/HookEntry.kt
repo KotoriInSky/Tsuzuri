@@ -200,8 +200,10 @@ class HookEntry : XposedModule() {
         processName = param.processName
         log(Log.INFO, TAG, "hot reload 完成：process=$processName，重装 hook")
         // ⚠️ HotReloadedParam 只继承 ModuleLoadedParam（只有 processName / isSystemServer），
-        // **没有 ClassLoader**。所以用首次安装时缓存下来的宿主 ClassLoader：
-        // 进程没变、宿主 ClassLoader 也没变，只有模块自己的代码被换成了新版本。
+        // **没有 ClassLoader**。[hostClassLoader] 是旧代码的静态字段，新代码里是空的，
+        // 所以实际取到的是 `currentApplication()` 的 ClassLoader。
+        // ⚠️ 一个进程装着多个 APK 时，它只是第一个包的（2026-12-23 真机：VPN 热点共享
+        // 每次热重载都装出 0 个 hook）。目标在别的包里的特性要自己用 LoadedPackageCompat 找。
         val classLoader = hostClassLoader
             ?: SystemUiEnv.context()?.classLoader
             ?: ClassLoader.getSystemClassLoader()
