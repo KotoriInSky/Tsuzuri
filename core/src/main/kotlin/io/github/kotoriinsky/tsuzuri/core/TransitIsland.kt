@@ -39,6 +39,8 @@ object TransitIsland {
     const val ACTION_METRO_EVENT = "io.github.kotoriinsky.tsuzuri.METRO_GEOFENCE_EVENT"
     /** SystemUI 请求负一屏通过原生能力（如小爱微信乘车码小程序）亮码的内部广播。 */
     const val ACTION_METRO_LAUNCH = "io.github.kotoriinsky.tsuzuri.METRO_QR_LAUNCH"
+    /** SystemUI 告诉负一屏岛上现在是哪一站，小爱建议的乘车码卡片跟着显示同一站；active=false 为不再干预。 */
+    const val ACTION_METRO_SHOWN = "io.github.kotoriinsky.tsuzuri.METRO_SHOWN"
     /** 海外地铁围栏模拟坐标测试广播（仅用于开发/真机验证）。 */
     const val ACTION_OVERSEAS_TEST_LOC = "io.github.kotoriinsky.tsuzuri.OVERSEAS_METRO_TEST_LOC"
     /** 模块内更新海外地铁离线包后，通知 system_server 热重载索引的广播。 */
@@ -82,6 +84,10 @@ object TransitIsland {
     const val METRO_SOURCE_AICR = "aicr"
     /** SystemUI 内部：被压着的报站到点重送时带上，不再压。 */
     const val EXTRA_METRO_RELEASED = "released"
+
+    /** 卡片改成岛上的站以后，小爱原来报的站名与线路留在这两个字段：站序判断只认它们，否则等于自己给自己报站。 */
+    const val SLOT_SRC_STATION = "tsuzuri_src_station"
+    const val SLOT_SRC_LINES = "tsuzuri_src_lines"
 
     /** 支持的地图与出行导航包名集合。 */
     val MAP_PACKAGES: Set<String> = setOf(
@@ -373,7 +379,9 @@ object TransitIsland {
         if (defaultFlag == "1") return null
 
         // 站名只认明确站点字段，绝不再用通用 title 兜底（防止串台抓取其他业务卡片标题）
+        val srcStation = stringField(slots, SLOT_SRC_STATION)
         val station = firstNonBlank(
+            srcStation,
             stringField(slots, "location_name"),
             stringField(slots, "locationName"),
             stringField(slots, "stationName"),
@@ -383,7 +391,7 @@ object TransitIsland {
         )
         if (station.isEmpty()) return null
 
-        val rawLineData = slots?.get("line_info")
+        val rawLineData = if (srcStation.isNotEmpty()) slots?.get(SLOT_SRC_LINES) else slots?.get("line_info")
             ?: slots?.get("lineData")
             ?: metroItem["line_info"]
             ?: metroItem["lineData"]
@@ -460,6 +468,29 @@ object TransitIsland {
         if (subCat.equals("metro_qr_code", ignoreCase = true)) return true
 
         return false
+    }
+
+    /**
+     * 把小爱建议的乘车码卡片改成岛上的站，要写哪些字段；不是带站名的乘车码卡、或已经一致时返回空。
+     * @param slot 读卡片现有字段
+     */
+    fun metroCardPatch(topic: String, slot: (String) -> String?, station: String, items: List<LineBadge>): Map<String, String> {
+        val current = slot("location_name").orEmpty()
+        if (station.isEmpty() || current.isEmpty() || slot("default_flag") == "1") return emptyMap()
+        if (!topic.contains("metro_qr_code", ignoreCase = true) || topic.contains("metro_education", ignoreCase = true)) return emptyMap()
+        if (MetroRoutes.norm(current) == MetroRoutes.norm(station)) return emptyMap()
+        val patch = LinkedHashMap<String, String>()
+        if (slot(SLOT_SRC_STATION).isNullOrEmpty()) {
+            patch[SLOT_SRC_STATION] = current
+            patch[SLOT_SRC_LINES] = slot("line_info").orEmpty()
+        }
+        patch["location_name"] = station
+        if (items.isNotEmpty()) {
+            patch["line_info"] = items.joinToString(",", "{", "}") {
+                "\"${it.name.replace("\\", "").replace("\"", "")}\":\"${resolveAccentColor(it.color)}\""
+            }
+        }
+        return patch
     }
 
     private fun parseLineBadges(raw: Any?): List<LineBadge> {

@@ -360,4 +360,48 @@ class TransitIslandTest {
         assertEquals("八通线", TransitIsland.compactCapsuleLines("八通线"))
         assertEquals("乘车码", TransitIsland.compactCapsuleLines(""))
     }
+
+    private val metroTopic = "metro_qr_code.metro_qr_code.open_metro_code"
+
+    @Test
+    fun `乘车码卡片改成岛上的站，小爱原来报的站另存`() {
+        val card = mutableMapOf<String, String>("location_name" to "西直门站", "line_info" to """{"2号线":"#0052A5","4号线":"#008C95"}""")
+        val patch = TransitIsland.metroCardPatch(metroTopic, card::get, "积水潭站", listOf(TransitIsland.LineBadge("2号线", "#0052A5")))
+        card += patch
+        assertEquals("积水潭站", card["location_name"])
+        assertEquals("""{"2号线":"#0052A5"}""", card["line_info"])
+        assertEquals("西直门站", card[TransitIsland.SLOT_SRC_STATION])
+        // 岛走到下一站再改一次，留的仍是小爱原来那份
+        card += TransitIsland.metroCardPatch(metroTopic, card::get, "鼓楼大街站", emptyList())
+        assertEquals("鼓楼大街站", card["location_name"])
+        assertEquals("西直门站", card[TransitIsland.SLOT_SRC_STATION])
+    }
+
+    @Test
+    fun `改过的卡片再收到时，报站仍按小爱原来那份算`() {
+        val slots = mapOf(
+            "location_name" to "积水潭站",
+            "line_info" to """{\"2号线\":\"#0052A5\"}""",
+            TransitIsland.SLOT_SRC_STATION to "西直门站",
+            TransitIsland.SLOT_SRC_LINES to """{\"4号线\":\"#008C95\"}""",
+        ).entries.joinToString(",") { "\"${it.key}\":\"${it.value}\"" }
+        val event = TransitIsland.parseMetroDelivery(
+            action = "com.miui.servicedelivery.updateDataSet",
+            deliveryEntityJson = """{"intentServiceInfoList":[{"instanceId":"metro_code.subway.enter","extraInfo":{"topicName":"$metroTopic"},"slots":{$slots}}]}""",
+        )
+        assertNotNull(event)
+        assertEquals("西直门站", event.station)
+        assertEquals("4号线", event.lines)
+    }
+
+    @Test
+    fun `不该改的卡片不动：同一站、低优兜底、教学、别的业务`() {
+        fun patch(topic: String, vararg slots: Pair<String, String>) =
+            TransitIsland.metroCardPatch(topic, mapOf(*slots)::get, "积水潭站", emptyList())
+        assertTrue(patch(metroTopic, "location_name" to "积水潭").isEmpty(), "只差一个「站」字")
+        assertTrue(patch(metroTopic, "location_name" to "西直门站", "default_flag" to "1").isEmpty())
+        assertTrue(patch(metroTopic).isEmpty(), "没有站名")
+        assertTrue(patch("metro_qr_code.metro_qr_code_education.metro_education", "location_name" to "西直门站").isEmpty())
+        assertTrue(patch("hotel.check_in", "location_name" to "西直门站").isEmpty())
+    }
 }
