@@ -45,8 +45,14 @@ class RideEngine(
     private var pressureSeen = false
     /** 上过车：进站下楼也会换层，不能当成出站。 */
     private var rode = false
-    /** 这一段已经说过「即将到站」：到站前不再改回「下一站」。 */
+    /** 这一段已经说过「即将到站」：到站前不再改回「下一站」，除非是减速误判（[nearBySlowing]）。 */
     private var near = false
+    private var nearBySlowing = false
+    /** 这一段减速误判过几次。 */
+    private var slowMisses = 0
+    /** 最近一次停站 / 开动 / 接受报站的时刻。 */
+    private var lastMoveAt = 0L
+    private var stoppedAt = -1L
     /** 「到站」最晚显示到什么时候；0 = 不限。 */
     private var dwellUntil = 0L
     /** 停够久，已经改说下一站：除非人真的下车了，不再改回来。 */
@@ -55,6 +61,13 @@ class RideEngine(
 
     /** 坐过车、已经下车走离站台（出站或换乘），直到下一次开动。 */
     val alighted: Boolean get() = rode && pressureDetector.leftPlatform
+
+    /**
+     * 人还在车上：坐过车、没下车走动，而且近期有过停站 / 开动 / 报站。
+     * 隧道里的定位常停在几站之外，这时说「离站」的围栏都不可信。
+     */
+    fun onTrain(t: Long): Boolean = rode && pressureSeen && !pressureDetector.platformMode &&
+        t - lastMoveAt < if (pressureDetector.moving) ON_TRAIN_RUN_MS else ON_TRAIN_STOP_MS
 
     /** 可以提示出站亮码：换乘站分不清出站还是换乘，还没认出是哪一站也不提示。 */
     val exiting: Boolean get() = alighted && tracker.display().atStation && !tracker.atInterchange()
@@ -65,7 +78,9 @@ class RideEngine(
         tracker.reset()
         pressureSeen = false
         rode = false
-        near = false
+        clearNear()
+        lastMoveAt = 0L
+        stoppedAt = -1L
         dwellUntil = 0L
         dwellOver = false
         lastCapsule = null
@@ -81,7 +96,7 @@ class RideEngine(
     )
 
     /**
-     * 快到了没有：气压像进了站、且按距离也该到了；或者按距离算已经该到了还没动静。
+     * 快到了没有：列车在减速 / 气压像进了站，且按距离也差不多了；或者按距离算早该到了还没动静。
      * 报站只说明在往那站去（小爱实录提前 11–71 秒，也有迟到的），不拿它当「快到」。
      */
     private fun updateClock(t: Long) {
@@ -90,13 +105,27 @@ class RideEngine(
         if (pressureDetector.platformMode) dwellOver = false
         val runMs = tracker.legDistanceM()?.let { RideTiming.runMs(it) }
         pressureDetector.legGateMs = if (runMs == null) 0L else (runMs * RideTiming.GATE).toLong()
-        if (near || runMs == null || pressureDetector.departedAt < 0) return
-        if (pressureDetector.departLoose) {
-            near = pressureDetector.arriving
-            return
-        }
+        if (runMs == null || pressureDetector.departedAt < 0) return
+        if (near && !nearBySlowing) return
         val elapsed = t - pressureDetector.departedAt
-        near = elapsed >= runMs || pressureDetector.arriving && elapsed >= runMs * RideTiming.GATE
+        val loose = pressureDetector.departLoose
+        val sure = when {
+            loose -> pressureDetector.arriving
+            pressureDetector.arriving && elapsed >= runMs * RideTiming.GATE -> true
+            // 有隧道气压可看时宁可等它，估算在弯道段会少算近一分钟
+            else -> elapsed >= runMs * if (pressureDetector.runRangeHpa >= RideTiming.TUNNEL_RANGE_HPA) RideTiming.OVERDUE else 1.0
+        }
+        val slowing = !sure && pressureDetector.slowing && slowMisses < SLOW_MISS_MAX &&
+            elapsed >= runMs * if (loose) RideTiming.SLOWING_GATE_LOOSE else RideTiming.SLOWING_GATE
+        if (nearBySlowing && !sure && !slowing) slowMisses++
+        nearBySlowing = slowing
+        near = sure || nearBySlowing
+    }
+
+    private fun clearNear() {
+        near = false
+        nearBySlowing = false
+        slowMisses = 0
     }
 
     private fun output(
@@ -147,13 +176,19 @@ class RideEngine(
 
     private fun arrivedOnFoot(t: Long): Output {
         val at = tracker.onStop(t)
-        near = false
+        clearNear()
         return output(t, "stop", "at=$t walked=${at.orEmpty()}")
     }
 
-    private fun handle(e: StopDetector.Event): Output? = when (e.kind) {
+    private fun handle(e: StopDetector.Event): Output? {
+        lastMoveAt = e.detectedAt
+        return moved(e)
+    }
+
+    private fun moved(e: StopDetector.Event): Output = when (e.kind) {
         StopDetector.Kind.STOP -> {
-            near = false
+            stoppedAt = e.t
+            clearNear()
             dwellOver = false
             // 按「平」判的停站从减速就开始算，离开门还差约 20 秒；至少留 15 秒让人看见
             dwellUntil = maxOf(e.t + DWELL_SHOW_MS + if (e.door) 0L else FLAT_LEAD_MS, e.detectedAt + DWELL_MIN_MS)
@@ -167,7 +202,7 @@ class RideEngine(
         }
         StopDetector.Kind.DEPART -> {
             rode = true
-            near = false
+            clearNear()
             dwellUntil = 0L
             dwellOver = false
             tracker.onDepart(e.t, exact = e.door)
@@ -178,6 +213,7 @@ class RideEngine(
     /** @param gated 见 [RideTracker.onStation]。 */
     fun onStation(t: Long, station: String, city: String = "", source: String = "", gated: Boolean = false): Output {
         val v = tracker.onStation(station, t, city, gated)
+        if (v !in IGNORED) lastMoveAt = t
         if (v == RideTracker.Verdict.START) pressureDetector.assumeOnPlatform()
         if (pressureDetector.platformMode && tracker.lastStationAhead) {
             if (pressureDetector.leftTrain && tracker.awaitingStop) {
@@ -185,24 +221,47 @@ class RideEngine(
                 tracker.onStop(t)
             } else if (pressureDetector.running) {
                 // 车已经在跑，只是还没判出来：这一站是正要去的，不是刚离开的
-                pressureDetector.assumeRunning(t)
-                rode = true
-                near = false
-                dwellUntil = 0L
-                dwellOver = false
-                tracker.onDepart(t)
+                missedDepart(t)
             } else {
                 // 站台等车时报到前方站：人已经在车上，退出站台发车的严格口径
                 pressureDetector.exitPlatform()
             }
+        } else if (tracker.lastStationAhead && pressureDetector.stopped && !pressureDetector.platformMode &&
+            stoppedAt >= 0 && t - stoppedAt >= MISSED_DEPART_MS
+        ) {
+            // 停了这么久又报到前方站：上一站的开动漏判了，不认的话下一次波动会被当成又开过一站
+            missedDepart(t)
         }
         return output(t, "station", "${v.name} $station${if (source.isEmpty()) "" else " src=$source"}", v)
     }
 
+    /** 车其实已经开了，正往刚报到的那一站去。 */
+    private fun missedDepart(t: Long) {
+        pressureDetector.assumeRunning(t)
+        rode = true
+        clearNear()
+        dwellUntil = 0L
+        dwellOver = false
+        tracker.onDepart(t)
+    }
+
     private companion object {
+        /** 同一段里误判到这么多次，说明这条线的气压起伏看不出减速，只按走平和时间提示，免得来回跳。 */
+        const val SLOW_MISS_MAX = 2
+        /** 停站实录不超过 45 秒。 */
+        const val MISSED_DEPART_MS = 60_000L
         /** 「到站」从开门起最多显示这么久，实录停站 16–36 秒；关门更早就更早换。 */
         const val DWELL_SHOW_MS = 40_000L
         const val DWELL_MIN_MS = 15_000L
         const val FLAT_LEAD_MS = 20_000L
+        /** 站间行驶 / 停站最长可信多久：机场线一站可达十几分钟；停站不过几十秒，久了就是人已经下车。 */
+        const val ON_TRAIN_RUN_MS = 15L * 60L * 1000L
+        const val ON_TRAIN_STOP_MS = 4L * 60L * 1000L
+        val IGNORED = setOf(
+            RideTracker.Verdict.SAME,
+            RideTracker.Verdict.REJECT_ORDER,
+            RideTracker.Verdict.REJECT_SPEED,
+            RideTracker.Verdict.DEFER,
+        )
     }
 }

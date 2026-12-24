@@ -123,6 +123,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         val plateauRatio: Double = 0.5,
         val plateauMinRunHpa: Double = 1.0,
         val doorCfg: DoorStepDetector.Config = DoorStepDetector.Config(),
+        val slowdownCfg: SlowdownDetector.Config = SlowdownDetector.Config(),
     )
 
     private enum class State { IDLE, MOVING, STOPPED }
@@ -184,6 +185,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
     private var lastWalkingAt = -1L
 
     private val door = DoorStepDetector(cfg.doorCfg)
+    private val slowdown = SlowdownDetector(cfg.slowdownCfg)
     private var departByDoor = false
     /** 发车时刻是估的，不能拿来和站间时间比。 */
     var departLoose: Boolean = false
@@ -207,6 +209,17 @@ class PressureStopDetector(private val cfg: Config = Config()) {
     /** 行驶中，气压已经像是进了站。 */
     var arriving: Boolean = false
         private set
+
+    /** 行驶中，气压从低点持续回升：列车在减速进站。误判会自己变回 false。 */
+    val slowing: Boolean get() = state == State.MOVING && slowdown.slowing
+
+    /** 这段行驶的气压起伏；高架线几乎没有，看不出减速。 */
+    val runRangeHpa: Double get() = slowdown.rangeHpa
+
+    /** 列车在站间行驶。 */
+    val moving: Boolean get() = state == State.MOVING
+
+    val stopped: Boolean get() = state == State.STOPPED
 
     /** 最近 10 秒气压在大幅波动，而且人没在走：列车在跑。 */
     val running: Boolean get() = lastRange >= cfg.flatRangeHpa && lastPressureT >= 0 && !isWalkingAt(lastPressureT)
@@ -250,6 +263,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         stopLevel = 0.0; platformShiftSince = -1L; platformEpisodeSince = -1L; platformPeakRange = 0.0
         lastRange = 0.0
         leftPlatform = false
+        slowdown.reset()
         door.reset(); departByDoor = false; departLoose = false; doorLevel = Double.NaN
         legGateMs = 0L; departedAt = -1L; arriving = false
         accelHead = 0; accelSize = 0
@@ -376,6 +390,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         arriving = state == State.MOVING && runMax - runMin >= cfg.plateauMinRunHpa &&
             windowRange(ts, cfg.plateauWindowMs) <= cfg.plateauRangeHpa &&
             (med - runMin) / (runMax - runMin) >= cfg.plateauRatio
+        if (state == State.MOVING) slowdown.feed(ts, med)
         if (step != null) onDoor(step, med, ts)?.let { return it }
 
         when (state) {
@@ -486,6 +501,7 @@ class PressureStopDetector(private val cfg: Config = Config()) {
         departLoose = false
         arriving = false
         runMin = med; runMax = med; runActive = true
+        slowdown.reset()
     }
 
     private fun enterStopped(since: Long, level: Double) {

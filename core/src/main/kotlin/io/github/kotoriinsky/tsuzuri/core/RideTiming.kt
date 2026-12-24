@@ -11,6 +11,14 @@ object RideTiming {
     /** 实录里最快的一段是估算的 0.85。 */
     const val GATE = 0.75
 
+    /** 认减速的最早时刻：减速比开门早 25–45 秒，所以比 [GATE] 小。 */
+    const val SLOWING_GATE = 0.6
+    /** 发车时刻是估的，放宽些。 */
+    const val SLOWING_GATE_LOOSE = 0.4
+    /** 气压起伏到这么大说明在隧道里，看得出减速，超过估算的 [OVERDUE] 倍才按时间提示。 */
+    const val TUNNEL_RANGE_HPA = 1.0
+    const val OVERDUE = 1.25
+
     private const val FIXED_MS = 45_000.0
     private const val CITY_MPS = 16.0
     /** 站距超过这么长的多是市域 / 机场线，超出的部分按更高的速度算。 */

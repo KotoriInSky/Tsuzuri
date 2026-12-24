@@ -21,7 +21,8 @@ class RideDoorTest {
             if (prev != null && s - prev.last <= 12) return (1027.0 + j).toFloat()
             val next = stops.firstOrNull { it.first > s }
             if (next != null && next.first - s <= 25) return (1027.0 + j).toFloat()
-            return (1025.2 + 1.2 * sin(2 * PI * s / 14.0)).toFloat()
+            // 隧道里压得低，抖动快；真机上慢而大的起伏只出现在减速回升时
+            return (1024.9 + 0.5 * sin(2 * PI * s / 8.0)).toFloat()
         }
     }
 

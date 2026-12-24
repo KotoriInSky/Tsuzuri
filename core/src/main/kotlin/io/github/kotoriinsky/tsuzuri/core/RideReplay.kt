@@ -43,6 +43,8 @@ object RideReplay {
         }
         val held = ArrayList<Pair<String, String>>()
         var releaseAt = Long.MAX_VALUE
+        /** 上一次离站围栏发生在车上，真机不收岛，这一程接着算。 */
+        var keptOnTrain = false
         fun station(t: Long, st: String, c: String, src: String, gate: Boolean) {
             val o = engine.onStation(t, st, c, src, gate)
             when (o.verdict) {
@@ -97,11 +99,13 @@ object RideReplay {
                             // 自家围栏的 topic 没有小爱的动作后缀，真机上不压
                             val aicr = fields["topic"].orEmpty() != OWN_FENCE_TOPIC
                             // 岛没挂着时再进站，真机从头起算
-                            if (gated && fields["current"] == "") engine.reset()
+                            if (gated && fields["current"] == "" && !keptOnTrain) engine.reset()
+                            keptOnTrain = false
                             if (st.isNotEmpty()) {
                                 station(t, st, fields["city"] ?: city, fields["sender"].orEmpty(), gated && aicr && engine.tracker.active)
                             }
                         }
+                        kind == "metro_out" -> if (gated) keptOnTrain = engine.onTrain(t)
                         kind == "geo_send" && fields["active"] == "true" -> {
                             // 我们自己的围栏发给 SystemUI 的，SystemUI 收到后也会作为 metro_in 再记一次；这里只留痕不喂引擎
                             sb.append(clock(t)).append("  (geo)    ").append(fields["station"].orEmpty()).append('\n')
