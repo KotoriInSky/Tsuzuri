@@ -22,8 +22,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 长按图片时，在来源应用里找这张图的动图原文件（[SourceImageContract.MODE_ANIMATED]）。
  *
- * 顺序：控件与图片库手里的原字节 → 图片记着的路径与正开着的文件（[KnownFiles]）→ 原图地址下载 →
- * 按画面在应用自己的缓存里找（[CacheImageSearch]）→ 用录下来的一圈（[FrameRecorder]）。
+ * 顺序：控件与图片库手里的原字节 → 图片记着的路径与正开着的文件（[KnownFiles]）→
+ * 下载原图地址和图片记着的网址（[LinkedImages]）→ 按画面在应用自己的缓存里找（[CacheImageSearch]）→ 用录下来的一圈（[FrameRecorder]）。
  * 后几步要花时间，只有确认画面在动才做；静态图看满 [SourceImageContract.ANIMATED_WATCH_MS] 就回「不是动图」。
  * 录制与找文件同时进行，找不到时不用从头再录。
  */
@@ -35,6 +35,9 @@ internal object AnimatedSource {
 
     /** 下载原图最多占用的时间，剩下的留给翻缓存。 */
     private const val DOWNLOAD_MS = 2000L
+
+    /** 缓存里也没有时再等网络这么久；这时录制多半已经好了，不值得一直等。 */
+    private const val LATE_MS = 1500L
 
     /** 两次取到的画面差异超过这个比例算在动：同一张位图取两次结果完全相同，差异恰好是 0。 */
     private const val MOVED = 0.0005f
@@ -136,10 +139,8 @@ internal object AnimatedSource {
                     val cancelled = { generation.get() != turn }
                     // 几乎纯色的画面和谁都像，不拿来认图
                     val wanted = frames.mapNotNull { it.read() }.filter { !it.flat }
-                    val raw = KnownFiles(context, view, playing, frames, wanted, cancelled).run()
-                        ?: remote?.let { MediaSourceFinder.downloadRemote(it, SystemClock.uptimeMillis() + DOWNLOAD_MS, io) { r -> r.animated } }
-                        ?: (if (wanted.isEmpty()) null else CacheImageSearch(CacheImageSearch.roots(context), frames, wanted, started + SourceImageContract.ANIMATED_BUDGET_MS, cancelled).run())
-                        ?: recorder.finish()
+                    val known = KnownFiles(context, view, playing, frames, wanted, cancelled)
+                    val raw = known.run() ?: online(known.links, frames, wanted, started + SourceImageContract.ANIMATED_BUDGET_MS, cancelled) ?: recorder.finish()
                     if (raw != null) SourceImageServer.sendMedia(cb, raw, what, t0)
                     else SourceImageServer.fail(cb, "在动，但没找到原文件，也没录到（${SystemClock.uptimeMillis() - t0}ms）")
                 } catch (t: Throwable) {
@@ -149,6 +150,16 @@ internal object AnimatedSource {
                     recorder.cancel()
                 }
             }, "FP-AnimatedSource").start()
+        }
+
+        /** 下载与翻缓存。网址一直在后台下，翻完缓存还没有就再等一等。 */
+        private fun online(
+            links: Collection<LinkedImages.Link>, frames: List<Frame>, wanted: List<FrameThumb>, deadline: Long, cancelled: () -> Boolean,
+        ): MediaSourceFinder.Found.Raw? = LinkedImages(links.filter { it.url != remote?.url }, frames, wanted, io, deadline, cancelled).use { linked ->
+            remote?.let { MediaSourceFinder.downloadRemote(it, SystemClock.uptimeMillis() + DOWNLOAD_MS, io) { r -> r.animated } }
+                ?: linked.await(DOWNLOAD_MS)
+                ?: (if (wanted.isEmpty()) null else CacheImageSearch(CacheImageSearch.roots(context), frames, wanted, deadline, cancelled).run())
+                ?: linked.await(LATE_MS)
         }
     }
 

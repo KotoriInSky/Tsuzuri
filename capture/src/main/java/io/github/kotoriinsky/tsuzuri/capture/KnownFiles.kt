@@ -13,10 +13,12 @@ import android.view.View
 import android.widget.ImageView
 import io.github.kotoriinsky.tsuzuri.capture.engine.AnimatedImageHead
 import io.github.kotoriinsky.tsuzuri.capture.engine.FrameThumb
+import io.github.kotoriinsky.tsuzuri.capture.engine.ImageUrls
 import io.github.kotoriinsky.tsuzuri.capture.engine.LocalPaths
 import io.github.kotoriinsky.tsuzuri.capture.engine.ObjectWalk
 import java.io.File
 import java.io.FileDescriptor
+import java.net.URL
 
 /**
  * 不翻缓存就能指到动图原文件的线索，快的先查：
@@ -49,14 +51,22 @@ internal class KnownFiles(
     /** 画面是纯色时没法比，只收图片对象自己指着、尺寸又完全相同的。 */
     private val unsure = ArrayList<Match>()
 
+    private val urls = LinkedHashMap<String, LinkedImages.Link>()
+
+    /** [run] 顺路收到的图片网址，图片自己记着的在前；本地都没对上时由 [LinkedImages] 下载。 */
+    val links: Collection<LinkedImages.Link> get() = urls.values
+
     fun run(): MediaSourceFinder.Found.Raw? {
         val t0 = SystemClock.uptimeMillis()
-        for (source in listOf(::fromImage, ::openFiles, ::fromListItem, ::mappedFiles)) {
+        // 先把对象翻完：后面查文件可能用光时间，网址就收不全了
+        val image = fromImage()
+        val item = fromListItem()
+        for (source in listOf({ image }, ::openFiles, { item }, ::mappedFiles)) {
             if (stopped() || best != null) break
             for (clue in source()) if (stopped()) break else runCatching { check(clue) }
         }
         val match = best ?: unsure.singleOrNull()
-        Log.i(TAG, "已知文件：线索 $clues 动图 $animated，" +
+        Log.i(TAG, "已知文件：线索 $clues 动图 $animated 网址 ${urls.size}，" +
             (match?.let { "${it.how}对上了" + if (it.error >= 0) "，误差 ${"%.3f".format(it.error)}" else "" } ?: "没对上") +
             "，${SystemClock.uptimeMillis() - t0}ms")
         return match?.let { MediaSourceFinder.bytesToRaw(it.bytes, it.how) }
@@ -113,15 +123,18 @@ internal class KnownFiles(
 
     private fun paths(roots: List<Any>, how: String): List<Clue> {
         val found = LinkedHashMap<String, Clue>()
+        fun link(text: String) { if (urls.size < MAX_URLS) ImageUrls.of(text)?.let { urls.getOrPut(it) { LinkedImages.Link(it, how == IMAGE) } } }
         fun file(path: String) { found.getOrPut(path) { Clue(how) { ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY) } } }
         fun take(value: Any): Boolean {
             when (value) {
                 // 往上回到控件、页面就会牵出整棵界面，那里的图不是这一张
                 is View, is Context -> return false
-                is String -> if (value.startsWith("content://")) take(Uri.parse(value)) else LocalPaths.of(value)?.let(::file)
+                is String -> if (value.startsWith("content://")) take(Uri.parse(value)) else LocalPaths.of(value)?.let(::file) ?: link(value)
+                is URL -> link(value.toString())
                 is File -> if (LocalPaths.readable(value.path)) file(value.path)
                 is Uri -> when (value.scheme) {
                     "file" -> value.path?.let(LocalPaths::of)?.let(::file)
+                    "http", "https" -> link(value.toString())
                     "content" -> found.getOrPut(value.toString()) { Clue(how) { context.contentResolver.openFileDescriptor(value, "r") } }
                 }
                 else -> return true
@@ -157,6 +170,7 @@ internal class KnownFiles(
         const val MIN_FILE = 64L
         const val MAX_FILE = 16L shl 20
         const val MAX_PATHS = 100
+        const val MAX_URLS = 60
         const val ITEM_LEVELS = 8
     }
 }

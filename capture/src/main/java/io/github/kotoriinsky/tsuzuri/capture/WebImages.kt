@@ -35,6 +35,9 @@ internal object WebImages {
     /** 文件超过这个大小就不取（原图再大也不该在一次点选里搬几十 MB）。 */
     private const val MAX_BYTES = 24 shl 20
 
+    /** 收到这么多就够认格式和尺寸了。 */
+    private const val HEAD_BYTES = 64
+
     /** 最多跟几次跳转（图床常有一跳到 CDN）。 */
     private const val MAX_REDIRECTS = 3
 
@@ -278,8 +281,14 @@ internal object WebImages {
     /**
      * 后台线程调用：取 [src] 的原文件字节，到 [deadline]（uptime）还没取完就放弃。
      * [ua]、[referer] 要在主线程预先读好（WebView 的方法只能在主线程调）。
+     *
+     * [cookies]：带上 WebView 里的 Cookie。会在来源应用里启动 WebView，不是网页里的图就关掉。
+     * [keep]：收到开头一小段后问一次，返回 false 就断开，省得把不要的图下完。
      */
-    fun download(src: String, ua: String?, referer: String?, deadline: Long, watchdog: Handler): ByteArray? {
+    fun download(
+        src: String, ua: String?, referer: String?, deadline: Long, watchdog: Handler,
+        cookies: Boolean = true, keep: (ByteArray) -> Boolean = { true },
+    ): ByteArray? {
         if (src.startsWith("data:")) {
             val comma = src.indexOf(',')
             if (comma < 0 || !src.substring(0, comma).endsWith(";base64")) return null
@@ -287,7 +296,7 @@ internal object WebImages {
         }
         var url = URL(src)
         repeat(MAX_REDIRECTS + 1) {
-            val r = fetchOnce(url, ua, referer, deadline, watchdog) ?: return null
+            val r = fetchOnce(url, ua, referer, deadline, watchdog, cookies, keep) ?: return null
             if (r.bytes != null) return r.bytes
             // 手动跟随跳转：每一跳都重新做地址检查
             url = r.redirect ?: return null
@@ -297,7 +306,9 @@ internal object WebImages {
 
     private class Hop(val bytes: ByteArray?, val redirect: URL?)
 
-    private fun fetchOnce(url: URL, ua: String?, referer: String?, deadline: Long, watchdog: Handler): Hop? {
+    private fun fetchOnce(
+        url: URL, ua: String?, referer: String?, deadline: Long, watchdog: Handler, cookies: Boolean, keep: (ByteArray) -> Boolean,
+    ): Hop? {
         if (url.protocol != "http" && url.protocol != "https") return null
         // 与传送门「完整媒体」同一条规矩：不访问本机与局域网地址
         val addrs = runCatching { java.net.InetAddress.getAllByName(url.host) }.getOrNull() ?: return null
@@ -314,7 +325,7 @@ internal object WebImages {
             conn.readTimeout = left.toInt()
             ua?.let { conn.setRequestProperty("User-Agent", it) }
             referer?.let { conn.setRequestProperty("Referer", it) }
-            runCatching { CookieManager.getInstance().getCookie(url.toString()) }.getOrNull()?.let { conn.setRequestProperty("Cookie", it) }
+            if (cookies) runCatching { CookieManager.getInstance().getCookie(url.toString()) }.getOrNull()?.let { conn.setRequestProperty("Cookie", it) }
             val code = conn.responseCode
             if (code in 300..399) {
                 val loc = conn.getHeaderField("Location") ?: return null
@@ -323,6 +334,7 @@ internal object WebImages {
             if (code !in 200..299) return null
             if (conn.contentLengthLong > MAX_BYTES) return null
             val buf = ByteArrayOutputStream()
+            var asked = false
             conn.inputStream.use { input ->
                 val chunk = ByteArray(64 shl 10)
                 while (true) {
@@ -330,6 +342,10 @@ internal object WebImages {
                     if (n < 0) break
                     buf.write(chunk, 0, n)
                     if (buf.size() > MAX_BYTES) return null
+                    if (!asked && buf.size() >= HEAD_BYTES) {
+                        asked = true
+                        if (!keep(buf.toByteArray())) return null
+                    }
                 }
             }
             Hop(buf.toByteArray(), null)
