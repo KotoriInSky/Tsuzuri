@@ -50,8 +50,11 @@ object SourceImageContract {
      */
     const val MODE_ANIMATED = 2
 
-    /** [MODE_ANIMATED] 从收到请求到给出最终应答的上限，含下载与翻缓存。 */
-    const val ANIMATED_BUDGET_MS = 4500L
+    /** [MODE_ANIMATED] 判断「在不在动」最多看这么久，到点还没动静就回 [TX_FAIL]。 */
+    const val ANIMATED_WATCH_MS = 700L
+
+    /** [MODE_ANIMATED] 从 [TX_WORKING] 到最终应答的上限，含下载与翻缓存。 */
+    const val ANIMATED_BUDGET_MS = 6000L
 
     /** [MODE_LIST] 的最小边长（int，像素）：比它小的控件不列。 */
     const val EXTRA_MIN_SIDE = "minSide"

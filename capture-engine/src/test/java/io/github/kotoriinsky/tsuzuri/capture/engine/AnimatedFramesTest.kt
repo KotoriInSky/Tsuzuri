@@ -140,6 +140,23 @@ class AnimatedFramesTest {
         assertFalse(thumb(100, 100, scene(100, 100, 1)).flat)
     }
 
+    @Test fun `配色能排除别的 GIF，不会排除自己`() {
+        val frames = List(6) { scene(240, 240, it) }
+        val own = GifFrames.colors(encode(240, 240, frames))
+        val other = GifFrames.colors(encode(240, 240, List(3) { scene(240, 240, it, tint = 100) }))
+        for (f in frames) {
+            assertTrue(thumb(240, 240, f).drawnFrom(own))
+            assertFalse(thumb(240, 240, f).drawnFrom(other))
+        }
+        // RGB_565 位图丢掉的低位不影响
+        val coarse = frames[2].map { it and 0xFFF8FCF8.toInt() }.toIntArray()
+        assertTrue(thumb(240, 240, coarse).drawnFrom(own))
+        // 全局调色板与残缺文件
+        val global = gif(4, 4) { image(0, 0, 4, 4, List(16) { 7 }) }
+        assertTrue(GifFrames.colors(global).near(color(7)))
+        for (cut in 0..global.size) GifFrames.colors(global.copyOf(cut))
+    }
+
     // ── 文件头与 WebP ─────────────────────────────────────
 
     @Test fun `文件头认出动图与尺寸`() {

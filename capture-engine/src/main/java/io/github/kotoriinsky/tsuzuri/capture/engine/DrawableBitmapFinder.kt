@@ -110,6 +110,18 @@ object DrawableBitmapFinder {
         return out
     }
 
+    /** 诊断：[view] 的图与它一层层套着的 Drawable 类名。 */
+    @JvmStatic
+    fun outline(view: View): String {
+        val names = ArrayList<String>()
+        var node: Drawable? = (view as? ImageView)?.drawable ?: view.background
+        while (node != null && names.size < 5) {
+            names += node.javaClass.name.substringAfterLast('.')
+            node = if (isFramework(node.javaClass)) null else heldDrawables(node).firstOrNull()
+        }
+        return names.joinToString(">").ifEmpty { "无" }
+    }
+
     private val ANIMATED_NAME = Regex("gif|webp|apng|avif|animated", RegexOption.IGNORE_CASE)
 
     /** 应用自己的 Drawable 用字段装着的下层 Drawable。 */

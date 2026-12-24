@@ -17,6 +17,11 @@ object GifFrames {
         0
     }
 
+    /** 文件里所有调色板的颜色；只跳着读区块，不解画面。文件残缺时给出已读到的。 */
+    fun colors(bytes: ByteArray): ColorSet = ColorSet().also {
+        try { Reader(bytes).colors(it) } catch (_: IndexOutOfBoundsException) { }
+    }
+
     private class Reader(private val b: ByteArray) {
         private var pos = 0
         private fun byte() = b[pos++].toInt() and 255
@@ -29,6 +34,19 @@ object GifFrames {
 
         private fun skipBlocks() {
             while (true) { val n = byte(); if (n == 0) return; pos += n }
+        }
+
+        fun colors(out: ColorSet) {
+            pos = 10
+            val packed = byte()
+            pos += 2
+            palette(packed)?.forEach(out::add)
+            while (true) when (byte()) {
+                0x21 -> { pos++; skipBlocks() }
+                0x2C -> { pos += 8; palette(byte())?.forEach(out::add); pos++; skipBlocks() }
+                0 -> Unit
+                else -> return
+            }
         }
 
         fun run(maxFrames: Int, onFrame: (IntArray, Int, Int) -> Boolean): Int {
