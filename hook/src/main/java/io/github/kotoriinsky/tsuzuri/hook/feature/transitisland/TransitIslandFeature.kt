@@ -160,6 +160,8 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
     private var lastMetroPost: MetroPost? = null
     /** 岛上正显示的站（可能是停站推算出来的，还没有报站）。 */
     @Volatile private var shownMetroStation: String = ""
+    /** 正让小爱建议的乘车码卡片跟着显示的站；null = 没在干预。 */
+    @Volatile private var cardShown: Intent? = null
 
     private val rideSensors = RideSensors(
         onPressure = { t, hpa -> feedRide { it.onPressure(t, hpa) } },
@@ -301,6 +303,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         activeMetroRiding = false
         rideTrail.reset()
         endRide()
+        cardShown = null
         dismissedMetroStation = ""
         dismissedUntilMs = 0L
         main.post {
@@ -726,6 +729,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                 activeMetroStation = station
                 activeMetroRiding = riding
                 shownMetroStation = shown
+                if (!reminderOnly) syncMetroCard(host, if (riding) shown else "", lineItems)
                 if (!sameMetroStation(dismissedMetroStation, station)) {
                     dismissedMetroStation = ""
                     dismissedUntilMs = 0L
@@ -934,6 +938,10 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     }
                     val station = intent.getStringExtra(TransitIsland.EXTRA_METRO_STATION)?.trim().orEmpty()
                     if (station.isEmpty()) return
+                    // 负一屏可能刚重启、忘了岛上是哪一站：它一报站就再告诉它一次
+                    if (intent.getStringExtra(TransitIsland.EXTRA_METRO_SOURCE) == TransitIsland.METRO_SOURCE_AICR) {
+                        cardShown?.let { runCatching { host.sendBroadcast(it) } }
+                    }
                     val incomingRiding = intent.getBooleanExtra(TransitIsland.EXTRA_METRO_RIDING, false)
                     // 已有活跃站又收到新站，自动切入「乘坐中」静默更新，不跳大卡打扰
                     // 已经在乘坐中时，起点站的重复报站也算乘车中，不能当成重新进站把站序清掉
@@ -1362,12 +1370,32 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
         rideTrail.reset()
         endRide()
         main.removeCallbacks(metroExpireRunnable)
+        hostContext?.let { syncMetroCard(it, "", emptyList()) }
         if (notifyAnchor) {
             hostContext?.let { notifyDomesticAnchor(it, active = false, station = "") }
         }
         main.post {
             runCatching { hostContext?.getSystemService(NotificationManager::class.java)?.cancel(METRO_ISLAND_ID) }
         }
+    }
+
+    /** 乘车中让小爱建议的乘车码卡片跟岛显示同一站；[station] 为空则交还给小爱。 */
+    private fun syncMetroCard(host: Context, station: String, items: List<TransitIsland.LineBadge>) {
+        val last = cardShown
+        if (station.isEmpty() && last == null) return
+        val encoded = TransitIsland.encodeLineItems(items)
+        if (last != null && last.getStringExtra(TransitIsland.EXTRA_METRO_STATION) == station &&
+            last.getStringExtra(TransitIsland.EXTRA_METRO_LINE_ITEMS) == encoded
+        ) {
+            return
+        }
+        val intent = Intent(TransitIsland.ACTION_METRO_SHOWN)
+            .setPackage(ScopeTarget.PERSONAL_ASSISTANT.packageName)
+            .putExtra(TransitIsland.EXTRA_METRO_ACTIVE, station.isNotEmpty())
+            .putExtra(TransitIsland.EXTRA_METRO_STATION, station)
+            .putExtra(TransitIsland.EXTRA_METRO_LINE_ITEMS, encoded)
+        cardShown = intent.takeIf { station.isNotEmpty() }
+        runCatching { host.sendBroadcast(intent) }
     }
 
     private fun notifyDomesticAnchor(
