@@ -53,6 +53,7 @@ object SourceBitmapEnhancer {
     @JvmStatic
     fun enhance(view: View?, bundle: Bundle?, catchMask: Int = CATCH_MASK_IMAGE): Bundle? {
         if (view == null) return bundle
+        if ((catchMask and CATCH_MASK_IMAGE) != 0) AnimatedSource.remember(view)
         if (bundle == null) {
             return tryCaptureCustomImageView(view, catchMask)
         }

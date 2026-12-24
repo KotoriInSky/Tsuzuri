@@ -103,13 +103,15 @@ object SourceImageServer {
         override fun onReceive(context: Context, intent: Intent) {
             val cb = runCatching { intent.extras?.getBinder(SourceImageContract.EXTRA_CALLBACK) }.getOrNull() ?: return
             try {
-                if (intent.getIntExtra(SourceImageContract.EXTRA_MODE, SourceImageContract.MODE_FETCH) == SourceImageContract.MODE_LIST) {
+                val mode = intent.getIntExtra(SourceImageContract.EXTRA_MODE, SourceImageContract.MODE_FETCH)
+                if (mode == SourceImageContract.MODE_LIST) {
                     list(context, intent.getIntExtra(SourceImageContract.EXTRA_MIN_SIDE, 0), cb)
                     return
                 }
                 val r = intent.getIntArrayExtra(SourceImageContract.EXTRA_RECT)
                 if (r == null || r.size != 4) { fail(cb, "请求缺少矩形"); return }
-                handle(Rect(r[0], r[1], r[2], r[3]), cb)
+                val target = Rect(r[0], r[1], r[2], r[3])
+                if (mode == SourceImageContract.MODE_ANIMATED) AnimatedSource.handle(context, target, cb, io) else handle(target, cb)
             } catch (t: Throwable) {
                 Log.w(TAG, "区域取图失败", t)
                 fail(cb, "异常：$t")
@@ -457,7 +459,7 @@ object SourceImageServer {
     }
 
     /** 经 [SourceImageContract.TX_MEDIA] 回传未经重压的原始图片/动图文件字节流。 */
-    private fun sendMedia(cb: IBinder, raw: MediaSourceFinder.Found.Raw, what: String, t0: Long) {
+    internal fun sendMedia(cb: IBinder, raw: MediaSourceFinder.Found.Raw, what: String, t0: Long) {
         val pipe = ParcelFileDescriptor.createPipe()
         val data = Parcel.obtain()
         try {
@@ -680,7 +682,7 @@ object SourceImageServer {
     }
 
     /** 本进程所有窗口里，可见区域与 [target] 交并比最高的 View；分数相差不到 0.02 时取更深的（外层容器与图片控件常常同框）。 */
-    private fun findView(target: Rect): View? {
+    internal fun findView(target: Rect): View? {
         data class Hit(val view: View, val score: Float, val depth: Int)
         val hits = ArrayList<Hit>()
         val shown = ShownViews.collect().first
@@ -721,7 +723,7 @@ object SourceImageServer {
         out
     }.getOrNull()
 
-    private fun iou(a: Rect, b: Rect): Float {
+    internal fun iou(a: Rect, b: Rect): Float {
         val i = Rect()
         if (!i.setIntersect(a, b)) return 0f
         val inter = i.width().toLong() * i.height()
@@ -729,7 +731,7 @@ object SourceImageServer {
         return if (union <= 0) 0f else inter.toFloat() / union
     }
 
-    private fun fail(cb: IBinder, why: String) {
+    internal fun fail(cb: IBinder, why: String) {
         Log.i(TAG, "区域取图未成：$why")
         val data = Parcel.obtain()
         try {

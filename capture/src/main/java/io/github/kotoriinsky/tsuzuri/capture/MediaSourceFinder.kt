@@ -2,7 +2,6 @@ package io.github.kotoriinsky.tsuzuri.capture
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.DrawableContainer
 import android.graphics.drawable.DrawableWrapper
@@ -13,6 +12,7 @@ import android.util.Log
 import android.util.SparseArray
 import android.view.View
 import android.widget.ImageView
+import io.github.kotoriinsky.tsuzuri.capture.engine.AnimatedImageHead
 import io.github.kotoriinsky.tsuzuri.capture.engine.ImageUrlUpgrader
 import java.io.File
 import java.lang.reflect.Modifier
@@ -35,6 +35,9 @@ internal object MediaSourceFinder {
     private const val TAG = StockFetcher.TAG
     private const val MAX_BYTES = 24 shl 20
     private const val MAX_DEPTH = 8
+
+    /** 顺着字段找原字节时最多看多少个对象：在来源应用主线程上跑，必须有底。 */
+    private const val MAX_OBJECTS = 300
 
     /** 探测到的媒体源：要么已是完整字节，要么是一个可供后台下载的远程 URL。 */
     sealed class Found {
@@ -83,6 +86,7 @@ internal object MediaSourceFinder {
         remote: Found.RemoteUrl,
         deadline: Long,
         watchdog: Handler,
+        accept: (Found.Raw) -> Boolean = { true },
     ): Found.Raw? {
         val urls = ImageUrlUpgrader.candidates(remote.url)
         val ua = remote.headers["User-Agent"] ?: remote.headers["user-agent"]
@@ -93,7 +97,7 @@ internal object MediaSourceFinder {
                 bytes,
                 if (idx == 0 && urls.size > 1) "${remote.how}·原图升级" else remote.how,
             )
-            if (raw != null) return raw
+            if (raw != null && accept(raw)) return raw
         }
         return null
     }
@@ -165,6 +169,45 @@ internal object MediaSourceFinder {
         }
         return null
     }
+
+    /**
+     * 主线程调用：正在播放的 Drawable 往下几层里，内容是 GIF / 动态 WebP 的字节缓冲或字节数组。
+     * [find] 靠类名认 Glide；图片库被混淆、或应用自己写的播放器，只能按内容认。
+     */
+    fun findAnimatedBytes(playing: List<Drawable>): Found.Raw? {
+        val seen = IdentityHashMap<Any, Boolean>()
+        fun visit(obj: Any?, depth: Int): Found.Raw? {
+            if (obj == null || depth > 5) return null
+            when (obj) {
+                is ByteBuffer -> return if (looksAnimated(obj)) copyBuffer(obj)?.let { bytesToRaw(it, "内存原字节") } else null
+                is ByteArray -> return if (looksAnimated(ByteBuffer.wrap(obj))) bytesToRaw(obj.copyOf(), "内存原字节") else null
+            }
+            if (isFramework(obj.javaClass) || obj.javaClass.isArray) return null
+            if (seen.size >= MAX_OBJECTS || seen.put(obj, true) != null) return null
+            var c: Class<*>? = obj.javaClass
+            while (c != null && !isFramework(c)) {
+                for (f in runCatching { c.declaredFields }.getOrDefault(emptyArray())) {
+                    if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                    val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull() ?: continue
+                    // 往上回到控件、页面就会牵出整棵界面，那里的图不是这一张
+                    if (v is View || v is Context) continue
+                    visit(v, depth + 1)?.let { return it }
+                }
+                c = c.superclass
+            }
+            return null
+        }
+        for (d in playing) visit(d, 0)?.takeIf { it.animated }?.let { return it }
+        return null
+    }
+
+    private fun looksAnimated(buf: ByteBuffer): Boolean = runCatching {
+        val head = ByteArray(AnimatedImageHead.BYTES)
+        val dup = buf.asReadOnlyBuffer().apply { position(0) }
+        if (dup.remaining() < head.size) return false
+        dup.get(head)
+        AnimatedImageHead.parse(head) != null
+    }.getOrDefault(false)
 
     private fun copyBuffer(buf: ByteBuffer): ByteArray? = runCatching {
         val dup = buf.asReadOnlyBuffer()
@@ -460,11 +503,5 @@ internal object MediaSourceFinder {
     private fun isFramework(c: Class<*>): Boolean {
         val n = c.name
         return n.startsWith("android.") || n.startsWith("java.") || n.startsWith("com.android.")
-    }
-
-    /** 辅助：判断 [view] 当前是否挂着系统 [AnimatedImageDrawable]。 */
-    fun hasNativeAnimatedDrawable(view: View): Boolean {
-        val roots = listOfNotNull((view as? ImageView)?.drawable, view.background, view.foreground)
-        return roots.any { it is AnimatedImageDrawable }
     }
 }
