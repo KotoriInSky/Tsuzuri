@@ -30,7 +30,8 @@ import android.widget.ProgressBar
 import android.widget.RelativeLayout
 import android.widget.TextView
 import android.widget.Toast
-import io.github.kotoriinsky.tsuzuri.capture.engine.GifEncoder
+import io.github.kotoriinsky.tsuzuri.capture.engine.AnimatedImageHead
+import io.github.kotoriinsky.tsuzuri.capture.engine.SequenceFrames
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
@@ -104,8 +105,8 @@ object PortalOriginalMedia {
     private const val SEARCH_WAIT_MS = 11_000L
     private data class Asset(val uri: Uri, val format: PortalMediaContract.Format)
     private const val ANIMATED_BUDGET_MS = 20_000L
-    /** 动态 WebP 有损质量；表情包在 90 下与原图几乎无差。 */
-    private const val WEBP_QUALITY = 90
+    /** 用户点了保存会等 [SEARCH_WAIT_MS]，转 APNG 不能把它占满。 */
+    private const val APNG_BUDGET_MS = 6_000L
     private val SEQUENCE_FORMATS = setOf(PortalMediaContract.Format.HEIC, PortalMediaContract.Format.HEIF,
         PortalMediaContract.Format.AVIF)
     private data class Ready(var image: Asset?, val video: Asset?, val motion: Asset?,
@@ -347,7 +348,8 @@ object PortalOriginalMedia {
             } finally { if (!handed) search.done.countDown() }
         }
     }
-    private fun adopt(context: Context, active: State, bytes: ByteArray): Ready {
+    private fun adopt(context: Context, active: State, found: ByteArray): Ready {
+        val bytes = if (PortalAnimatedEncoder.isApng(found)) fromApng(found, active.ctx, APNG_BUDGET_MS) else found
         val format = PortalMediaContract.sniff(bytes)?.takeIf { it != PortalMediaContract.Format.MP4 }
             ?: throw MediaFailure("format_unknown")
         val source = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
@@ -699,9 +701,7 @@ object PortalOriginalMedia {
         requested: PortalMediaContract.Format): Asset {
         val source = requireNotNull(ready.image)
         val started = SystemClock.elapsedRealtime()
-        // WebP 原生库不可用时退回 GIF，不交付未转码的 HEIF。
-        val format = if (requested == PortalMediaContract.Format.WEBP && !PortalWebpNative.available)
-            PortalMediaContract.Format.GIF else requested
+        val format = PortalAnimatedEncoder.usable(requested)
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, source.uri)
@@ -711,56 +711,33 @@ object PortalOriginalMedia {
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             // 原生编码后瓶颈在解码而非编码：保持原尺寸、不抽帧（用户要求动图尺寸不变）。
             val delay = if (duration > 0) (duration / total).toInt() else 100
-            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
-                ?.takeIf { it > 0 } ?: throw MediaFailure("sequence_no_size")
-            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
-                ?.takeIf { it > 0 } ?: throw MediaFailure("sequence_no_size")
-            // 从第 0 帧顺序硬解（见 PortalSequenceFrames）：按下标取帧会从 B 帧起解而花屏。
-            val frames = PortalSequenceFrames(context, source.uri, width, height)
-            val base = Uri.parse("content://${PortalMediaContract.AUTHORITY}/${PortalMediaContract.SEGMENT}")
-            val uri = context.contentResolver.insert(base, ContentValues().apply { put("extension", format.extension) })
-                ?: run { frames.close(); throw IOException("图片暂存不可写") }
-            var produced = 0
-            fun frameAt(@Suppress("UNUSED_PARAMETER") index: Int): IntArray {
-                if (SystemClock.elapsedRealtime() - started > ANIMATED_BUDGET_MS) throw MediaFailure("animated_timeout")
-                if (!frames.hasNext()) throw MediaFailure("sequence_frame_null")
-                produced++
-                return frames.next()
-            }
-            val webp = format == PortalMediaContract.Format.WEBP
-            val native = webp || PortalGifNative.available
-            try {
-                context.contentResolver.openOutputStream(uri, "w").use { output ->
-                    requireNotNull(output)
-                    if (native) {
-                        val handle = if (webp) PortalWebpNative.open(width, height, WEBP_QUALITY, false)
-                            else PortalGifNative.open(width, height)
-                        if (handle == 0L) throw MediaFailure("animated_native_open")
-                        var owned = true
-                        try {
-                            // 以实际解出的帧为准；元数据帧数只作上限。
-                            while (produced < total && frames.hasNext()) {
-                                val pixels = frameAt(produced)
-                                val added = if (webp) PortalWebpNative.addFrame(handle, pixels, delay)
-                                    else PortalGifNative.addFrame(handle, pixels, (delay + 5) / 10)
-                                if (!added) throw MediaFailure("animated_native_frame")
-                            }
-                            owned = false // finish 无论成败都会释放句柄。
-                            val bytes = if (webp) PortalWebpNative.finish(handle) else PortalGifNative.finish(handle)
-                            output.write(bytes ?: throw MediaFailure("animated_native_finish"))
-                        } finally { if (owned) { if (webp) PortalWebpNative.close(handle) else PortalGifNative.close(handle) } }
-                    } else {
-                        GifEncoder.encode(width, height, total, ::frameAt, { delay },
-                            java.io.BufferedOutputStream(output, 64 * 1024))
+            // 从第 0 帧顺序硬解（见 SequenceFrames）：按下标取帧会从 B 帧起解而花屏。
+            SequenceFrames { it.setDataSource(context, source.uri, null) }.use { decoded ->
+                val base = Uri.parse("content://${PortalMediaContract.AUTHORITY}/${PortalMediaContract.SEGMENT}")
+                val uri = context.contentResolver.insert(base, ContentValues().apply { put("extension", format.extension) })
+                    ?: throw IOException("图片暂存不可写")
+                try {
+                    // 以实际解出的帧为准；元数据帧数只作上限。
+                    val frames = decoded.asSequence().take(total).map {
+                        if (SystemClock.elapsedRealtime() - started > ANIMATED_BUDGET_MS) throw MediaFailure("animated_timeout")
+                        PortalAnimatedEncoder.Frame(it, delay)
                     }
-                }
-                ctx.log(android.util.Log.INFO, "动图已转码：格式=${format.extension}（设置=${requested.extension}） " +
-                    "编码=${if (native) "native" else "kotlin"} 帧=$produced/$total 尺寸=${width}x$height " +
-                    "耗时=${SystemClock.elapsedRealtime() - started}ms")
-                return Asset(uri, format)
-            } catch (e: Throwable) { context.contentResolver.delete(uri, null, null); throw e }
-            finally { frames.close() }
+                    val produced = context.contentResolver.openOutputStream(uri, "w").use {
+                        PortalAnimatedEncoder.write(format, decoded.width, decoded.height, frames.iterator(), requireNotNull(it))
+                    }
+                    ctx.log(android.util.Log.INFO, "动图已转码：格式=${format.extension}（设置=${requested.extension}） " +
+                        "帧=$produced/$total 尺寸=${decoded.width}x${decoded.height} 耗时=${SystemClock.elapsedRealtime() - started}ms")
+                    return Asset(uri, format)
+                } catch (e: Throwable) { context.contentResolver.delete(uri, null, null); throw e }
+            }
         } finally { retriever.release() }
+    }
+    /** APNG 先按「动图保存格式」转好，预览、保存、分享都用转好的。 */
+    private fun fromApng(bytes: ByteArray, ctx: HookContext, limitMs: Long): ByteArray {
+        val started = SystemClock.elapsedRealtime()
+        return PortalAnimatedEncoder.fromApng(bytes, animatedFormat(ctx)) {
+            if (SystemClock.elapsedRealtime() - started > limitMs) throw MediaFailure("animated_timeout")
+        }.also { ctx.log(android.util.Log.INFO, "APNG 已转码：格式=${it.format.extension} 帧=${it.frames} 耗时=${SystemClock.elapsedRealtime() - started}ms") }.bytes
     }
     /** 所有候选、重定向、预览和暂存共用一个截止时间；超时不会回填已经展示的会话。 */
     private fun budget(active: State): Int {
@@ -803,6 +780,9 @@ object PortalOriginalMedia {
                     if (format(it) == PortalMediaContract.Format.MP4) throw MediaFailure("format_not_image")
                 }
             } }
+            // 时限用掉一半还没转完就用原文件，别把整次取图拖超时。
+            if (imageFile != null && PortalAnimatedEncoder.isApng(imageFile.inputStream().use { it.readNBytes(AnimatedImageHead.BYTES) }))
+                attempt("APNG 转码") { imageFile.writeBytes(fromApng(imageFile.readBytes(), ctx, budget(active) / 2L)) }
             val imageFormat = imageFile?.let(::format)
             var bitmap = active.fallback
             var preview: Drawable? = imageFile?.let { file -> attempt("预览") {
@@ -999,7 +979,7 @@ object PortalOriginalMedia {
         }
         throw MediaFailure("too_many_redirects")
     }
-    private class MediaFailure(val reason: String) : IOException(reason)
+    internal class MediaFailure(val reason: String) : IOException(reason)
     private fun failureReason(error: Exception) = (error as? MediaFailure)?.reason ?: error.javaClass.simpleName
     private fun named(root: View, name: String): View? {
         val id = root.resources.getIdentifier(name, "id", root.context.packageName)

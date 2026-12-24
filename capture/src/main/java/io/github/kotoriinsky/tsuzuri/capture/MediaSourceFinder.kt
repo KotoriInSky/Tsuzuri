@@ -171,7 +171,7 @@ internal object MediaSourceFinder {
     }
 
     /**
-     * 主线程调用：正在播放的 Drawable 往下几层里，内容是 GIF / 动态 WebP 的字节缓冲或字节数组。
+     * 主线程调用：正在播放的 Drawable 往下几层里，内容是动图文件的字节缓冲或字节数组。
      * [find] 靠类名认 Glide；图片库被混淆、或应用自己写的播放器，只能按内容认。
      */
     fun findAnimatedBytes(playing: List<Drawable>): Found.Raw? {
@@ -202,9 +202,8 @@ internal object MediaSourceFinder {
     }
 
     private fun looksAnimated(buf: ByteBuffer): Boolean = runCatching {
-        val head = ByteArray(AnimatedImageHead.BYTES)
         val dup = buf.asReadOnlyBuffer().apply { position(0) }
-        if (dup.remaining() < head.size) return false
+        val head = ByteArray(minOf(AnimatedImageHead.BYTES, dup.remaining()))
         dup.get(head)
         AnimatedImageHead.parse(head) != null
     }.getOrDefault(false)
@@ -439,7 +438,7 @@ internal object MediaSourceFinder {
     // ── 魔数与动图探测 ────────────────────────────────────────────────────
 
     /**
-     * 轻量图片魔数与动图探测：识别 JPEG / PNG / GIF（恒视为动图或保留原文件）/
+     * 轻量图片魔数与动图探测：识别 JPEG / PNG（带 `acTL` 的是动图）/ GIF（恒视为动图或保留原文件）/
      * WebP（检测 VP8X ANIM 标记区分动图与静图）/ HEIC・HEIF・AVIF（检测 `msf1`/`avis` 序列品牌）。
      */
     fun sniffImage(bytes: ByteArray): Sniffed? {
@@ -450,7 +449,7 @@ internal object MediaSourceFinder {
         return when {
             matchAscii(0, "GIF87a") || matchAscii(0, "GIF89a") -> Sniffed("image/gif", animated = true)
             match(0, byteArrayOf(-1, -40, -1)) -> Sniffed("image/jpeg", animated = false)
-            match(0, byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)) -> Sniffed("image/png", animated = false)
+            match(0, byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)) -> Sniffed("image/png", animated = AnimatedImageHead.parse(bytes) != null)
             matchAscii(0, "RIFF") && matchAscii(8, "WEBP") -> {
                 // VP8X 标志位 bit 1（0x02）表示含 ANIM 动图帧
                 val animated = bytes.size >= 21 && matchAscii(12, "VP8X") && ((bytes[20].toInt() and 0x02) != 0)

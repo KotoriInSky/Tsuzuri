@@ -8,6 +8,7 @@ import android.util.Base64
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebView
+import io.github.kotoriinsky.tsuzuri.capture.engine.AnimatedImageHead
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -37,7 +38,7 @@ internal object WebImages {
     private const val MAX_BYTES = 24 shl 20
 
     /** 收到这么多就够认格式和尺寸了。 */
-    private const val HEAD_BYTES = 64
+    private const val HEAD_BYTES = AnimatedImageHead.BYTES
 
     /** 最多跟几次跳转（图床常有一跳到 CDN）。 */
     private const val MAX_REDIRECTS = 3

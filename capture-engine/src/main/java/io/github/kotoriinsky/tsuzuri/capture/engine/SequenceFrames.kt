@@ -1,12 +1,11 @@
-package io.github.kotoriinsky.tsuzuri.hook.feature.portal
+package io.github.kotoriinsky.tsuzuri.capture.engine
 
-import android.content.Context
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.net.Uri
 import java.io.Closeable
 import java.io.IOException
 
@@ -17,8 +16,11 @@ import java.io.IOException
  * 容器却把每帧都标成同步帧，按下标取帧会从 B 帧起解，丢参考帧 → 花屏（ffmpeg 复现：
  * 中途起解报 "Could not find ref with POC"，从头顺序解码则全程干净）。
  */
-internal class PortalSequenceFrames(context: Context, uri: Uri, private val width: Int, private val height: Int) :
-    Iterator<IntArray>, Closeable {
+class SequenceFrames(open: (MediaExtractor) -> Unit) : Iterator<IntArray>, Closeable {
+    constructor(bytes: ByteArray) : this({ it.setDataSource(Memory(bytes)) })
+
+    val width: Int
+    val height: Int
     private val extractor = MediaExtractor()
     private val codec: MediaCodec
     private val info = MediaCodec.BufferInfo()
@@ -30,12 +32,12 @@ internal class PortalSequenceFrames(context: Context, uri: Uri, private val widt
 
     init {
         try {
-            extractor.setDataSource(context, uri, null)
-            val track = (0 until extractor.trackCount).firstOrNull {
-                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-            } ?: throw IOException("sequence_no_video_track")
+            open(extractor)
+            val track = videoTrack(extractor) ?: throw IOException("sequence_no_video_track")
             extractor.selectTrack(track)
             val format = extractor.getTrackFormat(track)
+            width = format.getInteger(MediaFormat.KEY_WIDTH)
+            height = format.getInteger(MediaFormat.KEY_HEIGHT)
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             codec = MediaCodec.createDecoderByType(requireNotNull(format.getString(MediaFormat.KEY_MIME)))
             try {
@@ -133,5 +135,35 @@ internal class PortalSequenceFrames(context: Context, uri: Uri, private val widt
         extractor.release()
     }
 
-    private companion object { const val TIMEOUT_US = 10_000L }
+    private class Memory(private val bytes: ByteArray) : MediaDataSource() {
+        override fun getSize() = bytes.size.toLong()
+        override fun close() = Unit
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (position >= bytes.size) return -1
+            val n = minOf(size, bytes.size - position.toInt())
+            bytes.copyInto(buffer, offset, position.toInt(), position.toInt() + n)
+            return n
+        }
+    }
+
+    companion object {
+        private const val TIMEOUT_US = 10_000L
+
+        /** 系统读不读得出里面的画面：不带透明通道的动态 AVIF，有的系统只认得封面。 */
+        fun readable(bytes: ByteArray): Boolean {
+            val extractor = MediaExtractor()
+            return try {
+                extractor.setDataSource(Memory(bytes))
+                videoTrack(extractor) != null
+            } catch (_: Exception) {
+                false
+            } finally {
+                extractor.release()
+            }
+        }
+
+        private fun videoTrack(extractor: MediaExtractor) = (0 until extractor.trackCount).firstOrNull {
+            extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+        }
+    }
 }

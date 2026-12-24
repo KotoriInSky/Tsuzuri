@@ -165,7 +165,7 @@ class AnimatedFramesTest {
         assertTrue(gif.sameShape(333, 200))
         assertFalse(gif.sameShape(300, 300))
         val webp = assertNotNull(AnimatedImageHead.parse(webp(400, 200)))
-        assertTrue(webp.webp)
+        assertEquals(AnimatedImageHead.Kind.WEBP, webp.kind)
         assertEquals(400 to 200, webp.width to webp.height)
         assertNull(AnimatedImageHead.parse(webp(400, 200).also { it[20] = 0x10 }), "静态 WebP")
         assertNull(AnimatedImageHead.parse(ByteArray(30)))
@@ -176,8 +176,8 @@ class AnimatedFramesTest {
         val parsed = assertNotNull(WebpFrames.parse(webp(400, 200), 10))
         val (plain, alpha) = parsed.frames
         assertEquals(listOf(10, 20, 101, 50), listOf(plain.x, plain.y, plain.width, plain.height))
-        assertTrue(plain.blend); assertFalse(plain.clear)
-        assertFalse(alpha.blend); assertTrue(alpha.clear)
+        assertTrue(plain.blend); assertEquals(StillFrames.After.KEEP, plain.after)
+        assertFalse(alpha.blend); assertEquals(StillFrames.After.CLEAR, alpha.after)
         // 普通帧：RIFF 头 + 原区块；奇数长度补一个字节
         assertEquals("WEBPVP8L", String(plain.file, 8, 8, Charsets.US_ASCII))
         assertEquals(12 + 8 + 6, plain.file.size)

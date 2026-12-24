@@ -91,7 +91,7 @@ internal class LinkedImages(
 
     private fun compare(bytes: ByteArray, head: AnimatedImageHead, link: Link): Match? {
         if (wanted.isEmpty()) return Match(bytes, head, link.own, -1f)
-        val error = matcher.error(bytes, head.webp)
+        val error = matcher.error(bytes, head.kind)
         return if (error <= FrameMatcher.CLOSE) Match(bytes, head, link.own, error) else null
     }
 
