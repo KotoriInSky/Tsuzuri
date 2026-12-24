@@ -219,6 +219,7 @@ internal class NowBarOverlayView(
     private val pillScaleSpring: MiuiSpring
 
     private var layoutSolved: LockscreenNowBarLayout? = null
+    private val deferredRecompute = Runnable { recomputeLayout(forceRequest = true) }
     private val activeCardRect = RectF()
     private val stack1Rect = RectF()
     /** 拖动时叠卡往主卡下收拢的进度（0 静止 → 1 完全收拢）。 */
@@ -944,12 +945,32 @@ internal class NowBarOverlayView(
         syncMarqueeState()
     }
 
+    /**
+     * 屏幕尺寸第一次确定（或变了）时先求解，再测量子视图。
+     *
+     * 等到 [onSizeChanged] 才求解就晚了：那时子视图已按「内容多宽就多宽」测量过，新的位置会生效、
+     * 新的宽度却不会，主岛被文字撑出屏幕，直到下次换文字才恢复。
+     */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY &&
+            MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY
+        ) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val h = MeasureSpec.getSize(heightMeasureSpec)
+            if (w > 0 && h > 0 && !isSolvedFor(w, h)) solveLayout(w.toFloat(), h.toFloat())
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0 && h > 0) {
+        if (w > 0 && h > 0 && !isSolvedFor(w, h)) {
             recomputeLayout(forceRequest = true)
         }
     }
+
+    private fun isSolvedFor(w: Int, h: Int): Boolean =
+        layoutSolved?.let { it.screenWidthPx == w.toFloat() && it.screenHeightPx == h.toFloat() } == true
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
@@ -964,6 +985,7 @@ internal class NowBarOverlayView(
         mediaProgressUpdater = null
         main.removeCallbacks(longPressExpandRunnable)
         main.removeCallbacks(autoReturnRunnable)
+        main.removeCallbacks(deferredRecompute)
         resetQuickActionPress()
         leftSideIcon.cancelSwapAnimator()
         rightSideIcon.cancelSwapAnimator()
@@ -3609,9 +3631,27 @@ internal class NowBarOverlayView(
     // ── 几何求解与布局（底部快捷对齐） ────────────────────────────────────
 
     private fun recomputeLayout(forceRequest: Boolean) {
+        main.removeCallbacks(deferredRecompute)
+        if (cards.isEmpty()) return
+        if (isInLayout) {
+            // 排版进行中（如快捷按钮位置变化的回调）改尺寸，重新测量的请求会被系统丢掉：等这次排版结束再算。
+            // 要先于宽高判断：首次排版时按钮的回调比本视图拿到宽高更早，直接返回就丢了新位置
+            main.post(deferredRecompute)
+            return
+        }
         val w = width.toFloat()
         val h = height.toFloat()
-        if (w <= 0f || h <= 0f || cards.isEmpty()) return
+        if (w <= 0f || h <= 0f) return
+        solveLayout(w, h)
+        if (forceRequest) {
+            requestLayout()
+            invalidate()
+        }
+    }
+
+    /** 按 [w]×[h] 求解，并把结果写进各子视图的布局参数；没有卡片时不动。 */
+    private fun solveLayout(w: Float, h: Float) {
+        if (cards.isEmpty()) return
 
         val resolvedSensor = sensor ?: FingerprintQuickGeometry.resolveFingerSensor(w, h)
         val sideSelection = LockscreenNowBar.selectSideIcons(cards.map { it.kind }, activeIndex)
@@ -3700,10 +3740,6 @@ internal class NowBarOverlayView(
         }
 
         onLayoutBoundsChanged(if (config.avoidNotifications) solved.notificationMaxBottomPx else 0f)
-        if (forceRequest) {
-            requestLayout()
-            invalidate()
-        }
     }
 
     // ── 两侧活动缩略图标：定位、绑定与显隐 ────────────────────────────────
