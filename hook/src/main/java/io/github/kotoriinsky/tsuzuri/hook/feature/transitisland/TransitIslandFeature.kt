@@ -928,6 +928,7 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                             dismissedMetroStation = ""
                             dismissedUntilMs = 0L
                         }
+                        if (keepOnTrain(host, exitStation)) return
                         cancelMetroIsland(notifyAnchor = false)
                         return
                     }
@@ -1207,6 +1208,31 @@ internal object TransitIslandFeature : Feature(Catalog.require(Catalog.TRANSIT_I
                     if (phase == RidePhase.EXITING) METRO_EXIT_KEEP_MS else METRO_TRANSFER_KEEP_MS
             }
         }
+    }
+
+    /**
+     * 离站围栏来了但人还在车上：隧道里的定位常停在几站之外，照着收岛会把整程站序丢掉。
+     * 不收，并把定位围栏重新锚回当前站。
+     */
+    private fun keepOnTrain(host: Context, exitStation: String): Boolean {
+        val last = lastMetroPost ?: return false
+        if (activeMetroStation.isEmpty()) return false
+        val current = synchronized(rideLock) {
+            rideEngine?.takeIf { it.onTrain(SystemClock.elapsedRealtime()) }?.tracker?.display()?.current
+        } ?: return false
+        hookCtx?.log(Log.INFO, "$TAG: 还在车上，忽略离站 station=$exitStation current=$current")
+        markRide(host, "metro_drop", mapOf("station" to exitStation, "why" to "on_train", "current" to current))
+        notifyDomesticAnchor(
+            host = host,
+            active = true,
+            station = current.ifEmpty { last.station },
+            lines = last.lines,
+            lineColor = last.lineItems.firstOrNull()?.color.orEmpty(),
+            lineItems = TransitIsland.encodeLineItems(last.lineItems),
+            cityId = TransitIsland.inferDomesticCityId(last.cityId, last.station, last.lines, lastMetroIntentUri, lastDomesticGeoCity),
+            riding = true,
+        )
+        return true
     }
 
     private fun suppressAfterExit() {
