@@ -1,6 +1,5 @@
 package io.github.kotoriinsky.tsuzuri.capture.engine
 
-import io.github.kotoriinsky.tsuzuri.core.PortalGifEncoder
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 import kotlin.random.Random
@@ -26,7 +25,7 @@ class AnimatedFramesTest {
     }
 
     private fun encode(w: Int, h: Int, frames: List<IntArray>) = ByteArrayOutputStream().also {
-        PortalGifEncoder.encode(w, h, frames, frames.map { 50 }, it)
+        GifEncoder.encode(w, h, frames.size, frames::get, { 50 }, it)
     }.toByteArray()
 
     private fun decode(bytes: ByteArray, max: Int = 100): List<IntArray> {

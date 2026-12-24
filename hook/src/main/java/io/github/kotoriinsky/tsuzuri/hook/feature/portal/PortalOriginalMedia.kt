@@ -30,9 +30,9 @@ import android.widget.ProgressBar
 import android.widget.RelativeLayout
 import android.widget.TextView
 import android.widget.Toast
+import io.github.kotoriinsky.tsuzuri.capture.engine.GifEncoder
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.Keys
-import io.github.kotoriinsky.tsuzuri.core.PortalGifEncoder
 import io.github.kotoriinsky.tsuzuri.core.PrefSpec
 import io.github.kotoriinsky.tsuzuri.core.PortalMediaContract
 import io.github.kotoriinsky.tsuzuri.core.PortalMediaAcquisition
@@ -750,7 +750,7 @@ object PortalOriginalMedia {
                             output.write(bytes ?: throw MediaFailure("animated_native_finish"))
                         } finally { if (owned) { if (webp) PortalWebpNative.close(handle) else PortalGifNative.close(handle) } }
                     } else {
-                        PortalGifEncoder.encode(width, height, total, ::frameAt, { delay },
+                        GifEncoder.encode(width, height, total, ::frameAt, { delay },
                             java.io.BufferedOutputStream(output, 64 * 1024))
                     }
                 }
