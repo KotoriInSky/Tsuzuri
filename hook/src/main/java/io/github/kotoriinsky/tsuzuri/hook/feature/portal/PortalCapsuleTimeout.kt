@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
  * 传送门胶囊超时退出与图标退让接管（对原生小卡与单行胶囊均生效）：
  * - 拦截 `TaplusSplashFloatView.dispatchTouchEvent` 的 `MotionEvent.ACTION_OUTSIDE`，点击外部不关闭，
  *   并按配置平滑退让收缩为贴边图标；
- * - 点击已退让的图标消费本次点击、重新展开胶囊并重置停留时长，再次点击执行原动作；
+ * - 点击已退让的图标消费本次点击、只展开这一枚并重置停留时长，再次点击执行原动作；
  * - 展示结果后经 [PortalCapsuleTimer] 按统一停留时长自动收起，触摸期间暂停、松手重计。
  */
 object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE)) {
@@ -70,6 +70,14 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
         val baseAlpha: Float,
         val liftPx: Float,
     )
+
+    /** 手指正按在图标上、等松手展开；这期间的移动不能漏给浮窗根视图，它会当成点空白把整组关掉。 */
+    internal fun isPendingExpand(owner: Any): Boolean = pendingExpandTouch.containsKey(owner)
+
+    /** 图标态起手横滑：这次按下不再算点击。 */
+    internal fun dropPendingExpand(owner: Any) {
+        pendingExpandTouch.remove(owner)
+    }
 
     private fun disposeGhost(ghost: ActiveGhost) {
         if (ghost.removed) return
@@ -232,6 +240,13 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
             val event = chain.args.firstOrNull() as? MotionEvent ?: return@intercept chain.proceed()
             val prefs = HookRegistry.prefs()
             if (active && CapsuleBehavior.isPortalTimeoutExitEnabled(prefs)) {
+                if (event.actionMasked != MotionEvent.ACTION_OUTSIDE && PortalCapsuleSwipe.onTouch(owner, event)) {
+                    if (event.actionMasked != MotionEvent.ACTION_MOVE) {
+                        PortalCapsuleTimer.setTouching(owner, false)
+                        if (PortalCapsuleTimer.hasResults(owner)) armTimeout(owner)
+                    }
+                    return@intercept true
+                }
                 when (event.actionMasked) {
                     MotionEvent.ACTION_OUTSIDE -> {
                         if (CapsuleBehavior.shouldCollapseOnOutsideTap(prefs)) {
@@ -261,6 +276,7 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
                         val hit = runCatching { hitCollapsedCard(owner, event) }.getOrNull()
                         if (hit != null) {
                             pendingExpandTouch[owner] = WeakReference(hit)
+                            bridge.setPressed(hit, true)
                             return@intercept true
                         }
                     }
@@ -273,20 +289,9 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
                         PortalCapsuleTimer.setTouching(owner, false)
                         val pending = pendingExpandTouch.remove(owner)?.get()
                         if (pending != null) {
-                            runCatching {
-                                var expanded = 0
-                                for (card in bridge.smallCards(owner)) {
-                                    if (CapsuleCollapseAnimator.expand(
-                                            card,
-                                            expanded * CapsuleCollapseMotion.STAGGER_STEP_MS,
-                                        )
-                                    ) {
-                                        expanded++
-                                    }
-                                }
-                                if (expanded > 0) {
-                                    ctx.log(Log.INFO, "传送门图标点击重新展开 count=$expanded")
-                                }
+                            bridge.setPressed(pending, false)
+                            if (CapsuleCollapseAnimator.expand(pending)) {
+                                ctx.log(Log.INFO, "传送门图标点击重新展开 count=1")
                             }
                             if (PortalCapsuleTimer.hasResults(owner)) armTimeout(owner)
                             return@intercept true
@@ -295,7 +300,9 @@ object PortalCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE
                     }
                     MotionEvent.ACTION_CANCEL -> {
                         PortalCapsuleTimer.setTouching(owner, false)
-                        val hadPending = pendingExpandTouch.remove(owner) != null
+                        val pending = pendingExpandTouch.remove(owner)
+                        pending?.get()?.let { bridge.setPressed(it, false) }
+                        val hadPending = pending != null
                         if (PortalCapsuleTimer.hasResults(owner)) armTimeout(owner)
                         if (hadPending) return@intercept true
                     }

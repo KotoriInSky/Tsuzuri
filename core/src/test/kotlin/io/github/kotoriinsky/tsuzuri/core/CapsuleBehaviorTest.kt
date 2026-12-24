@@ -225,4 +225,20 @@ class CapsuleBehaviorTest {
             ),
         )
     }
+
+    @Test
+    fun screenOnCapsuleIgnoresOutsideTouchesRightAfterShown() {
+        val id = "${ContextSuggestion.CUE_PREFIX}${ContextSuggestion.SCREEN_ON}.abc"
+        assertFalse(CapsuleBehavior.canCollapseOnOutsideTap(id, 0L))
+        assertFalse(CapsuleBehavior.canCollapseOnOutsideTap(id, CapsuleBehavior.SCREEN_ON_COLLAPSE_GRACE_MS - 1))
+        assertTrue(CapsuleBehavior.canCollapseOnOutsideTap(id, CapsuleBehavior.SCREEN_ON_COLLAPSE_GRACE_MS))
+    }
+
+    @Test
+    fun otherCapsulesKeepCollapsingImmediately() {
+        val music = "${ContextSuggestion.CUE_PREFIX}${ContextSuggestion.MUSIC}.abc"
+        assertTrue(CapsuleBehavior.canCollapseOnOutsideTap(music, 0L))
+        assertTrue(CapsuleBehavior.canCollapseOnOutsideTap("native-cue", 0L))
+        assertTrue(CapsuleBehavior.canCollapseOnOutsideTap(null, 0L))
+    }
 }

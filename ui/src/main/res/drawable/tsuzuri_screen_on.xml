@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 临时常亮：胶囊（小爱 pkg_drawable 按名取）与超级岛（SystemUI 按名取）共用，改名需同步 ScreenOnStatus。 -->
+<!-- 临时常亮的超级岛图标（SystemUI 按名取），改名需同步 ScreenOnStatus；胶囊用带方底的 tsuzuri_screen_on_capsule。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"

@@ -38,8 +38,8 @@ internal object ScreenOnStatus : Feature(Catalog.require(Catalog.CONTEXT_SCREEN_
     private const val MODULE_PKG = "io.github.kotoriinsky.tsuzuri"
     private const val ICON_NAME = "tsuzuri_screen_on"
 
-    /** 小爱胶囊 pkg_drawable 的取值（「包名:资源名」），与岛共用同一张图。 */
-    const val ICON_DRAWABLE = "$MODULE_PKG:$ICON_NAME"
+    /** 小爱胶囊 pkg_drawable 的取值（「包名:资源名」）：带方底的版本，与旁边的应用图标同尺寸；岛是黑底，用没有底的那张。 */
+    const val ICON_DRAWABLE = "$MODULE_PKG:tsuzuri_screen_on_capsule"
     private var receiver: BroadcastReceiver? = null
     private var closeReceiver: BroadcastReceiver? = null
     private var context: Context? = null
@@ -126,7 +126,7 @@ internal object ScreenOnStatus : Feature(Catalog.require(Catalog.CONTEXT_SCREEN_
         manager.notify(ISLAND_ID, island.build())
     }
 
-    /** 模块 App 里的太阳矢量图（与胶囊同一张）；模块资源取不到时退回现画的。 */
+    /** 模块 App 里的太阳矢量图（没有底，给黑底的岛用）；模块资源取不到时退回现画的。 */
     private fun moduleIcon(context: Context): Icon? = runCatching {
         val res = context.packageManager.getResourcesForApplication(MODULE_PKG)
         @Suppress("DiscouragedApi")

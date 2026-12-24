@@ -171,7 +171,7 @@ class AppSuggestion(private val scene: String) : Feature(Catalog.require(scene))
             pending.remove(id)
             hook?.log(Log.WARN, "场景建议展示失败：${it.javaClass.simpleName}")
         }
-        main.postDelayed({ pending.remove(id) }, maxOf(timeoutMs + 2_000L, 12_000L))
+        main.whenCapsuleGone(compat, id, timeoutMs) { pending.remove(id) }
     }
 
     /** 长按胶囊：列出已安装的白名单应用，点哪个开哪个。「打开方式」框拉不起时退回应用悬浮层列表。 */

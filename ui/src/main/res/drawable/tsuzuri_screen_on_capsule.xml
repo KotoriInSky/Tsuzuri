@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  临时常亮的胶囊图标：浅黄圆角方底 + 白色太阳（自绘）。
+  小爱把 pkg_drawable 原样放进图标格，不补底也不裁圆角，所以底与圆角都画在这里，才能和应用图标一样大小。
+  超级岛是黑底，仍用没有底的 tsuzuri_screen_on。改名需同步 ScreenOnStatus。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path android:pathData="M7,0H17C22.1,0 24,1.9 24,7V17C24,22.1 22.1,24 17,24H7C1.9,24 0,22.1 0,17V7C0,1.9 1.9,0 7,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="12"
+                android:startY="0"
+                android:endX="12"
+                android:endY="24"
+                android:startColor="#FFFFCB45"
+                android:endColor="#FFFFAE1F" />
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,8a4,4 0,1 1,0 8a4,4 0,1 1,0 -8z" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M12,4.4v1M12,18.6v1M4.4,12h1M18.6,12h1M6.63,6.63l0.7,0.7M16.67,16.67l0.7,0.7M6.63,17.37l0.7,-0.7M16.67,7.33l0.7,-0.7" />
+</vector>

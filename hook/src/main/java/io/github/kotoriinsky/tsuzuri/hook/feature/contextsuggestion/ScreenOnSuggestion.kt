@@ -62,8 +62,8 @@ internal object ScreenOnSuggestion : Feature(Catalog.require(Catalog.CONTEXT_SCR
                 runCatching {
                     when (intent.action) {
                         ACTION_DIM_TOUCH -> if (sentFromUid == 1000) suggest()
-                        ACTION_SCREEN_STOP -> if (ContextSuggestion.acceptScreenOnStop(sentFromUid, systemUiUid, wakeLock?.isHeld == true)) release()
-                        Intent.ACTION_SCREEN_OFF -> release()
+                        ACTION_SCREEN_STOP -> if (ContextSuggestion.acceptScreenOnStop(sentFromUid, systemUiUid, wakeLock?.isHeld == true)) release("stop")
+                        Intent.ACTION_SCREEN_OFF -> release("screen_off")
                     }
                 }.onFailure { ctx.log(Log.WARN, "常亮事件处理失败：${it.javaClass.simpleName}") }
             }
@@ -102,7 +102,7 @@ internal object ScreenOnSuggestion : Feature(Catalog.require(Catalog.CONTEXT_SCR
             source = null
             hook?.log(Log.WARN, "常亮胶囊展示失败：${it.javaClass.simpleName}")
         }
-        main.postDelayed({ if (cue == id) { cue = null; source = null } }, maxOf(timeoutMs + 2_000L, 12_000L))
+        main.whenCapsuleGone(compat, id, timeoutMs) { if (cue == id) { cue = null; source = null } }
     }
 
     private fun activate(id: String) {
@@ -112,7 +112,10 @@ internal object ScreenOnSuggestion : Feature(Catalog.require(Catalog.CONTEXT_SCR
         val host = compat.context
         val power = host.getSystemService(Context.POWER_SERVICE) as PowerManager
         val locked = (host.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
-        if (!ContextSuggestion.keepScreenOn(expected, SystemUiEnv.foregroundPackage(), power.isInteractive, locked)) return
+        if (!ContextSuggestion.keepScreenOn(expected, SystemUiEnv.foregroundPackage(), power.isInteractive, locked)) {
+            hook?.log(Log.INFO, "临时常亮未启用 reason=left_app")
+            return
+        }
         runCatching {
             @Suppress("DEPRECATION")
             val lock = power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "Tsuzuri:TemporaryScreenOn")
@@ -122,6 +125,7 @@ internal object ScreenOnSuggestion : Feature(Catalog.require(Catalog.CONTEXT_SCR
             cue = null
             status(true)
             monitorHandler?.post(monitor)
+            hook?.log(Log.INFO, "临时常亮已启用")
         }.onFailure { hook?.log(Log.WARN, "临时常亮启用失败：${it.javaClass.simpleName}") }
     }
 
@@ -136,7 +140,7 @@ internal object ScreenOnSuggestion : Feature(Catalog.require(Catalog.CONTEXT_SCR
                 ContextSuggestion.keepScreenOn(expected, SystemUiEnv.foregroundPackage(), power.isInteractive, locked)
             }.getOrDefault(false)
             if (keep) monitorHandler?.postDelayed(this, 500)
-            else main.post { if (source == expected) release() }
+            else main.post { if (source == expected) release("left_app") }
         }
     }
 
@@ -148,19 +152,22 @@ internal object ScreenOnSuggestion : Feature(Catalog.require(Catalog.CONTEXT_SCR
         }.onFailure { hook?.log(Log.WARN, "常亮状态发送失败：${it.javaClass.simpleName}") }
     }
 
-    private fun release() {
+    private fun release(reason: String) {
         monitorHandler?.removeCallbacks(monitor)
         cue?.let { runCatching { bridge?.dismiss(it) } }
         cue = null
         source = null
-        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wakeLock?.let { lock ->
+            runCatching { if (lock.isHeld) lock.release() }
+            hook?.log(Log.INFO, "临时常亮已解除 reason=$reason")
+        }
         wakeLock = null
         status(false)
     }
 
     override fun uninstall() {
         main.removeCallbacksAndMessages(null)
-        release()
+        release("uninstall")
         receiver?.let { runCatching { bridge?.context?.unregisterReceiver(it) } }
         receiver = null
         monitorThread?.quitSafely()
