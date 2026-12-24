@@ -32,6 +32,7 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
     private const val CLS_RECEIVER = "com.miui.miuiwidget.servicedelivery.ServiceDeliveryReceiver"
     private const val CLS_METRO_HELPER = "com.miui.personalassistant.service.aireco.metro_code.comm.f"
     private const val ACTION_UPDATE_CARDS = "com.miui.servicedelivery.updateDataSet"
+    private const val ACTION_DISLIKE_CARD = "com.miui.servicedelivery.dislikeFeedback"
     /** 我们自己发起的卡片刷新，不能再当成小爱报站转发回去。 */
     private const val EXTRA_OWN_REFRESH = "tsuzuri_refresh"
     /** 岛上的站最多信这么久，防止系统界面重启后没人来撤销。机场线一站可达十几分钟。 */
@@ -47,6 +48,8 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
     private data class Shown(val station: String, val items: List<TransitIsland.LineBadge>, val at: Long)
     /** 岛上现在的站；null = 不在乘车中，卡片照小爱的来。 */
     @Volatile private var shown: Shown? = null
+    /** 桌面上现在有乘车码卡片。被划掉或结束后不能再刷新，否则会把它带回来。 */
+    @Volatile private var cardLive = false
 
     override fun supportsProcess(processName: String, isSystemServer: Boolean): Boolean =
         !isSystemServer && processName == ScopeTarget.PERSONAL_ASSISTANT.packageName
@@ -71,7 +74,13 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
                 if (intent.getBooleanExtra(EXTRA_OWN_REFRESH, false)) return@runCatching
                 val entity = intent.getStringExtra("deliveryEntity")
                 val instanceIds = intent.getStringArrayExtra("instanceIds")
-                val event = TransitIsland.parseMetroDelivery(intent.action, entity, instanceIds) ?: return@runCatching
+                val event = TransitIsland.parseMetroDelivery(intent.action, entity, instanceIds)
+                when (intent.action) {
+                    ACTION_UPDATE_CARDS -> cardLive = event != null
+                    ACTION_DISLIKE_CARD -> cardLive = false
+                    else -> if (event != null) cardLive = false
+                }
+                if (event == null) return@runCatching
 
                 // 负一屏其它卡片刷新时会全量重发 updateDataSet，同站去重避免乘车过程中反复弹岛
                 if (event.active) {
@@ -154,6 +163,7 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
             SystemClock.elapsedRealtime(),
         )
         val delivery = cards ?: return
+        if (!cardLive) return
         Thread({
             runCatching {
                 val copy = delivery.copyOfCurrent() ?: return@runCatching
@@ -176,6 +186,7 @@ internal object TransitMetroPaFeature : Feature(Catalog.require(Catalog.TRANSIT_
         appContext = null
         lastForwardedKey = ""
         shown = null
+        cardLive = false
         cards = null
         if (rcv != null && ctx != null) {
             runCatching { ctx.unregisterReceiver(rcv) }
