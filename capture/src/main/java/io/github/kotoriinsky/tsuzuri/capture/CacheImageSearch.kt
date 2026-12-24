@@ -22,6 +22,7 @@ import java.io.FileInputStream
 import java.util.PriorityQueue
 import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 在来源应用自己的存储里，找出屏幕上这一帧属于哪个 GIF / 动态 WebP 文件。
@@ -32,7 +33,7 @@ import java.util.concurrent.TimeUnit
  * 只读；日志只记数量与耗时，不记文件名。
  */
 internal class CacheImageSearch(
-    private val context: Context,
+    private val roots: List<File>,
     private val frames: List<AnimatedSource.Frame>,
     private val deadline: Long,
     private val cancelled: () -> Boolean,
@@ -55,6 +56,7 @@ internal class CacheImageSearch(
     private var dirs = 0
     private var files = 0
     private var queued = 0
+    private val compared = AtomicInteger()
     @Volatile private var walked = false
     @Volatile private var best: Match? = null
 
@@ -63,25 +65,19 @@ internal class CacheImageSearch(
         val wanted = frames.mapNotNull { it.read() }.filter { !it.flat }
         if (wanted.isEmpty()) { Log.i(TAG, "缓存找图：画面读不出来或是纯色，认不了"); return null }
         val matchers = List(MATCHERS) { Thread({ matchLoop(wanted) }, "FP-CacheMatch").apply { start() } }
-        roots().forEach { tasks += Task(0, Long.MAX_VALUE, it, 0, false, emptyList()) }
+        roots.forEach { tasks += Task(0, Long.MAX_VALUE, it, 0, false, emptyList()) }
         while (!stopped()) step(tasks.poll() ?: break)
         val complete = tasks.isEmpty()
         walked = true
         matchers.forEach { it.join((deadline - SystemClock.uptimeMillis()).coerceAtLeast(1)) }
         val match = best
-        Log.i(TAG, "缓存找图：目录 $dirs 文件 $files 动图 $queued，" +
+        Log.i(TAG, "缓存找图：目录 $dirs 文件 $files 动图 $queued（配色相符 $compared），" +
             (match?.let { "对上了，误差 ${"%.3f".format(it.error)}" } ?: "没对上") +
             "，${SystemClock.uptimeMillis() - t0}ms${if (complete) "" else "，没翻完"}")
         return match?.let { MediaSourceFinder.bytesToRaw(it.bytes, "本地缓存") }
     }
 
     private fun stopped() = SystemClock.uptimeMillis() >= deadline || (best?.error ?: 1f) <= SURE || cancelled()
-
-    /** 应用的内部目录与外部专属目录；用现成路径拼，不调 getExternalFilesDir（它会顺手建目录）。 */
-    private fun roots(): List<File> = listOf(
-        context.dataDir,
-        File(Environment.getExternalStorageDirectory(), "Android/data/${context.packageName}"),
-    ).filter { it.isDirectory }
 
     private fun step(task: Task) {
         val dir = task.dir
@@ -123,7 +119,7 @@ internal class CacheImageSearch(
             val c = candidates.poll(20, TimeUnit.MILLISECONDS) ?: if (walked) return else continue
             try {
                 val bytes = c.file.readBytes()
-                val error = if (c.webp) webpError(bytes, wanted) else gifError(bytes, wanted)
+                val error = if (c.webp) webpError(bytes, wanted) else if (c.sameSize && !paletteFits(bytes, wanted)) continue else gifError(bytes, wanted)
                 if (error <= CLOSE) synchronized(this) { if (error < (best?.error ?: 1f)) best = Match(bytes, error) }
             } catch (_: Exception) {
                 // 文件被应用删掉或写到一半：换下一个
@@ -131,6 +127,12 @@ internal class CacheImageSearch(
                 return
             }
         }
+    }
+
+    /** 应用没缩放过图时，先按调色板排除：表情常见尺寸就那几种，同尺寸的能有几百个，逐帧比对排不过来。 */
+    private fun paletteFits(bytes: ByteArray, wanted: List<FrameThumb>): Boolean {
+        val palette = GifFrames.colors(bytes)
+        return wanted.any { it.drawnFrom(palette) }.also { if (it) compared.incrementAndGet() }
     }
 
     /** 与任一参考画面最像的那一帧的误差；只有一帧的不是动图，不算。 */
@@ -173,21 +175,27 @@ internal class CacheImageSearch(
         return least
     }
 
-    private companion object {
-        const val TAG = StockFetcher.TAG
-        const val MATCHERS = 2
-        const val BATCH = 256
-        const val MAX_FRAMES = 300
-        const val MIN_FILE = 1024L
-        const val MAX_FILE = 16L shl 20
+    companion object {
+        /** 应用的内部目录与外部专属目录；用现成路径拼，不调 getExternalFilesDir（它会顺手建目录）。 */
+        fun roots(context: Context): List<File> = listOf(
+            context.dataDir,
+            File(Environment.getExternalStorageDirectory(), "Android/data/${context.packageName}"),
+        ).filter { it.isDirectory }
+
+        private const val TAG = StockFetcher.TAG
+        private const val MATCHERS = 3
+        private const val BATCH = 256
+        private const val MAX_FRAMES = 300
+        private const val MIN_FILE = 1024L
+        private const val MAX_FILE = 16L shl 20
 
         /** 误差低于 [SURE] 立刻认定；低于 [CLOSE] 先留着，翻完没有更像的再用（应用显示的是缩小版时会差一点）。 */
-        const val SURE = 0.06f
-        const val CLOSE = 0.2f
+        private const val SURE = 0.06f
+        private const val CLOSE = 0.2f
 
-        val IMAGE_DIR = Regex("image|img|pic|gif|webp|emoji|emotion|sticker|fresco|glide|coil|photo|thumb|face", RegexOption.IGNORE_CASE)
+        private val IMAGE_DIR = Regex("image|img|pic|gif|webp|emoji|emotion|sticker|fresco|glide|coil|photo|thumb|face", RegexOption.IGNORE_CASE)
 
         /** 不可能放图片的目录；缓存里它们的文件数往往最多。 */
-        val SKIP = Regex("lib|oat|code_cache|databases|shared_prefs|no_backup|mmkv.*|.*(webview|tbs|video|font|apk|crash|sqlite|dex).*|.*_?logs?", RegexOption.IGNORE_CASE)
+        private val SKIP = Regex("lib|oat|code_cache|databases|shared_prefs|no_backup|mmkv.*|.*(webview|tbs|video|font|apk|crash|sqlite|dex).*|.*_?logs?", RegexOption.IGNORE_CASE)
     }
 }

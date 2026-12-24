@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 长按图片时，在来源应用里找这张图的动图原文件（[SourceImageContract.MODE_ANIMATED]）。
  *
  * 顺序：控件与图片库手里的原字节 → 原图地址下载 → 按画面在应用自己的缓存里找。
- * 后两步要花时间，只有确认画面在动才做；静态图几十毫秒内就回「不是动图」，不耽误长按。
+ * 后两步要花时间，只有确认画面在动才做；静态图看满 [SourceImageContract.ANIMATED_WATCH_MS] 就回「不是动图」。
  */
 internal object AnimatedSource {
     private const val TAG = StockFetcher.TAG
@@ -37,6 +37,9 @@ internal object AnimatedSource {
 
     /** 两次取到的画面差异超过这个比例算在动：同一张位图取两次结果完全相同，差异恰好是 0。 */
     private const val MOVED = 0.0005f
+
+    /** 看画面有没有变的间隔。 */
+    private const val WATCH_STEP_MS = 80L
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
 
@@ -58,7 +61,7 @@ internal object AnimatedSource {
         }.getOrNull()
     }
 
-    /** 抓取器处理长按时调用：记下当时那一帧，等传送门来要时再取一帧，两帧不同就是动图。 */
+    /** 抓取器处理长按时调用：记下是哪个控件、当时是哪一帧。弹出菜单后按坐标可能已经找不到它了。 */
     fun remember(view: View) {
         val work = Runnable {
             val now = runCatching { frameOf(view) }.getOrNull()?.let { Seen(WeakReference(view), it, SystemClock.uptimeMillis()) }
@@ -86,29 +89,53 @@ internal object AnimatedSource {
         val playing = DrawableBitmapFinder.animatedNodes(view)
         MediaSourceFinder.findAnimatedBytes(playing)?.let { SourceImageServer.sendMedia(cb, it, what, t0); return }
 
-        val now = runCatching { frameOf(view) }.getOrNull()
-        val moved = held != null && now != null && before.frame.movedTo(now)
-        if (playing.isEmpty() && !moved) { SourceImageServer.fail(cb, "不是动图（$what）"); return }
-        Log.i(TAG, "长按动图：$what 播放中=${playing.joinToString { it.javaClass.simpleName }} 画面变化=$moved " +
-            "帧=${now?.let { "${it.width}x${it.height}" }} 来源=${found?.javaClass?.simpleName}，开始找原文件")
-        working(cb)
+        val request = Request(context.applicationContext ?: context, view, cb, io, found as? MediaSourceFinder.Found.RemoteUrl, turn, t0)
+        if (playing.isNotEmpty()) request.search(listOfNotNull(request.frame()), "正在播放 ${playing.joinToString { it.javaClass.simpleName }}")
+        else request.watch(before?.frame?.takeIf { held != null } ?: request.frame(), 1)
+    }
 
-        // 长按时那一帧与现在这一帧都可以拿来认图：其中一帧可能恰好是纯色
-        val frames = listOfNotNull(now, before?.frame?.takeIf { moved })
-        val deadline = t0 + SourceImageContract.ANIMATED_BUDGET_MS
-        Thread({
-            try {
-                val cancelled = { generation.get() != turn }
-                val raw = (found as? MediaSourceFinder.Found.RemoteUrl)
-                    ?.let { MediaSourceFinder.downloadRemote(it, t0 + DOWNLOAD_MS, io) { r -> r.animated } }
-                    ?: CacheImageSearch(context, frames, deadline, cancelled).run()
-                if (raw != null) SourceImageServer.sendMedia(cb, raw, what, t0)
-                else SourceImageServer.fail(cb, "在动，但没找到原文件（${SystemClock.uptimeMillis() - t0}ms）")
-            } catch (t: Throwable) {
-                Log.w(TAG, "找动图原文件失败", t)
-                SourceImageServer.fail(cb, "异常：${t.javaClass.simpleName}")
+    private class Request(
+        private val context: Context, private val view: View, private val cb: IBinder, private val io: Handler,
+        private val remote: MediaSourceFinder.Found.RemoteUrl?, private val turn: Int, private val t0: Long,
+    ) {
+        private val what = view.javaClass.name
+
+        fun frame(): Frame? = runCatching { frameOf(view) }.getOrNull()
+
+        /**
+         * 每隔一小会儿取一帧，与第一帧不同就是动图。
+         * 不能只比长按时与现在这两帧：两者实测只隔几十毫秒，比多数动图的一帧还短。
+         */
+        fun watch(first: Frame?, count: Int) {
+            if (generation.get() != turn) return
+            val now = frame()
+            when {
+                first != null && now != null && first.movedTo(now) -> search(listOf(now, first), "第 $count 次取帧有变化")
+                SystemClock.uptimeMillis() - t0 >= SourceImageContract.ANIMATED_WATCH_MS || !view.isAttachedToWindow ->
+                    SourceImageServer.fail(cb, "不是动图（$what 取帧 $count 次 ${now?.let { "${it.width}x${it.height}" } ?: "取不到画面"} " +
+                        "图层=${DrawableBitmapFinder.outline(view)}）")
+                else -> main.postDelayed({ watch(first ?: now, count + 1) }, WATCH_STEP_MS)
             }
-        }, "FP-AnimatedSource").start()
+        }
+
+        fun search(frames: List<Frame>, why: String) {
+            Log.i(TAG, "长按动图：$what $why 帧=${frames.firstOrNull()?.let { "${it.width}x${it.height}" }} 原图地址=${remote != null}，开始找原文件")
+            working(cb)
+            val started = SystemClock.uptimeMillis()
+            Thread({
+                try {
+                    val raw = remote?.let { MediaSourceFinder.downloadRemote(it, started + DOWNLOAD_MS, io) { r -> r.animated } }
+                        ?: CacheImageSearch(CacheImageSearch.roots(context), frames, started + SourceImageContract.ANIMATED_BUDGET_MS) {
+                            generation.get() != turn
+                        }.run()
+                    if (raw != null) SourceImageServer.sendMedia(cb, raw, what, t0)
+                    else SourceImageServer.fail(cb, "在动，但没找到原文件（${SystemClock.uptimeMillis() - t0}ms）")
+                } catch (t: Throwable) {
+                    Log.w(TAG, "找动图原文件失败", t)
+                    SourceImageServer.fail(cb, "异常：${t.javaClass.simpleName}")
+                }
+            }, "FP-AnimatedSource").start()
+        }
     }
 
     private fun rectOf(view: View): Rect {
