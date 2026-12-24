@@ -44,6 +44,7 @@ import io.github.kotoriinsky.tsuzuri.hook.compat.PortalMediaStreamCompat
 import io.github.kotoriinsky.tsuzuri.hook.compat.PortalRuleRuntimeCompat
 import io.github.kotoriinsky.tsuzuri.hook.compat.PortalBitmapSourceCompat
 import io.github.kotoriinsky.tsuzuri.hook.compat.PortalImageSelectionCompat
+import io.github.kotoriinsky.tsuzuri.hook.feature.globalrecognition.SourceImageClient
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -54,8 +55,10 @@ import java.net.InetAddress
 import java.net.URI
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 /** 在原图片卡中呈现动态内容，原文件在后台下载；编辑传完整副本，OCR 继续使用静态图。 */
 object PortalOriginalMedia {
@@ -89,7 +92,16 @@ object PortalOriginalMedia {
         @Volatile var error: Boolean = false, @Volatile var task: Future<*>? = null,
         var visibleTask: Future<*>? = null,
         @Volatile var prepared: Ready? = null,
-        @Volatile var connection: HttpURLConnection? = null)
+        @Volatile var connection: HttpURLConnection? = null,
+        val pkg: String? = null, @Volatile var search: Search? = null)
+    /** 静态图先上卡，同时在来源应用里找动图原文件；[waited] = 用户已点保存或分享，正等这次结果。 */
+    private class Search {
+        val done = CountDownLatch(1)
+        @Volatile var working = false
+        @Volatile var waited = false
+        @Volatile var task: Future<*>? = null
+    }
+    private const val SEARCH_WAIT_MS = 8_000L
     private data class Asset(val uri: Uri, val format: PortalMediaContract.Format)
     private const val ANIMATED_BUDGET_MS = 20_000L
     /** 动态 WebP 有损质量；表情包在 90 下与原图几乎无差。 */
@@ -135,6 +147,8 @@ object PortalOriginalMedia {
         previous?.task?.cancel(true)
         previous?.visibleTask?.cancel(true)
         previous?.connection?.let { connection -> worker.execute { runCatching { connection.disconnect() } } }
+        // 用户点了保存就关卡片：让它找完再存，别存成静态图。
+        previous?.search?.takeIf { !it.waited }?.let { it.task?.cancel(true); it.done.countDown() }
         main.post {
             (previous?.ready?.preview as? AnimatedImageDrawable)?.stop()
             val obsolete = cards.filterValues { it == previous?.id }.keys.toList()
@@ -180,7 +194,7 @@ object PortalOriginalMedia {
         val fallback = ownBitmap(PortalBitmapSourceCompat.pick(bundle), ctx)
         val webImage = PortalImageSelectionCompat.webImage(bundle)
         val active = State(session.begin(), selected, live, ctx, host, context, clock,
-            PortalImageSelectionCompat.target(bundle), fallback)
+            PortalImageSelectionCompat.target(bundle), fallback, pkg = page?.pkg)
         state = active
         if (webImage) ctx.log(android.util.Log.INFO, "网页图片使用触点选框，完整来源保持原尺寸")
         ctx.log(android.util.Log.INFO, "媒体来源配对：实况=$live 视频候选=${selected.videoReferences.size} 位图=${fallback != null}")
@@ -301,6 +315,77 @@ object PortalOriginalMedia {
         if (show != null || bound.isNotEmpty()) {
             if (ready == null) Toast.makeText(active.context, "图片不可用", Toast.LENGTH_SHORT).show()
         }
+        if (ready?.export == null) searchAnimated(active)
+    }
+    /** 没有规则或规则没拿到原文件时，请来源应用在自己进程里找动图原文件；静态图不受影响，也不用等。 */
+    private fun searchAnimated(active: State) {
+        val pkg = active.pkg ?: return
+        val target = active.target ?: return
+        if (active.search != null) return
+        val search = Search()
+        active.search = search
+        search.task = worker.submit {
+            var handed = false
+            try {
+                val context = active.context.applicationContext
+                val found = SourceImageClient.fetchAnimated(context, pkg, target) {
+                    search.working = true
+                    if (search.waited) main.post { waiting(context) }
+                }
+                active.ctx.log(android.util.Log.INFO, "应用内找动图：${if (found.bytes != null) "拿到 ${found.bytes.size}B " else "没有 "}${found.detail}")
+                val ready = found.bytes?.let { adopt(context, active, it) } ?: return@submit
+                handed = true
+                main.post {
+                    try { upgrade(active, search, ready) } finally { search.done.countDown() }
+                }
+            } catch (_: InterruptedException) {
+                // 卡片已关闭。
+            } catch (e: Exception) {
+                active.ctx.log(android.util.Log.WARN, "动图原文件不可用：${failureReason(e)}")
+            } catch (_: OutOfMemoryError) {
+                active.ctx.log(android.util.Log.WARN, "动图原文件内存不足")
+            } finally { if (!handed) search.done.countDown() }
+        }
+    }
+    private fun adopt(context: Context, active: State, bytes: ByteArray): Ready {
+        val format = PortalMediaContract.sniff(bytes)?.takeIf { it != PortalMediaContract.Format.MP4 }
+            ?: throw MediaFailure("format_unknown")
+        val source = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+        val preview = decodePreview(source)
+        if (preview !is AnimatedImageDrawable) throw MediaFailure("not_animated")
+        // 局部截图或没有位图时才换静态图；否则保留用户长按时看到的那一帧，识图结果不会变。
+        val still = if (active.fallback == null || active.partial) decodeStill(source) else null
+        val base = Uri.parse("content://${PortalMediaContract.AUTHORITY}/${PortalMediaContract.SEGMENT}")
+        val uri = context.contentResolver.insert(base, ContentValues().apply { put("extension", format.extension) })
+            ?: throw IOException("媒体暂存不可写")
+        try {
+            context.contentResolver.openOutputStream(uri, "w").use { requireNotNull(it).write(bytes) }
+        } catch (e: Exception) { context.contentResolver.delete(uri, null, null); throw e }
+        return Ready(Asset(uri, format), null, null, preview, still, false)
+    }
+    private fun upgrade(active: State, search: Search, found: Ready) {
+        val current = session.isCurrent(active.id)
+        if (!current && !search.waited) {
+            discard(active.context, found, null)
+            return
+        }
+        val ready = if (found.bitmap != null) found else found.copy(bitmap = active.ready?.bitmap ?: active.fallback)
+        if (current) finish(active, ready) else active.ready = ready
+        active.ctx.log(android.util.Log.INFO, "已换成动图原文件：格式=${ready.image?.format} 卡片在=$current")
+    }
+    /** 动图还在找时先等它；返回 false 表示已有一次保存或分享在等，这次点击不重复处理。 */
+    private fun awaitSearch(context: Context, active: State): Boolean {
+        val search = active.search?.takeIf { it.done.count > 0 } ?: return true
+        if (search.waited) return false
+        search.waited = true
+        if (search.working) waiting(context)
+        return true
+    }
+    private fun waiting(context: Context) = Toast.makeText(context, "动图加载中", Toast.LENGTH_SHORT).show()
+    /** 在操作线程里调用。 */
+    private fun settled(active: State, ready: Ready): Ready {
+        active.search?.done?.await(SEARCH_WAIT_MS, TimeUnit.MILLISECONDS)
+        return active.ready ?: ready
     }
     /** 用户主动重选时旧原文件失效，不能继续保存另一张图片。 */
     fun reselect(context: Context, host: PortalMediaHostCompat, ctx: HookContext) {
@@ -459,10 +544,11 @@ object PortalOriginalMedia {
     /** 返回 true 表示当前是媒体会话，禁止回落到旧的 PNG 分享/保存。 */
     fun share(context: Context): Boolean {
         val active = state ?: return false
-        val ready = active.ready ?: return pending(context, active)
+        val shown = active.ready ?: return pending(context, active)
+        if (!awaitSearch(context, active)) return true
         actions.execute {
             try {
-                val asset = exportAsset(context, ready, active.ctx)
+                val asset = exportAsset(context, settled(active, shown), active.ctx)
                 main.post {
                     if (!session.isCurrent(active.id)) return@post
                     val send = Intent(Intent.ACTION_SEND).apply {
@@ -532,10 +618,12 @@ object PortalOriginalMedia {
     }
     fun save(context: Context, ctx: HookContext): Boolean {
         val active = state ?: return false
-        val ready = active.ready ?: return pending(context, active)
+        val shown = active.ready ?: return pending(context, active)
+        if (!awaitSearch(context, active)) return true
         actions.execute {
             var saved: Uri? = null
             try {
+                val ready = settled(active, shown)
                 val asset = exportAsset(context, ready, ctx)
                 val video = asset.format == PortalMediaContract.Format.MP4
                 val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -681,6 +769,15 @@ object PortalOriginalMedia {
         return active.acquisition.remainingMs(SystemClock.elapsedRealtime()).takeIf { it > 0 }
             ?: throw MediaFailure("deadline")
     }
+    private fun decodePreview(source: ImageDecoder.Source): Drawable =
+        ImageDecoder.decodeDrawable(source) { decoder, info, _ -> fit(decoder, info, 1440f) }
+    private fun decodeStill(source: ImageDecoder.Source): Bitmap =
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ -> fit(decoder, info, 2048f) }
+    private fun fit(decoder: ImageDecoder, info: ImageDecoder.ImageInfo, side: Float) {
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val ratio = minOf(1f, side / maxOf(info.size.width, info.size.height))
+        decoder.setTargetSize((info.size.width * ratio).toInt().coerceAtLeast(1), (info.size.height * ratio).toInt().coerceAtLeast(1))
+    }
     private fun download(context: Context, active: State, ctx: HookContext): Ready {
         budget(active)
         val dir = File(context.cacheDir, "tsuzuri_media_${active.id}").apply { mkdirs() }
@@ -709,18 +806,10 @@ object PortalOriginalMedia {
             val imageFormat = imageFile?.let(::format)
             var bitmap = active.fallback
             var preview: Drawable? = imageFile?.let { file -> attempt("预览") {
-                ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val ratio = minOf(1f, 1440f / maxOf(info.size.width, info.size.height))
-                    decoder.setTargetSize((info.size.width * ratio).toInt().coerceAtLeast(1), (info.size.height * ratio).toInt().coerceAtLeast(1))
-                }
+                decodePreview(ImageDecoder.createSource(file))
             } }
             if (imageFile != null) bitmap = attempt("静态预览") {
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(imageFile)) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val ratio = minOf(1f, 2048f / maxOf(info.size.width, info.size.height))
-                    decoder.setTargetSize((info.size.width * ratio).toInt().coerceAtLeast(1), (info.size.height * ratio).toInt().coerceAtLeast(1))
-                }
+                decodeStill(ImageDecoder.createSource(imageFile))
             } ?: bitmap
             val image = imageFile?.let { publishAsset(it, requireNotNull(imageFormat)) }
             if (imageFile != null) {
