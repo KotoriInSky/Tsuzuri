@@ -123,6 +123,12 @@ private const val SIDE_NONE = 0
 private const val SIDE_LEFT = -1
 private const val SIDE_RIGHT = 1
 
+/** 两侧缩略图标占圆底直径的比例，与主岛一致（50dp 胶囊里放 32dp 图标）。 */
+private const val SIDE_ICON_SHARE = 0.64f
+
+/** 图标圆角占边长的比例，与主岛一致（32dp 图标配 10dp 圆角）。 */
+private const val SIDE_ICON_CORNER_SHARE = 0.3125f
+
 /** SystemUI `NotificationStackScrollLayout.AnimationEvent.LENGTHS[GROUP_EXPANSION_CHANGED]`。 */
 private const val GROUP_EXPAND_DURATION_MS = 360L
 
@@ -3732,6 +3738,7 @@ internal class NowBarOverlayView(
         val wasVisible = bubble.visibility == View.VISIBLE
         bubble.hasSlot = true
         bubble.setCornerRadius(sizePx * 0.5f)
+        bubble.setDiameter(sizePx)
         bubble.updateSdfSize(sizePx.toFloat(), sizePx.toFloat())
         // 与主岛同一条件：只对敏感卡脱敏，媒体封面这类照常显示
         bubble.bindCard(card, redacted = config.privacyRedact && card.sensitive && deviceLocked)
@@ -4222,20 +4229,22 @@ internal class NowBarOverlayView(
     }
 
     /**
-     * 主岛两侧活动缩略图标：与主岛同一套 `MiuiCardShellView` 材质，内容为圆形裁切图标，
-     * 无图标时退化为 `AccentGlyphView` 同款字标；敏感且锁屏时只显来源应用图标。
+     * 主岛两侧活动缩略图标：与主岛同一套 `MiuiCardShellView` 材质做圆底，中间放原始图标
+     * （大小占比与圆角同主岛图标，不裁成圆形、不盖住圆底），无图标时退化为 `AccentGlyphView` 同款字标；
+     * 敏感且锁屏时只显来源应用图标。
      */
     private inner class SideIconBubble(context: Context) : MiuiCardShellView(context, isStackPeek = false) {
         private val imageView = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    outline.setOval(0, 0, view.width, view.height)
+                    outline.setRoundRect(0, 0, view.width, view.height, view.width * SIDE_ICON_CORNER_SHARE)
                 }
             }
             clipToOutline = true
         }
         private val glyphView = AccentGlyphView(context)
+        private var iconSidePx: Int = 0
         private var boundCardId: String? = null
         private var boundRedacted: Boolean = false
         private var boundBitmap: Bitmap? = null
@@ -4246,8 +4255,18 @@ internal class NowBarOverlayView(
 
         init {
             visibility = View.GONE
-            addView(imageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-            addView(glyphView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            addView(imageView, LayoutParams(0, 0, Gravity.CENTER))
+            addView(glyphView, LayoutParams(0, 0, Gravity.CENTER))
+        }
+
+        /** 按圆底直径定图标大小；与直径同奇偶，居中时不落在半个像素上。 */
+        fun setDiameter(diameterPx: Int) {
+            val raw = (diameterPx * SIDE_ICON_SHARE).roundToInt().coerceAtLeast(1)
+            val side = if ((diameterPx - raw) % 2 == 0) raw else raw + 1
+            if (side == iconSidePx) return
+            iconSidePx = side
+            imageView.layoutParams = LayoutParams(side, side, Gravity.CENTER)
+            glyphView.layoutParams = LayoutParams(side, side, Gravity.CENTER)
         }
 
         fun bindCard(card: NowBarCard, redacted: Boolean) {
