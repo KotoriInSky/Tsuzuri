@@ -11,6 +11,9 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.MediaMetadata
@@ -29,6 +32,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import io.github.kotoriinsky.tsuzuri.core.Catalog
 import io.github.kotoriinsky.tsuzuri.core.LockscreenNowBar
+import io.github.kotoriinsky.tsuzuri.core.NowBarIconPlate
 import io.github.kotoriinsky.tsuzuri.core.PasscodeIsland
 import io.github.kotoriinsky.tsuzuri.core.geometry.FingerSensor
 import io.github.kotoriinsky.tsuzuri.core.geometry.ShortcutMetrics
@@ -59,6 +63,8 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
     private const val MAX_NORMAL_NOTIFICATION_CARDS = 6
     private const val MAX_TOMBSTONES = 256
     private const val RECONCILE_DELAY_MS = 400L
+    /** 垫底板后的图标边长：最大显示位约 42dp，够清晰又不占内存。 */
+    private const val PLATED_ICON_PX = 128
 
     /** 系统后台常驻/调试/互联噪声包黑名单（与 core 分类规则共用同一份）。 */
     private val SYSTEM_NOISE_PACKAGES = LockscreenNowBar.SYSTEM_NOISE_PACKAGES
@@ -1217,10 +1223,16 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             null
         }
         val appIconBitmap = loadAppIconBitmap(targetPkg, 112)
-        val iconBitmap = if (focusPicBitmap != null && (targetPkg == PasscodeIsland.SYSTEM_UI_PACKAGE || targetPkg == "io.github.kotoriinsky.tsuzuri")) {
+        val rawIconBitmap = if (focusPicBitmap != null && (targetPkg == PasscodeIsland.SYSTEM_UI_PACKAGE || targetPkg == "io.github.kotoriinsky.tsuzuri")) {
             focusPicBitmap
         } else {
             appIconBitmap ?: focusPicBitmap
+        }
+        // 岛自带的图标是给黑底胶囊画的透明字形，垫上底板才和应用图标成套；强调色仍从原图取
+        val iconBitmap = if (rawIconBitmap != null && rawIconBitmap === focusPicBitmap) {
+            withIconPlate(rawIconBitmap)
+        } else {
+            rawIconBitmap
         }
         val rightAvatarBitmap = extractNotificationLargeIcon(n, hostContext)
         val bigPictureBitmap = extractNotificationBigPicture(extras, hostContext)
@@ -1234,7 +1246,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
 
         val accent = when (kind) {
             LockscreenNowBar.CardKind.TIMER_RECORDER -> Color.parseColor("#F59E0B")
-            LockscreenNowBar.CardKind.LIVE_ISLAND -> iconBitmap?.let { extractDominantColor(it) } ?: Color.parseColor("#38BDF8")
+            LockscreenNowBar.CardKind.LIVE_ISLAND -> rawIconBitmap?.let { extractDominantColor(it) } ?: Color.parseColor("#38BDF8")
             LockscreenNowBar.CardKind.NOTIFICATION -> iconBitmap?.let { extractDominantColor(it) } ?: Color.parseColor("#6366F1")
             else -> Color.parseColor("#3B82F6")
         }
@@ -1429,7 +1441,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             val lower = k.lowercase()
             when {
                 lower.contains("app") -> 0
-                lower.contains("icon") || lower.contains("logo") -> 1
+                lower.contains("icon") || lower.contains("logo") || lower.contains("brand") -> 1
                 lower.contains("dark") -> 3
                 else -> 2
             }
@@ -1862,6 +1874,31 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         drawable.draw(c)
         return bmp
     }
+
+    /** 没有底的图标垫一块底板，原图标等比缩进中间；本来就有底的原样返回。圆角由各显示位置自己裁。 */
+    private fun withIconPlate(src: Bitmap): Bitmap = runCatching {
+        // 硬件位图不能逐像素读
+        val glyph = if (src.config == Bitmap.Config.ARGB_8888) src else src.copy(Bitmap.Config.ARGB_8888, false)
+        val pixels = IntArray(glyph.width * glyph.height)
+        glyph.getPixels(pixels, 0, glyph.width, 0, 0, glyph.width, glyph.height)
+        val plan = NowBarIconPlate.plan(pixels, glyph.width, glyph.height) ?: return@runCatching src
+
+        val out = Bitmap.createBitmap(PLATED_ICON_PX, PLATED_ICON_PX, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(plan.plateColor)
+        val w = plan.right - plan.left
+        val h = plan.bottom - plan.top
+        val scale = PLATED_ICON_PX * NowBarIconPlate.GLYPH_SHARE / maxOf(w, h)
+        val left = (PLATED_ICON_PX - w * scale) / 2f
+        val top = (PLATED_ICON_PX - h * scale) / 2f
+        canvas.drawBitmap(
+            glyph,
+            Rect(plan.left, plan.top, plan.right, plan.bottom),
+            RectF(left, top, left + w * scale, top + h * scale),
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG),
+        )
+        out
+    }.getOrDefault(src)
 
     private fun scaleBitmap(src: Bitmap, maxSizePx: Int): Bitmap {
         if (src.width <= maxSizePx && src.height <= maxSizePx) return src
