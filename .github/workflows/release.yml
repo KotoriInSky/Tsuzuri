@@ -95,7 +95,7 @@ jobs:
         env:
           FP_KEYSTORE_ALIAS: ${{ secrets.FP_KEYSTORE_ALIAS }}
           FP_KEYSTORE_PASSWORD: ${{ secrets.FP_KEYSTORE_PASSWORD }}
-        run: ./gradlew --no-daemon --stacktrace :core:test :ui:verifyStringKeys :app:assembleDebug :app:assembleRelease
+        run: ./gradlew --no-daemon --stacktrace :core:test :capture-engine:testDebugUnitTest :ui:verifyStringKeys :app:assembleDebug :app:assembleRelease
 
       - name: 产物校验（元数据 / dex 预算 / 入口类 / 版本同源）
         run: bash tools/verify-release.sh

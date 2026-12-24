@@ -56,7 +56,7 @@ jobs:
         with:
           packages: 'platforms;android-37.0 build-tools;37.0.0 platform-tools'
 
-      # 三个任务，各自防一件事。任务名已用 `./gradlew tasks --all` 在本仓库核对过。
+      # 四个任务，各自防一件事。任务名已用 `./gradlew tasks --all` 在本仓库核对过。
       #   :core:test          契约层单测。:core 是纯 Kotlin/JVM、不依赖 Android，
       #                       所以它必须能脱离设备、脱离真机稳定跑 —— 这是契约层
       #                       存在的意义之一。新特性的纯逻辑用例补在 core/src/test/。
@@ -64,8 +64,9 @@ jobs:
       #   :app:assembleRelease release 走 R8。**这一步不能省**：混淆规则配错时
       #                       debug 永远是好的，问题只在 release 出现。而且
       #                       release 才是产物校验的输入。
+      #   :capture-engine:testDebugUnitTest  动图拆帧与认图的单测，同样不需要设备。
       - name: 构建与测试
-        run: ./gradlew --no-daemon --stacktrace :core:test :app:assembleDebug :app:assembleRelease
+        run: ./gradlew --no-daemon --stacktrace :core:test :capture-engine:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 
       # 产物校验：脚本里每一条都对应一种「构建绿了但模块装上没用」的故障。
       # 构建成功 ≠ 模块可用，这一层是专门补那个缺口的。

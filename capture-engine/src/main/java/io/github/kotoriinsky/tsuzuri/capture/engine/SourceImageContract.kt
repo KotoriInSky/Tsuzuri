@@ -42,6 +42,17 @@ object SourceImageContract {
     const val MODE_FETCH = 0
     const val MODE_LIST = 1
 
+    /**
+     * 长按专用：只要 [EXTRA_RECT] 那张图的**动图原文件**，不要位图、视频帧和实况。
+     * 应答只有三种：[TX_MEDIA]（找到了）、[TX_FAIL]（不是动图，或没找到）、
+     * [TX_WORKING]（确实在动，正在找，之后还会再应答一次）。
+     * 屏幕上没有窗口的进程不应答：多进程应用每个进程都会收到广播，后台进程抢答会盖掉真正的结果。
+     */
+    const val MODE_ANIMATED = 2
+
+    /** [MODE_ANIMATED] 从收到请求到给出最终应答的上限，含下载与翻缓存。 */
+    const val ANIMATED_BUDGET_MS = 4500L
+
     /** [MODE_LIST] 的最小边长（int，像素）：比它小的控件不列。 */
     const val EXTRA_MIN_SIDE = "minSide"
 
@@ -62,4 +73,7 @@ object SourceImageContract {
      * FileDescriptor imagePipe（主静图字节）、FileDescriptor videoPipe（伴随短视频 MP4 字节）。
      */
     const val TX_LIVE = 5
+
+    /** [MODE_ANIMATED] 的中间应答，无数据：画面确实在动，正在找原文件。 */
+    const val TX_WORKING = 6
 }

@@ -1,6 +1,7 @@
 package io.github.kotoriinsky.tsuzuri.capture.engine
 
 import android.graphics.Bitmap
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -80,6 +81,54 @@ object DrawableBitmapFinder {
             is DrawableContainer -> if (hasAnimatedDrawable(node.current, depth + 1, seen)) return true
         }
         return false
+    }
+
+    /**
+     * [view] 的 Drawable 树里正在播放动图的节点。
+     * 与 [hasVisualContent] 不同：会进到应用自己的包装 Drawable 里（Fresco、QQ 都套了好几层），
+     * 类名被混淆的靠「不是框架类且正在播放」认。
+     */
+    @JvmStatic
+    fun animatedNodes(view: View): List<Drawable> {
+        val out = ArrayList<Drawable>()
+        val seen = IdentityHashMap<Any, Boolean>()
+        fun visit(node: Drawable?, depth: Int) {
+            if (node == null || depth > MAX_DEPTH || seen.size >= MAX_NODES || seen.put(node, true) != null) return
+            val own = !isFramework(node.javaClass)
+            if (node is AnimatedImageDrawable ||
+                (own && (ANIMATED_NAME.containsMatchIn(node.javaClass.simpleName) ||
+                    node is Animatable && runCatching { node.isRunning }.getOrDefault(false)))
+            ) out += node
+            when (node) {
+                is LayerDrawable -> for (i in 0 until node.numberOfLayers) visit(node.getDrawable(i), depth + 1)
+                is DrawableWrapper -> visit(node.drawable, depth + 1)
+                is DrawableContainer -> visit(node.current, depth + 1)
+            }
+            if (own) heldDrawables(node).forEach { visit(it, depth + 1) }
+        }
+        listOfNotNull((view as? ImageView)?.drawable, view.background, view.foreground).forEach { visit(it, 0) }
+        return out
+    }
+
+    private val ANIMATED_NAME = Regex("gif|webp|apng|avif|animated", RegexOption.IGNORE_CASE)
+
+    /** 应用自己的 Drawable 用字段装着的下层 Drawable。 */
+    private fun heldDrawables(node: Drawable): List<Drawable> {
+        val out = ArrayList<Drawable>()
+        var c: Class<*>? = node.javaClass
+        while (c != null && !isFramework(c)) {
+            for (f in runCatching { c.declaredFields }.getOrDefault(emptyArray())) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                val array = f.type.isArray && Drawable::class.java.isAssignableFrom(f.type.componentType!!)
+                if (!array && !Drawable::class.java.isAssignableFrom(f.type)) continue
+                when (val v = runCatching { f.isAccessible = true; f.get(node) }.getOrNull()) {
+                    is Drawable -> out += v
+                    is Array<*> -> v.forEach { if (it is Drawable) out += it }
+                }
+            }
+            c = c.superclass
+        }
+        return out
     }
 
     private fun walk(node: Any?, depth: Int, out: MutableList<Bitmap>, seen: IdentityHashMap<Any, Boolean>) {

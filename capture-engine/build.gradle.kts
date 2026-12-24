@@ -18,3 +18,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
 }
+
+// 只在本机跑单测时用，不会进抓取包。:core 提供 GIF 编码器，用来造测试素材。
+dependencies {
+    testImplementation(kotlin("test-junit"))
+    testImplementation(project(":core"))
+}
