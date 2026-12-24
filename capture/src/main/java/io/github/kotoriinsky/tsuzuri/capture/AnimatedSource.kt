@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
-import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -15,7 +14,6 @@ import android.view.View
 import android.view.inspector.WindowInspector
 import io.github.kotoriinsky.tsuzuri.capture.engine.DrawableBitmapFinder
 import io.github.kotoriinsky.tsuzuri.capture.engine.FrameThumb
-import io.github.kotoriinsky.tsuzuri.capture.engine.PortalBitmapCapture
 import io.github.kotoriinsky.tsuzuri.capture.engine.SourceImageContract
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicInteger
@@ -23,8 +21,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 长按图片时，在来源应用里找这张图的动图原文件（[SourceImageContract.MODE_ANIMATED]）。
  *
- * 顺序：控件与图片库手里的原字节 → 原图地址下载 → 按画面在应用自己的缓存里找。
- * 后两步要花时间，只有确认画面在动才做；静态图看满 [SourceImageContract.ANIMATED_WATCH_MS] 就回「不是动图」。
+ * 顺序：控件与图片库手里的原字节 → 原图地址下载 → 按画面在应用自己的缓存里找 → 用录下来的一圈（[FrameRecorder]）。
+ * 后几步要花时间，只有确认画面在动才做；静态图看满 [SourceImageContract.ANIMATED_WATCH_MS] 就回「不是动图」。
+ * 录制与找文件同时进行，找不到时不用从头再录。
  */
 internal object AnimatedSource {
     private const val TAG = StockFetcher.TAG
@@ -45,6 +44,7 @@ internal object AnimatedSource {
 
     /** 新请求来了就让旧的停手，别在对方进程里叠着翻缓存。 */
     private val generation = AtomicInteger()
+    private var serving: WeakReference<IBinder>? = null
 
     private class Seen(val view: WeakReference<View>, val frame: Frame, val at: Long)
     private var seen: Seen? = null
@@ -72,11 +72,17 @@ internal object AnimatedSource {
         if (Looper.myLooper() == Looper.getMainLooper()) work.run() else main.post(work)
     }
 
+    /** 卡片已关：停下 [cb] 那次请求的录制和翻找。 */
+    fun stop(cb: IBinder) {
+        if (serving?.get() == cb) generation.incrementAndGet()
+    }
+
     /** 主线程调用。 */
     fun handle(context: Context, target: Rect, cb: IBinder, io: Handler) {
         val t0 = SystemClock.uptimeMillis()
         val turn = generation.incrementAndGet()
         if (WindowInspector.getGlobalWindowViews().none { it.isAttachedToWindow && it.isShown }) return
+        serving = WeakReference(cb)
         val before = seen?.takeIf { t0 - it.at <= REMEMBER_MS }
         val held = before?.view?.get()?.takeIf { it.isAttachedToWindow && SourceImageServer.iou(rectOf(it), target) >= 0.5f }
         val view = held ?: SourceImageServer.findView(target)
@@ -122,17 +128,21 @@ internal object AnimatedSource {
             Log.i(TAG, "长按动图：$what $why 帧=${frames.firstOrNull()?.let { "${it.width}x${it.height}" }} 原图地址=${remote != null}，开始找原文件")
             working(cb)
             val started = SystemClock.uptimeMillis()
+            val recorder = FrameRecorder(view) { generation.get() == turn }.apply { start() }
             Thread({
                 try {
                     val raw = remote?.let { MediaSourceFinder.downloadRemote(it, started + DOWNLOAD_MS, io) { r -> r.animated } }
                         ?: CacheImageSearch(CacheImageSearch.roots(context), frames, started + SourceImageContract.ANIMATED_BUDGET_MS) {
                             generation.get() != turn
                         }.run()
+                        ?: recorder.finish()
                     if (raw != null) SourceImageServer.sendMedia(cb, raw, what, t0)
-                    else SourceImageServer.fail(cb, "在动，但没找到原文件（${SystemClock.uptimeMillis() - t0}ms）")
+                    else SourceImageServer.fail(cb, "在动，但没找到原文件，也没录到（${SystemClock.uptimeMillis() - t0}ms）")
                 } catch (t: Throwable) {
                     Log.w(TAG, "找动图原文件失败", t)
                     SourceImageServer.fail(cb, "异常：${t.javaClass.simpleName}")
+                } finally {
+                    recorder.cancel()
                 }
             }, "FP-AnimatedSource").start()
         }
@@ -147,31 +157,26 @@ internal object AnimatedSource {
         return r
     }
 
-    /** 先看实际画出来的位图，再看 Drawable 树：有的控件还留着占位图，树里最大的那张不一定是正在显示的。 */
     private fun frameOf(view: View): Frame? {
-        val shown = PortalBitmapCapture.capture(view, view.width / 2f, view.height / 2f)?.bitmap ?: DrawableBitmapFinder.largest(view)
+        val shown = FrameRecorder.shownBitmap(view)
         if (shown != null) {
             val source = System.identityHashCode(shown)
             return if (shown.config == Bitmap.Config.HARDWARE) Frame(shown.width, shown.height, source, null, shown)
             else Frame(shown.width, shown.height, source, thumbOf(shown), null)
         }
-        // 系统动图没有位图可取，把当前帧画出来
-        return DrawableBitmapFinder.animatedNodes(view).firstNotNullOfOrNull(::render)
+        // 系统动图没有位图可取，把当前帧画出来；矢量动画和自己画帧的控件连图层都认不出，画整个控件
+        return DrawableBitmapFinder.animatedNodes(view).filter { !it.bounds.isEmpty }.firstNotNullOfOrNull { d ->
+            render(d.intrinsicWidth, d.intrinsicHeight) { w, h -> FrameRecorder.paintDrawable(d, this, w, h) }
+        } ?: if (FrameRecorder.coversPage(view)) null
+        else render(view.width, view.height) { w, h -> FrameRecorder.paintView(view, this, w, h) }
     }
 
-    private fun render(d: Drawable): Frame? {
-        val w = d.intrinsicWidth
-        val h = d.intrinsicHeight
-        val b = d.bounds
-        if (w <= 0 || h <= 0 || b.isEmpty) return null
+    private fun render(w: Int, h: Int, paint: Canvas.(Int, Int) -> Unit): Frame? {
+        if (w <= 0 || h <= 0) return null
         val scale = minOf(1f, 384f / maxOf(w, h))
         val bmp = Bitmap.createBitmap((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         return try {
-            Canvas(bmp).apply {
-                scale(bmp.width.toFloat() / b.width(), bmp.height.toFloat() / b.height())
-                translate(-b.left.toFloat(), -b.top.toFloat())
-                d.draw(this)
-            }
+            Canvas(bmp).paint(bmp.width, bmp.height)
             Frame(w, h, 0, thumbOf(bmp), null)
         } catch (_: RuntimeException) {
             null

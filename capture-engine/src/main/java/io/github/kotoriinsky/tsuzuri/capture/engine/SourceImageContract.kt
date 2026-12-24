@@ -43,8 +43,8 @@ object SourceImageContract {
     const val MODE_LIST = 1
 
     /**
-     * 长按专用：只要 [EXTRA_RECT] 那张图的**动图原文件**，不要位图、视频帧和实况。
-     * 应答只有三种：[TX_MEDIA]（找到了）、[TX_FAIL]（不是动图，或没找到）、
+     * 长按专用：只要 [EXTRA_RECT] 那张图的**动图**，不要位图、视频帧和实况；原文件找不到时是录下来的一圈。
+     * 应答只有三种：[TX_MEDIA]（拿到了）、[TX_FAIL]（不是动图，或没拿到）、
      * [TX_WORKING]（确实在动，正在找，之后还会再应答一次）。
      * 屏幕上没有窗口的进程不应答：多进程应用每个进程都会收到广播，后台进程抢答会盖掉真正的结果。
      */
@@ -53,8 +53,14 @@ object SourceImageContract {
     /** [MODE_ANIMATED] 判断「在不在动」最多看这么久，到点还没动静就回 [TX_FAIL]。 */
     const val ANIMATED_WATCH_MS = 700L
 
-    /** [MODE_ANIMATED] 从 [TX_WORKING] 到最终应答的上限，含下载与翻缓存。 */
+    /** 不再需要 [EXTRA_CALLBACK] 对应的那次 [MODE_ANIMATED] 结果；没有应答。 */
+    const val MODE_STOP = 3
+
+    /** [MODE_ANIMATED] 找原文件的上限，含下载与翻缓存。 */
     const val ANIMATED_BUDGET_MS = 6000L
+
+    /** [MODE_ANIMATED] 从 [TX_WORKING] 到最终应答的上限：录制最长 8 秒，加上收尾。 */
+    const val ANIMATED_TOTAL_MS = 9500L
 
     /** [MODE_LIST] 的最小边长（int，像素）：比它小的控件不列。 */
     const val EXTRA_MIN_SIDE = "minSide"
@@ -77,6 +83,6 @@ object SourceImageContract {
      */
     const val TX_LIVE = 5
 
-    /** [MODE_ANIMATED] 的中间应答，无数据：画面确实在动，正在找原文件。 */
+    /** [MODE_ANIMATED] 的中间应答，无数据：画面确实在动，正在找原文件，同时录制。 */
     const val TX_WORKING = 6
 }

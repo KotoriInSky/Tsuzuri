@@ -108,6 +108,7 @@ object SourceImageServer {
                     list(context, intent.getIntExtra(SourceImageContract.EXTRA_MIN_SIDE, 0), cb)
                     return
                 }
+                if (mode == SourceImageContract.MODE_STOP) { AnimatedSource.stop(cb); return }
                 val r = intent.getIntArrayExtra(SourceImageContract.EXTRA_RECT)
                 if (r == null || r.size != 4) { fail(cb, "请求缺少矩形"); return }
                 val target = Rect(r[0], r[1], r[2], r[3])
