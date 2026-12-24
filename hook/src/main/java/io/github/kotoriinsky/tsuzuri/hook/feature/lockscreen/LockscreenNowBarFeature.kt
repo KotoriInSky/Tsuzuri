@@ -151,6 +151,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
         hookFocusCoordinator(ctx)
         hookNativeLockscreenNotificationHide(ctx, missing)
         hookNativeThemeAndFullAod(ctx, missing)
+        LockscreenIslandGate.install(ctx) { currentConfig().let { it.enabled && it.hideTopIsland } }
 
         main.post {
             registerSystemReceiver(host)
@@ -181,6 +182,7 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             LockscreenTweaksFeature.activeNowBarAvoidBottomPx = 0f
             LockscreenTweaksFeature.nowBarTouchGuard = null
         }
+        LockscreenIslandGate.uninstall()
         super.uninstall()
         mediaCard = null
         pendingFocusCardId = null
@@ -1815,8 +1817,9 @@ internal object LockscreenNowBarFeature : Feature(Catalog.require(Catalog.LOCKSC
             focusCardId = focusId,
         )
 
-        val shouldHideTopIsland = cfg.enabled && cfg.hideTopIsland && locked && visibleCards.isNotEmpty()
-        if (shouldHideTopIsland) {
+        // 正常由 LockscreenIslandGate 让系统自己藏；插件签名对不上时才退回直接藏窗口
+        val hideIslandWindow = cfg.enabled && cfg.hideTopIsland && locked && !LockscreenIslandGate.ready
+        if (hideIslandWindow) {
             hideTopDynamicIslands()
         } else {
             restoreTopDynamicIslands()

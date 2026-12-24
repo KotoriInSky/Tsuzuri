@@ -1166,7 +1166,7 @@
     <string name="pref_lockscreen_nowbar_normal_notifications">普通通知</string>
     <string name="pref_lockscreen_nowbar_normal_notifications_hint">锁屏消息进实时窗，同步隐藏原生列表</string>
     <string name="pref_lockscreen_nowbar_hide_top_island">锁屏隐藏顶部超级岛</string>
-    <string name="pref_lockscreen_nowbar_hide_top_island_hint">有底部实时窗时隐藏顶部超级岛</string>
+    <string name="pref_lockscreen_nowbar_hide_top_island_hint">包括系统的临时提示岛</string>
     <string name="pref_lockscreen_nowbar_privacy_redact">锁屏隐私脱敏</string>
     <string name="pref_lockscreen_nowbar_privacy_redact_hint">未解锁时隐藏验证码等敏感详情</string>
     <string name="pref_lockscreen_nowbar_material">卡片材质</string>
