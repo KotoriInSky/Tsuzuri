@@ -215,15 +215,15 @@ internal object SourceImageClient {
         }
     }
 
-    /** 动图原文件；[bytes] 为 null 时 [detail] 是原因。 */
+    /** 动图；[bytes] 为 null 时 [detail] 是原因。 */
     class Animated(val bytes: ByteArray?, val detail: String)
 
     /** 应用在这段时间里连「是不是动图」都没答，就当它没有接收端。 */
     private const val ANIMATED_FIRST_MS = SourceImageContract.ANIMATED_WATCH_MS + 600
 
     /**
-     * 长按图片时向 [pkg] 要 [rect] 那张图的动图原文件（[SourceImageContract.MODE_ANIMATED]）。
-     * 不是动图一秒内返回；确实在动时先回调 [onWorking]，再等它下载或翻缓存。
+     * 长按图片时向 [pkg] 要 [rect] 那张动图（[SourceImageContract.MODE_ANIMATED]）：优先原文件，找不到时是录下来的一圈。
+     * 不是动图一秒内返回；确实在动时先回调 [onWorking]，再等它下载、翻缓存或录制。
      * 阻塞调用；线程被中断时抛 [InterruptedException]。
      */
     fun fetchAnimated(context: Context, pkg: String, rect: Rect, onWorking: () -> Unit): Animated {
@@ -263,20 +263,27 @@ internal object SourceImageClient {
                 return true
             }
         }
-        context.sendBroadcast(Intent(SourceImageContract.ACTION).setPackage(pkg).putExtras(Bundle().apply {
+        fun send(mode: Int) = context.sendBroadcast(Intent(SourceImageContract.ACTION).setPackage(pkg).putExtras(Bundle().apply {
             putBinder(SourceImageContract.EXTRA_CALLBACK, callback)
-            putInt(SourceImageContract.EXTRA_MODE, SourceImageContract.MODE_ANIMATED)
+            putInt(SourceImageContract.EXTRA_MODE, mode)
             putIntArray(SourceImageContract.EXTRA_RECT, intArrayOf(rect.left, rect.top, rect.right, rect.bottom))
         }))
-        val answer = replies.use {
-            var got = it.poll(ANIMATED_FIRST_MS)
+        send(SourceImageContract.MODE_ANIMATED)
+        val answer = try {
+            var got = replies.poll(ANIMATED_FIRST_MS)
                 ?: return Animated(null, "${ANIMATED_FIRST_MS}ms 内没有应答（$pkg 里可能没有接收端）")
             if (got === working) {
                 onWorking()
-                got = it.poll(SourceImageContract.ANIMATED_BUDGET_MS + 500)
+                got = replies.poll(SourceImageContract.ANIMATED_TOTAL_MS)
                     ?: return Animated(null, "应用确认在动，但没有给出结果")
             }
             got
+        } catch (e: InterruptedException) {
+            // 卡片已关，别让来源应用白录
+            runCatching { send(SourceImageContract.MODE_STOP) }
+            throw e
+        } finally {
+            replies.close()
         }
         val pipe = answer.pipe ?: return Animated(null, answer.detail)
         val guard = Runnable { runCatching { pipe.close() } }

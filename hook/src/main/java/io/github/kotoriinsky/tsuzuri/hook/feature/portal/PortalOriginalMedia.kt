@@ -317,7 +317,7 @@ object PortalOriginalMedia {
         }
         if (ready?.export == null) searchAnimated(active)
     }
-    /** 没有规则或规则没拿到原文件时，请来源应用在自己进程里找动图原文件；静态图不受影响，也不用等。 */
+    /** 没有规则或规则没拿到原文件时，请来源应用在自己进程里找动图原文件或录一圈；静态图不受影响，也不用等。 */
     private fun searchAnimated(active: State) {
         val pkg = active.pkg ?: return
         val target = active.target ?: return
@@ -371,7 +371,7 @@ object PortalOriginalMedia {
         }
         val ready = if (found.bitmap != null) found else found.copy(bitmap = active.ready?.bitmap ?: active.fallback)
         if (current) finish(active, ready) else active.ready = ready
-        active.ctx.log(android.util.Log.INFO, "已换成动图原文件：格式=${ready.image?.format} 卡片在=$current")
+        active.ctx.log(android.util.Log.INFO, "已换成动图：格式=${ready.image?.format} 卡片在=$current")
     }
     /** 动图还在找时先等它；返回 false 表示已有一次保存或分享在等，这次点击不重复处理。 */
     private fun awaitSearch(context: Context, active: State): Boolean {
