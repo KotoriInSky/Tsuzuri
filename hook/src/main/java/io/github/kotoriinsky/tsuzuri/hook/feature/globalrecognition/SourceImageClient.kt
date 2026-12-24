@@ -218,11 +218,11 @@ internal object SourceImageClient {
     class Animated(val bytes: ByteArray?, val detail: String)
 
     /** 应用在这段时间里连「是不是动图」都没答，就当它没有接收端。 */
-    private const val ANIMATED_FIRST_MS = 800L
+    private const val ANIMATED_FIRST_MS = SourceImageContract.ANIMATED_WATCH_MS + 600
 
     /**
      * 长按图片时向 [pkg] 要 [rect] 那张图的动图原文件（[SourceImageContract.MODE_ANIMATED]）。
-     * 不是动图几十毫秒就返回；确实在动时先回调 [onWorking]，再等它下载或翻缓存。
+     * 不是动图一秒内返回；确实在动时先回调 [onWorking]，再等它下载或翻缓存。
      * 阻塞调用；线程被中断时抛 [InterruptedException]。
      */
     fun fetchAnimated(context: Context, pkg: String, rect: Rect, onWorking: () -> Unit): Animated {

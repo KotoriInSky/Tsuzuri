@@ -101,7 +101,7 @@ object PortalOriginalMedia {
         @Volatile var waited = false
         @Volatile var task: Future<*>? = null
     }
-    private const val SEARCH_WAIT_MS = 8_000L
+    private const val SEARCH_WAIT_MS = 11_000L
     private data class Asset(val uri: Uri, val format: PortalMediaContract.Format)
     private const val ANIMATED_BUDGET_MS = 20_000L
     /** 动态 WebP 有损质量；表情包在 90 下与原图几乎无差。 */
