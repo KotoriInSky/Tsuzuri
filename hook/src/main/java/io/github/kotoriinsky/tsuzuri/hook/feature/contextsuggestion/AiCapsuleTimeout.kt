@@ -2,6 +2,7 @@ package io.github.kotoriinsky.tsuzuri.hook.feature.contextsuggestion
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
 import android.view.ViewGroup
@@ -15,6 +16,7 @@ import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
 import io.github.kotoriinsky.tsuzuri.hook.InstallReport
 import io.github.kotoriinsky.tsuzuri.hook.compat.AiCapsuleTimeoutCompat
 import io.github.kotoriinsky.tsuzuri.hook.compat.CapsuleCollapseAnimator
+import java.util.WeakHashMap
 
 /**
  * 小爱建议胶囊（含原生建议、复制直达、场景建议）超时退出与图标退让接管：
@@ -32,6 +34,10 @@ object AiCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE)) {
     override fun wanted(prefs: Prefs) = prefs.isEnabled(Catalog.SUGGESTION_CAPSULE)
 
     private val main = Handler(Looper.getMainLooper())
+
+    /** 每枚胶囊当前内容的出现（或重新展开）时刻，只在主线程读写。 */
+    private class Shown(val cueId: String?, val at: Long)
+    private val shown = WeakHashMap<ViewGroup, Shown>()
 
     override fun install(ctx: HookContext): InstallReport {
         if (installedHooks > 0) return InstallReport(installedHooks)
@@ -61,7 +67,10 @@ object AiCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE)) {
             if (handled == false && CapsuleBehavior.shouldCollapseOnOutsideTap(prefs)) {
                 runCatching {
                     var collapsed = 0
+                    val now = SystemClock.uptimeMillis()
                     for (bubble in compat.bubbleViewsOf(container)) {
+                        val since = shown[bubble]
+                        if (since != null && !CapsuleBehavior.canCollapseOnOutsideTap(since.cueId, now - since.at)) continue
                         val targets = compat.collapseTargetsOf(bubble) ?: continue
                         if (CapsuleCollapseAnimator.collapse(targets, collapsed * CapsuleCollapseMotion.STAGGER_STEP_MS)) {
                             collapsed++
@@ -92,6 +101,7 @@ object AiCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE)) {
                 val targets = compat.collapseTargetsOf(targetBubble) ?: return@runCatching false
                 if (!CapsuleCollapseAnimator.isCollapsed(targets.pill)) return@runCatching false
                 CapsuleCollapseAnimator.expand(targets.pill)
+                shown[targetBubble] = Shown(cueId, SystemClock.uptimeMillis())
                 compat.restartManagerTimer(manager, cueId)
                 ctx.log(Log.INFO, "小爱图标点击重新展开 cueId=$cueId")
                 true
@@ -108,6 +118,11 @@ object AiCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE)) {
                 }
             }
             val res = chain.proceed()
+            if (bubble != null) {
+                // 同一胶囊刷新内容不重新计时，否则持续更新会让它一直缩不回去。
+                val cueId = compat.cueIdOf(bubble)
+                if (shown[bubble]?.cueId != cueId || cueId == null) shown[bubble] = Shown(cueId, SystemClock.uptimeMillis())
+            }
             if (bubble != null && CapsuleBehavior.isAiTimeoutExitEnabled(HookRegistry.prefs())) {
                 runCatching {
                     compat.collapseTargetsOf(bubble)?.let { CapsuleCollapseAnimator.applyEdgeHint(it.pill, 0f) }
@@ -141,7 +156,10 @@ object AiCapsuleTimeout : Feature(Catalog.require(Catalog.SUGGESTION_CAPSULE)) {
     }
 
     override fun uninstall() {
-        main.post { runCatching { CapsuleCollapseAnimator.restoreAllImmediate() } }
+        main.post {
+            shown.clear()
+            runCatching { CapsuleCollapseAnimator.restoreAllImmediate() }
+        }
         super.uninstall()
     }
 }

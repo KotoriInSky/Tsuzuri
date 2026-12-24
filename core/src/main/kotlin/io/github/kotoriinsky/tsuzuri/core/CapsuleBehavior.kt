@@ -67,6 +67,19 @@ object CapsuleBehavior {
     fun shouldCollapseOnOutsideTap(prefs: Prefs): Boolean =
         outsideAction(prefs) == OUTSIDE_COLLAPSE_ICON
 
+    /** 「临时常亮」胶囊出现或重新展开后，这段时间内的外部触摸不缩回它。 */
+    const val SCREEN_ON_COLLAPSE_GRACE_MS = 3_000L
+
+    /**
+     * 外部触摸此刻能否把这枚胶囊缩成图标。
+     *
+     * 「临时常亮」是用户触摸变暗的屏幕时才出现的，紧接着的滑动本来就落在胶囊外，
+     * 不留保护时间会一出现就缩回，标题都来不及看。其余胶囊维持原行为。
+     */
+    fun canCollapseOnOutsideTap(cueId: String?, sinceShownMs: Long): Boolean =
+        cueId?.startsWith("${ContextSuggestion.CUE_PREFIX}${ContextSuggestion.SCREEN_ON}.") != true ||
+            sinceShownMs >= SCREEN_ON_COLLAPSE_GRACE_MS
+
     /**
      * 传送门收到新一轮文字/图片识别触发时，是否应先洗掉上一个仍占用的预备槽。
      *

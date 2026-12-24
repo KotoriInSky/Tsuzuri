@@ -121,10 +121,7 @@ internal object BgAudioMuteSuggestion : Feature(Catalog.require(Catalog.CONTEXT_
             if (activeCue?.id == id) activeCue = null
             hook?.log(Log.WARN, "[$TAG] 后台静音胶囊展示失败：${t.javaClass.simpleName}")
         }
-        main.postDelayed(
-            { if (activeCue?.id == id) activeCue = null },
-            maxOf(timeoutMs + 2_000L, 12_000L),
-        )
+        main.whenCapsuleGone(compat, id, timeoutMs) { if (activeCue?.id == id) activeCue = null }
     }
 
     private fun onCapsuleClicked(cue: PendingCue) {

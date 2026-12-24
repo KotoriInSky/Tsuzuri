@@ -74,6 +74,14 @@ class ContextCapsuleCompat private constructor(private val loader: ClassLoader, 
         state.javaClass.getDeclaredMethod("p", String::class.java).invoke(state, id)
     }
 
+    private val repo by lazy {
+        val type = clazz("gm0")
+        requireNotNull(type.getMethod("d").invoke(null)) to type.getMethod("b", String::class.java)
+    }
+
+    /** 胶囊是否还在小爱的展示仓库里；缩成图标、重新展开期间都算在。 */
+    fun isAlive(id: String): Boolean = repo.let { (instance, find) -> find.invoke(instance, id) != null }
+
     /** 小爱在 cognitionService 里算完候选后构造这个事件；意图模型 z45 在主进程，这里拦不到它。 */
     fun musicConstructor(): java.lang.reflect.Constructor<*> =
         Class.forName("com.xiaomi.aireco.entity.event.cognition.ListenAudioEvent", false, loader)
