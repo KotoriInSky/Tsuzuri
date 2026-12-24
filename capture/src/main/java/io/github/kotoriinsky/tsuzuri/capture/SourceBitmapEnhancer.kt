@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Display
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -115,11 +116,19 @@ object SourceBitmapEnhancer {
      * 同层级自定义非 ImageView 图片控件补抓：
      * 原厂 `ViewContentFetcher` 只认 `ImageView` 或类名含 `ImageView` 的控件，导致同列表里的自定义封面/动图控件返回 null。
      * 仅在开启 `image_pick`、非容器非文本叶子节点、尺寸 ≥ 150px 且画布/Drawable 树确实命中有效非纯色内容图时补抓。
+     *
+     * 副屏一律不补：背屏桌面整块是一个 `MamlView`，原厂返回 null、长按本来没有反应；
+     * 补出图就会触发识图，而胶囊只会弹在主屏。
      */
     private fun tryCaptureCustomImageView(view: View, catchMask: Int): Bundle? {
         if ((catchMask and CATCH_MASK_IMAGE) == 0) return null
         if (view is ViewGroup || view is TextView) return null
         if (view.width < MIN_CUSTOM_VIEW_SIDE || view.height < MIN_CUSTOM_VIEW_SIDE) return null
+        val displayId = view.display?.displayId ?: Display.DEFAULT_DISPLAY
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            Log.i(TAG, "副屏不补抓：display=$displayId ${view.javaClass.name}")
+            return null
+        }
         return try {
             val result = onMain { PortalBitmapCapture.capture(view, view.width / 2f, view.height / 2f) }
             val held = if (result == null) onMain { DrawableBitmapFinder.largest(view) } else null
