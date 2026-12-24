@@ -79,7 +79,7 @@ internal class KnownFiles(
         clue.open()?.use { file ->
             val st = Os.fstat(file.fileDescriptor)
             if (!OsConstants.S_ISREG(st.st_mode) || st.st_size !in MIN_FILE..MAX_FILE || !seen.add(st.st_dev to st.st_ino)) return
-            val head = AnimatedImageHead.parse(read(file.fileDescriptor, AnimatedImageHead.BYTES) ?: return) ?: return
+            val head = AnimatedImageHead.parse(read(file.fileDescriptor, minOf(AnimatedImageHead.BYTES, st.st_size.toInt())) ?: return) ?: return
             animated++
             if (frames.none { head.sameShape(it.width, it.height) }) return
             val bytes = read(file.fileDescriptor, st.st_size.toInt()) ?: return
@@ -87,8 +87,8 @@ internal class KnownFiles(
                 if (clue.how == IMAGE && frames.any { it.width == head.width && it.height == head.height }) unsure += Match(bytes, clue.how, -1f)
                 return
             }
-            if (!head.webp && frames.any { it.width == head.width && it.height == head.height } && !matcher.paletteFits(bytes)) return
-            val error = matcher.error(bytes, head.webp)
+            if (head.kind == AnimatedImageHead.Kind.GIF && frames.any { it.width == head.width && it.height == head.height } && !matcher.paletteFits(bytes)) return
+            val error = matcher.error(bytes, head.kind)
             if (error <= FrameMatcher.CLOSE && error < (best?.error ?: 1f)) best = Match(bytes, clue.how, error)
         }
     }

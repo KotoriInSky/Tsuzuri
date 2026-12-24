@@ -37,7 +37,7 @@ internal class CacheImageSearch(
         override fun compareTo(other: Task) = if (rank != other.rank) rank.compareTo(other.rank) else other.changed.compareTo(changed)
     }
 
-    private class Candidate(val file: File, val webp: Boolean, val sameSize: Boolean, val order: Int) : Comparable<Candidate> {
+    private class Candidate(val file: File, val kind: AnimatedImageHead.Kind, val sameSize: Boolean, val order: Int) : Comparable<Candidate> {
         override fun compareTo(other: Candidate) = if (sameSize != other.sameSize) (if (sameSize) -1 else 1) else order.compareTo(other.order)
     }
 
@@ -102,7 +102,7 @@ internal class CacheImageSearch(
         val h = AnimatedImageHead.parse(head, length) ?: return
         val shape = frames.filter { h.sameShape(it.width, it.height) }
         if (shape.isEmpty()) return
-        candidates += Candidate(file, h.webp, shape.any { it.width == h.width && it.height == h.height }, queued++)
+        candidates += Candidate(file, h.kind, shape.any { it.width == h.width && it.height == h.height }, queued++)
     }
 
     private fun matchLoop() {
@@ -110,8 +110,8 @@ internal class CacheImageSearch(
             val c = candidates.poll(20, TimeUnit.MILLISECONDS) ?: if (walked) return else continue
             try {
                 val bytes = c.file.readBytes()
-                if (!c.webp && c.sameSize) if (matcher.paletteFits(bytes)) compared.incrementAndGet() else continue
-                val error = matcher.error(bytes, c.webp)
+                if (c.kind == AnimatedImageHead.Kind.GIF && c.sameSize) if (matcher.paletteFits(bytes)) compared.incrementAndGet() else continue
+                val error = matcher.error(bytes, c.kind)
                 if (error <= FrameMatcher.CLOSE) synchronized(this) { if (error < (best?.error ?: 1f)) best = Match(bytes, error) }
             } catch (_: Exception) {
                 // 文件被应用删掉或写到一半：换下一个

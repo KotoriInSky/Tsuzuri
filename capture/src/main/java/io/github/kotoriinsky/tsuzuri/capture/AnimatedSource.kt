@@ -13,8 +13,10 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.inspector.WindowInspector
+import io.github.kotoriinsky.tsuzuri.capture.engine.AnimatedImageHead
 import io.github.kotoriinsky.tsuzuri.capture.engine.DrawableBitmapFinder
 import io.github.kotoriinsky.tsuzuri.capture.engine.FrameThumb
+import io.github.kotoriinsky.tsuzuri.capture.engine.SequenceFrames
 import io.github.kotoriinsky.tsuzuri.capture.engine.SourceImageContract
 import java.lang.ref.WeakReference
 import java.util.concurrent.CompletableFuture
@@ -105,14 +107,18 @@ internal object AnimatedSource {
         val what = view.javaClass.name
 
         val found = MediaSourceFinder.find(view)
-        if (found is MediaSourceFinder.Found.Raw && found.animated) { SourceImageServer.sendMedia(cb, found, what, t0); return }
+        if (found is MediaSourceFinder.Found.Raw && usable(found)) { SourceImageServer.sendMedia(cb, found, what, t0); return }
         val playing = DrawableBitmapFinder.animatedNodes(view)
-        MediaSourceFinder.findAnimatedBytes(playing)?.let { SourceImageServer.sendMedia(cb, it, what, t0); return }
+        MediaSourceFinder.findAnimatedBytes(playing)?.takeIf(::usable)?.let { SourceImageServer.sendMedia(cb, it, what, t0); return }
 
         val request = Request(context.applicationContext ?: context, view, playing, cb, io, found as? MediaSourceFinder.Found.RemoteUrl, turn, t0)
         if (playing.isNotEmpty()) request.search(listOfNotNull(request.frame()), "正在播放 ${playing.joinToString { it.javaClass.simpleName }}")
         else request.watch(before?.frame?.takeIf { held != null } ?: request.frame(), 1)
     }
+
+    /** 系统自己都读不出画面的图像序列，交出去也只是一张静图，不如接着找、接着录。 */
+    private fun usable(raw: MediaSourceFinder.Found.Raw) =
+        raw.animated && (AnimatedImageHead.parse(raw.bytes)?.kind != AnimatedImageHead.Kind.SEQUENCE || SequenceFrames.readable(raw.bytes))
 
     /** 网页图片长按时就开始下了，等它的结果。 */
     private fun sendWeb(image: WebPress.Image, cb: IBinder, turn: Int, t0: Long) {
@@ -178,7 +184,7 @@ internal object AnimatedSource {
         private fun online(
             links: Collection<LinkedImages.Link>, frames: List<Frame>, wanted: List<FrameThumb>, deadline: Long, cancelled: () -> Boolean,
         ): MediaSourceFinder.Found.Raw? = LinkedImages(links.filter { it.url != remote?.url }, frames, wanted, io, deadline, cancelled).use { linked ->
-            remote?.let { MediaSourceFinder.downloadRemote(it, SystemClock.uptimeMillis() + DOWNLOAD_MS, io) { r -> r.animated } }
+            remote?.let { MediaSourceFinder.downloadRemote(it, SystemClock.uptimeMillis() + DOWNLOAD_MS, io) { r -> usable(r) } }
                 ?: linked.await(DOWNLOAD_MS)
                 ?: (if (wanted.isEmpty()) null else CacheImageSearch(CacheImageSearch.roots(context), frames, wanted, deadline, cancelled).run())
                 ?: linked.await(LATE_MS)

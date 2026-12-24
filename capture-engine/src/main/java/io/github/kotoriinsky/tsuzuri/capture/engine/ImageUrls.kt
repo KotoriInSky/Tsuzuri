@@ -30,8 +30,8 @@ object ImageUrls {
     /** 越小越可能是动图，用来排先后。只看扩展名，`x.jpg_.webp` 这种由静图转来的排在最后。 */
     fun rank(url: String): Int = when (kind(url)) {
         "gif" -> 0
-        "webp", "awebp" -> 1
-        "", "image" -> 2
+        "webp", "awebp", "apng" -> 1
+        "", "image", "heic", "heif" -> 2
         else -> 3
     }
 
