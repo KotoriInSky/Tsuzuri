@@ -198,6 +198,12 @@ internal object CapsuleCollapseAnimator {
             applyEdgeHint(pill, collapsedProgress)
             return
         }
+        // miuix 按压反馈会把前景换成着色层：着色图按按下那一刻的圆形截取，包在里面的描边也不再跟着
+        // 改边界，要等松手动画结束才还原。点图标展开时两者正好重叠，胶囊里会留下一圈圆形边界，
+        // 所以形变期间每帧拿回自己的描边；着色层可能在松手后才异步挂上，只在起步时换一次不够。
+        if (pill.foreground !== hint.strokeDrawable) {
+            pill.foreground = hint.strokeDrawable
+        }
         applyEdgeHintMetrics(pill, hint, collapsedProgress)
     }
 
