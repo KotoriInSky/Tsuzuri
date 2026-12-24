@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -21,7 +22,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 长按图片时，在来源应用里找这张图的动图原文件（[SourceImageContract.MODE_ANIMATED]）。
  *
- * 顺序：控件与图片库手里的原字节 → 原图地址下载 → 按画面在应用自己的缓存里找 → 用录下来的一圈（[FrameRecorder]）。
+ * 顺序：控件与图片库手里的原字节 → 图片记着的路径与正开着的文件（[KnownFiles]）→ 原图地址下载 →
+ * 按画面在应用自己的缓存里找（[CacheImageSearch]）→ 用录下来的一圈（[FrameRecorder]）。
  * 后几步要花时间，只有确认画面在动才做；静态图看满 [SourceImageContract.ANIMATED_WATCH_MS] 就回「不是动图」。
  * 录制与找文件同时进行，找不到时不用从头再录。
  */
@@ -95,13 +97,13 @@ internal object AnimatedSource {
         val playing = DrawableBitmapFinder.animatedNodes(view)
         MediaSourceFinder.findAnimatedBytes(playing)?.let { SourceImageServer.sendMedia(cb, it, what, t0); return }
 
-        val request = Request(context.applicationContext ?: context, view, cb, io, found as? MediaSourceFinder.Found.RemoteUrl, turn, t0)
+        val request = Request(context.applicationContext ?: context, view, playing, cb, io, found as? MediaSourceFinder.Found.RemoteUrl, turn, t0)
         if (playing.isNotEmpty()) request.search(listOfNotNull(request.frame()), "正在播放 ${playing.joinToString { it.javaClass.simpleName }}")
         else request.watch(before?.frame?.takeIf { held != null } ?: request.frame(), 1)
     }
 
     private class Request(
-        private val context: Context, private val view: View, private val cb: IBinder, private val io: Handler,
+        private val context: Context, private val view: View, private val playing: List<Drawable>, private val cb: IBinder, private val io: Handler,
         private val remote: MediaSourceFinder.Found.RemoteUrl?, private val turn: Int, private val t0: Long,
     ) {
         private val what = view.javaClass.name
@@ -131,10 +133,12 @@ internal object AnimatedSource {
             val recorder = FrameRecorder(view) { generation.get() == turn }.apply { start() }
             Thread({
                 try {
-                    val raw = remote?.let { MediaSourceFinder.downloadRemote(it, started + DOWNLOAD_MS, io) { r -> r.animated } }
-                        ?: CacheImageSearch(CacheImageSearch.roots(context), frames, started + SourceImageContract.ANIMATED_BUDGET_MS) {
-                            generation.get() != turn
-                        }.run()
+                    val cancelled = { generation.get() != turn }
+                    // 几乎纯色的画面和谁都像，不拿来认图
+                    val wanted = frames.mapNotNull { it.read() }.filter { !it.flat }
+                    val raw = KnownFiles(context, view, playing, frames, wanted, cancelled).run()
+                        ?: remote?.let { MediaSourceFinder.downloadRemote(it, SystemClock.uptimeMillis() + DOWNLOAD_MS, io) { r -> r.animated } }
+                        ?: (if (wanted.isEmpty()) null else CacheImageSearch(CacheImageSearch.roots(context), frames, wanted, started + SourceImageContract.ANIMATED_BUDGET_MS, cancelled).run())
                         ?: recorder.finish()
                     if (raw != null) SourceImageServer.sendMedia(cb, raw, what, t0)
                     else SourceImageServer.fail(cb, "在动，但没找到原文件，也没录到（${SystemClock.uptimeMillis() - t0}ms）")
