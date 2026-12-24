@@ -39,6 +39,9 @@ object SourceBitmapEnhancer {
     private const val MIN_CUSTOM_VIEW_SIDE = 150
     private const val MIN_CUSTOM_BITMAP_SIDE = 96
 
+    /** 比这更淡的控件，用户看到的主要是它后面的内容。 */
+    private const val MIN_OPACITY = 0.5f
+
     /** 原厂 isPureColor 标记键名。 */
     private const val KEY_PURE_COLOR = "isPureColor"
     private const val KEY_VIEW_BITMAP = "viewBitmap"
@@ -118,6 +121,9 @@ object SourceBitmapEnhancer {
      * 原厂 `ViewContentFetcher` 只认 `ImageView` 或类名含 `ImageView` 的控件，导致同列表里的自定义封面/动图控件返回 null。
      * 仅在开启 `image_pick`、非容器非文本叶子节点、尺寸 ≥ 150px 且画布/Drawable 树确实命中有效非纯色内容图时补抓。
      *
+     * 盖在页面上的水印、蒙层不补：原厂从最上层往下逐个试，返回 null 才会继续找下面的控件。
+     * 给它补一张图，真正被长按的那张就轮不到了（淘宝整页盖着一层透明度 0.03 的水印，2026-12-24 真机）。
+     *
      * 副屏一律不补：背屏桌面整块是一个 `MamlView`，原厂返回 null、长按本来没有反应；
      * 补出图就会触发识图，而胶囊只会弹在主屏。
      */
@@ -130,7 +136,15 @@ object SourceBitmapEnhancer {
             Log.i(TAG, "副屏不补抓：display=$displayId ${view.javaClass.name}")
             return null
         }
+        if (opacity(view) < MIN_OPACITY) {
+            Log.i(TAG, "看得透的控件不补抓：${view.javaClass.name} ${view.width}x${view.height}")
+            return null
+        }
         return try {
+            if (onMain { PortalBitmapCapture.drawn(view)?.tiled } == true) {
+                Log.i(TAG, "平铺图案不补抓：${view.javaClass.name} ${view.width}x${view.height}")
+                return null
+            }
             val result = onMain { PortalBitmapCapture.capture(view, view.width / 2f, view.height / 2f) }
             val held = if (result == null) onMain { DrawableBitmapFinder.largest(view) } else null
             val src = result?.bitmap ?: held ?: return null
@@ -143,7 +157,7 @@ object SourceBitmapEnhancer {
             if (region.width() < MIN_CUSTOM_BITMAP_SIDE || region.height() < MIN_CUSTOM_BITMAP_SIDE) return null
             if (src.width.toLong() * src.height > MAX_SOURCE_PIXELS) return null
             val out = copyAndScale(src, region) ?: return null
-            if (BitmapContentCheck.isBlankOrSolid(out)) {
+            if (BitmapContentCheck.isBlankOrSolid(out) || BitmapContentCheck.isFaint(out)) {
                 out.recycle()
                 return null
             }
@@ -161,6 +175,14 @@ object SourceBitmapEnhancer {
             Log.w(TAG, "补抓自定义图片控件失败，保持原厂 null", t)
             null
         }
+    }
+
+    /** 连同各级父控件一起算的不透明度。 */
+    private fun opacity(view: View): Float {
+        var a = 1f
+        var v: View? = view
+        while (v != null) { a *= v.alpha * v.transitionAlpha; v = v.parent as? View }
+        return a
     }
 
     private fun copyAndScale(src: Bitmap, region: Rect): Bitmap? {
