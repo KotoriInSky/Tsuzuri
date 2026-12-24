@@ -17,6 +17,8 @@ import io.github.kotoriinsky.tsuzuri.capture.engine.DrawableBitmapFinder
 import io.github.kotoriinsky.tsuzuri.capture.engine.FrameThumb
 import io.github.kotoriinsky.tsuzuri.capture.engine.SourceImageContract
 import java.lang.ref.WeakReference
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -44,6 +46,9 @@ internal object AnimatedSource {
 
     /** 看画面有没有变的间隔。 */
     private const val WATCH_STEP_MS = 80L
+
+    /** 等网页图片的文件开头；对方 1.3 秒没回音就当我们不在。 */
+    private const val WEB_WATCH_MS = 1000L
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
 
@@ -77,6 +82,9 @@ internal object AnimatedSource {
         if (Looper.myLooper() == Looper.getMainLooper()) work.run() else main.post(work)
     }
 
+    /** 主线程调用：这次按的不是控件，别拿之前记下的去对。 */
+    fun forget() { seen = null }
+
     /** 卡片已关：停下 [cb] 那次请求的录制和翻找。 */
     fun stop(cb: IBinder) {
         if (serving?.get() == cb) generation.incrementAndGet()
@@ -88,6 +96,7 @@ internal object AnimatedSource {
         val turn = generation.incrementAndGet()
         if (WindowInspector.getGlobalWindowViews().none { it.isAttachedToWindow && it.isShown }) return
         serving = WeakReference(cb)
+        WebPress.at(target)?.let { sendWeb(it, cb, turn, t0); return }
         val before = seen?.takeIf { t0 - it.at <= REMEMBER_MS }
         val held = before?.view?.get()?.takeIf { it.isAttachedToWindow && SourceImageServer.iou(rectOf(it), target) >= 0.5f }
         val view = held ?: SourceImageServer.findView(target)
@@ -103,6 +112,19 @@ internal object AnimatedSource {
         val request = Request(context.applicationContext ?: context, view, playing, cb, io, found as? MediaSourceFinder.Found.RemoteUrl, turn, t0)
         if (playing.isNotEmpty()) request.search(listOfNotNull(request.frame()), "正在播放 ${playing.joinToString { it.javaClass.simpleName }}")
         else request.watch(before?.frame?.takeIf { held != null } ?: request.frame(), 1)
+    }
+
+    /** 网页图片长按时就开始下了，等它的结果。 */
+    private fun sendWeb(image: WebPress.Image, cb: IBinder, turn: Int, t0: Long) {
+        Thread({
+            fun <T> wait(result: CompletableFuture<T>, ms: Long): T? = runCatching { result.get(ms, TimeUnit.MILLISECONDS) }.getOrNull()
+            val moving = wait(image.animated, WEB_WATCH_MS)
+            if (moving == true) working(cb)
+            val raw = if (moving == true) wait(image.file, SourceImageContract.ANIMATED_BUDGET_MS) else null
+            if (generation.get() != turn) return@Thread
+            if (raw != null) SourceImageServer.sendMedia(cb, raw, "网页", t0)
+            else SourceImageServer.fail(cb, when (moving) { true -> "网页动图没下完"; false -> "网页图片不是动图，或没下到"; null -> "网页图片还没有回音" })
+        }, "FP-WebAnimated").start()
     }
 
     private class Request(

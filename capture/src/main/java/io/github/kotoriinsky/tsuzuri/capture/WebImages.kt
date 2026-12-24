@@ -30,7 +30,8 @@ import kotlin.math.roundToInt
  */
 internal object WebImages {
 
-    class Item(val rect: Rect, val src: String)
+    /** [rect] 是露出来的部分，[whole] 是整张图的范围，都是屏幕坐标。 */
+    class Item(val rect: Rect, val src: String, val whole: Rect)
 
     /** 文件超过这个大小就不取（原图再大也不该在一次点选里搬几十 MB）。 */
     private const val MAX_BYTES = 24 shl 20
@@ -49,6 +50,9 @@ internal object WebImages {
 
     /** 最多扫多少个元素：长页面也不能把来源应用的主线程拖住。 */
     private const val MAX_ELEMENTS = 4000
+
+    /** 长按时，占到视口这么多的背景图、点不到的整页图是底图或水印，不是要的那张。 */
+    private const val MAX_PAGE_RATIO = 0.8f
 
     private class Cached(val at: Long, val items: List<Item>)
 
@@ -89,11 +93,15 @@ internal object WebImages {
         val proxy = java.lang.reflect.Proxy.newProxyInstance(
             cbType.classLoader,
             arrayOf(cbType),
-        ) { _, m, args ->
-            if (m.name == "onReceiveValue") {
-                onResult(args?.firstOrNull() as? String)
+        ) { self, m, args ->
+            when (m.name) {
+                "onReceiveValue" -> { onResult(args?.firstOrNull() as? String); null }
+                // 对方可能把回调放进集合里：这几个返回 null 会在它那边抛空指针
+                "hashCode" -> System.identityHashCode(self)
+                "equals" -> self === args?.firstOrNull()
+                "toString" -> "JsResult"
+                else -> null
             }
-            null
         }
         method.invoke(wv, script, proxy)
     }
@@ -115,14 +123,8 @@ internal object WebImages {
             runCatching { wv.javaClass.getMethod("getUrl").invoke(wv) as? String }.getOrNull()
         }
 
-    /**
-     * 只读脚本：返回视口尺寸、视觉视口偏移（CSS 像素）和视口内每张图的 [左, 上, 右, 下, 地址]，
-     * 坐标相对布局视口；同源 iframe 里的图加上 iframe 的位置。不定义全局变量、不改 DOM。
-     */
-    private val SCRIPT = """
-        (function(){try{
-          var vv=window.visualViewport,W=vv?vv.width:innerWidth,H=vv?vv.height:innerHeight,
-              ox=vv?vv.offsetLeft:0,oy=vv?vv.offsetTop:0,out=[],seen=0;
+    /** 从元素上取图片地址：`<img>` 取最清晰的那个，其他元素取 CSS 背景图。 */
+    private val SOURCE_JS = """
           function bestSrcset(ss,base){
             if(!ss)return null;var parts=ss.split(','),bestUrl=null,bestScore=-1;
             for(var i=0;i<parts.length;i++){
@@ -148,6 +150,17 @@ internal object WebImages {
           function bg(e,doc){var s=doc.defaultView.getComputedStyle(e).backgroundImage;
             if(!s||s==='none')return null;var m=/url\(["']?([^"')]+)["']?\)/.exec(s);
             if(!m)return null;try{return new URL(m[1],doc.baseURI).href}catch(x){return null}}
+    """
+
+    /**
+     * 只读脚本：返回视口尺寸、视觉视口偏移（CSS 像素）和视口内每张图的 [左, 上, 右, 下, 地址]，
+     * 坐标相对布局视口；同源 iframe 里的图加上 iframe 的位置。不定义全局变量、不改 DOM。
+     */
+    private val SCRIPT = """
+        (function(){try{
+          var vv=window.visualViewport,W=vv?vv.width:innerWidth,H=vv?vv.height:innerHeight,
+              ox=vv?vv.offsetLeft:0,oy=vv?vv.offsetTop:0,out=[],seen=0;
+          $SOURCE_JS
           function walk(doc,dx,dy,d){
             var all=doc.getElementsByTagName('*');
             for(var i=0;i<all.length&&seen<$MAX_ELEMENTS;i++){
@@ -166,6 +179,75 @@ internal object WebImages {
         }catch(x){return null}})()
     """.trimIndent()
 
+    /**
+     * 只读脚本：触点上用户看得见的最上面那张图，格式与 [SCRIPT] 相同，最多一项。
+     * 从上往下看叠着的元素，碰到不透明的底色就停：图被弹窗盖住时不算按到它。
+     * 不接收触摸的图（网页常用来防长按保存）不在这份名单里，按它最近的父元素的层次算。
+     */
+    private fun pressScript(fx: Float, fy: Float) = """
+        (function(){try{
+          var vv=window.visualViewport,W=vv?vv.width:innerWidth,H=vv?vv.height:innerHeight,
+              ox=vv?vv.offsetLeft:0,oy=vv?vv.offsetTop:0,out=[],seen=0;
+          $SOURCE_JS
+          function solid(c){var m=/^rgba?\(([^)]+)\)/.exec(c||'');if(!m)return false;
+            var p=m[1].split(/[ ,\/]+/);return p.length<4||parseFloat(p[3])>=0.5}
+          function style(e){return e.ownerDocument.defaultView.getComputedStyle(e)}
+          function shown(e){if(style(e).visibility!=='visible')return false;
+            for(var a=1;e;e=e.parentElement||(e.getRootNode&&e.getRootNode().host)){a*=parseFloat(style(e).opacity);if(a<0.5)return false}
+            return true}
+          function image(e,dx,dy,passive){
+            var r=e.getBoundingClientRect();if(r.width<$MIN_CSS||r.height<$MIN_CSS)return null;
+            var isImg=e.tagName==='IMG',src=isImg?(e.complete&&e.naturalWidth>=$MIN_CSS?bestImgSrc(e,e.ownerDocument):null):bg(e,e.ownerDocument);
+            if(!src||!shown(e))return null;
+            var l=r.left+dx,t=r.top+dy,rr=r.right+dx,b=r.bottom+dy;
+            var w=Math.min(rr,ox+W)-Math.max(l,ox),h=Math.min(b,oy+H)-Math.max(t,oy);
+            if((!isImg||passive)&&w*h>=W*H*$MAX_PAGE_RATIO)return null;
+            return [l,t,rr,b,src];
+          }
+          function at(root,x,y,dx,dy,d){
+            var stack=root.elementsFromPoint(x,y),passive=[],all=root.querySelectorAll('*');
+            for(var i=0;i<all.length&&seen<$MAX_ELEMENTS;i++){
+              var e=all[i];seen++;var r=e.getBoundingClientRect();
+              if(x<r.left||x>=r.right||y<r.top||y>=r.bottom||stack.indexOf(e)>=0||style(e).pointerEvents!=='none')continue;
+              var hit=image(e,dx,dy,true);if(!hit)continue;
+              var up=e.parentElement;while(up&&stack.indexOf(up)<0)up=up.parentElement;
+              passive.push([up,hit]);
+            }
+            for(var j=0;j<stack.length;j++){
+              var s=stack[j];
+              if(s.getRootNode&&s.getRootNode()!==root)continue;
+              for(var k=passive.length-1;k>=0;k--)if(passive[k][0]===s)return passive[k][1];
+              if(d<3&&s.shadowRoot){var inner=at(s.shadowRoot,x,y,dx,dy,d+1);if(inner!==null)return inner}
+              if(s.tagName==='IFRAME'){
+                if(d>=3)return false;
+                var q=s.getBoundingClientRect(),cx=q.left+s.clientLeft,cy=q.top+s.clientTop,cd=null;
+                try{cd=s.contentDocument}catch(x1){}
+                return cd?at(cd,x-cx,y-cy,dx+cx,dy+cy,d+1):false;
+              }
+              var own=image(s,dx,dy,false);if(own)return own;
+              if(solid(style(s).backgroundColor)&&shown(s))return false;
+            }
+            for(var n=passive.length-1;n>=0;n--)if(!passive[n][0])return passive[n][1];
+            return null;
+          }
+          var found=at(document,ox+$fx*W,oy+$fy*W,0,0,0);
+          if(found)out.push(found);
+          return JSON.stringify({w:W,h:H,ox:ox,oy:oy,items:out});
+        }catch(x){return null}})()
+    """.trimIndent()
+
+    /** 主线程调用。[wv] 里屏幕坐标 ([x], [y]) 处看得见的那张图；[done] 在主线程回调，没有就是 null。 */
+    fun press(wv: View, x: Float, y: Float, done: (Item?) -> Unit) {
+        try {
+            val origin = IntArray(2).also { wv.getLocationOnScreen(it) }
+            evalJs(wv, pressScript((x - origin[0]) / wv.width, (y - origin[1]) / wv.width)) { raw ->
+                done(runCatching { parse(wv, raw, 0) }.getOrDefault(emptyList()).firstOrNull())
+            }
+        } catch (t: Throwable) {
+            done(null)
+        }
+    }
+
     /** 主线程调用。列出 [wv] 视口里的图片，屏幕坐标、按可见矩形裁过；[done] 在主线程回调。 */
     fun query(wv: View, done: (List<Item>) -> Unit) {
         try {
@@ -183,10 +265,15 @@ internal object WebImages {
     fun cached(wv: View): List<Item>? =
         cache[wv]?.takeIf { SystemClock.uptimeMillis() - it.at <= CACHE_MS }?.items
 
-    private fun parse(wv: View, raw: String?): List<Item> {
+    /** [minVisible]：露出来的不到十分之几就不要。 */
+    private fun parse(wv: View, raw: String?, minVisible: Int = 6): List<Item> {
         if (raw == null || raw == "null") return emptyList()
-        // evaluateJavascript 把脚本返回的字符串再按 JSON 编码了一次
-        val json = JSONObject(JSONTokener(raw).nextValue() as? String ?: return emptyList())
+        // 系统内核把脚本返回的字符串再按 JSON 编码了一次，三方内核未必
+        val json = when (val value = JSONTokener(raw).nextValue()) {
+            is String -> JSONObject(value)
+            is JSONObject -> value
+            else -> return emptyList()
+        }
         val vw = json.getDouble("w")
         if (vw <= 0) return emptyList()
         val k = wv.width / vw
@@ -204,13 +291,14 @@ internal object WebImages {
                 origin[0] + ((a.getDouble(2) - ox) * k).roundToInt(),
                 origin[1] + ((a.getDouble(3) - oy) * k).roundToInt(),
             )
+            val whole = Rect(r)
             val full = r.width().toLong() * r.height()
             if (full <= 0 || !r.intersect(clip)) continue
             val src = a.getString(4)
             if (!src.startsWith("http://") && !src.startsWith("https://") && !src.startsWith("data:image/") && !src.startsWith("blob:")) continue
             // 被 WebView 边缘裁掉大半的不要（与原生控件同一个门槛）
-            if (r.width().toLong() * r.height() < full * 6 / 10) continue
-            out += Item(r, src)
+            if (r.width().toLong() * r.height() < full * minVisible / 10) continue
+            out += Item(r, src, whole)
         }
         return out
     }
