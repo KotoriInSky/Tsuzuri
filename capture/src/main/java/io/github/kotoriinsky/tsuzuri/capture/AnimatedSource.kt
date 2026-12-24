@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -16,12 +17,15 @@ import io.github.kotoriinsky.tsuzuri.capture.engine.DrawableBitmapFinder
 import io.github.kotoriinsky.tsuzuri.capture.engine.FrameThumb
 import io.github.kotoriinsky.tsuzuri.capture.engine.SourceImageContract
 import java.lang.ref.WeakReference
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 长按图片时，在来源应用里找这张图的动图原文件（[SourceImageContract.MODE_ANIMATED]）。
  *
- * 顺序：控件与图片库手里的原字节 → 原图地址下载 → 按画面在应用自己的缓存里找 → 用录下来的一圈（[FrameRecorder]）。
+ * 顺序：控件与图片库手里的原字节 → 图片记着的路径与正开着的文件（[KnownFiles]）→
+ * 下载原图地址和图片记着的网址（[LinkedImages]）→ 按画面在应用自己的缓存里找（[CacheImageSearch]）→ 用录下来的一圈（[FrameRecorder]）。
  * 后几步要花时间，只有确认画面在动才做；静态图看满 [SourceImageContract.ANIMATED_WATCH_MS] 就回「不是动图」。
  * 录制与找文件同时进行，找不到时不用从头再录。
  */
@@ -34,11 +38,17 @@ internal object AnimatedSource {
     /** 下载原图最多占用的时间，剩下的留给翻缓存。 */
     private const val DOWNLOAD_MS = 2000L
 
+    /** 缓存里也没有时再等网络这么久；这时录制多半已经好了，不值得一直等。 */
+    private const val LATE_MS = 1500L
+
     /** 两次取到的画面差异超过这个比例算在动：同一张位图取两次结果完全相同，差异恰好是 0。 */
     private const val MOVED = 0.0005f
 
     /** 看画面有没有变的间隔。 */
     private const val WATCH_STEP_MS = 80L
+
+    /** 等网页图片的文件开头；对方 1.3 秒没回音就当我们不在。 */
+    private const val WEB_WATCH_MS = 1000L
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
 
@@ -72,6 +82,9 @@ internal object AnimatedSource {
         if (Looper.myLooper() == Looper.getMainLooper()) work.run() else main.post(work)
     }
 
+    /** 主线程调用：这次按的不是控件，别拿之前记下的去对。 */
+    fun forget() { seen = null }
+
     /** 卡片已关：停下 [cb] 那次请求的录制和翻找。 */
     fun stop(cb: IBinder) {
         if (serving?.get() == cb) generation.incrementAndGet()
@@ -83,6 +96,7 @@ internal object AnimatedSource {
         val turn = generation.incrementAndGet()
         if (WindowInspector.getGlobalWindowViews().none { it.isAttachedToWindow && it.isShown }) return
         serving = WeakReference(cb)
+        WebPress.at(target)?.let { sendWeb(it, cb, turn, t0); return }
         val before = seen?.takeIf { t0 - it.at <= REMEMBER_MS }
         val held = before?.view?.get()?.takeIf { it.isAttachedToWindow && SourceImageServer.iou(rectOf(it), target) >= 0.5f }
         val view = held ?: SourceImageServer.findView(target)
@@ -95,13 +109,26 @@ internal object AnimatedSource {
         val playing = DrawableBitmapFinder.animatedNodes(view)
         MediaSourceFinder.findAnimatedBytes(playing)?.let { SourceImageServer.sendMedia(cb, it, what, t0); return }
 
-        val request = Request(context.applicationContext ?: context, view, cb, io, found as? MediaSourceFinder.Found.RemoteUrl, turn, t0)
+        val request = Request(context.applicationContext ?: context, view, playing, cb, io, found as? MediaSourceFinder.Found.RemoteUrl, turn, t0)
         if (playing.isNotEmpty()) request.search(listOfNotNull(request.frame()), "正在播放 ${playing.joinToString { it.javaClass.simpleName }}")
         else request.watch(before?.frame?.takeIf { held != null } ?: request.frame(), 1)
     }
 
+    /** 网页图片长按时就开始下了，等它的结果。 */
+    private fun sendWeb(image: WebPress.Image, cb: IBinder, turn: Int, t0: Long) {
+        Thread({
+            fun <T> wait(result: CompletableFuture<T>, ms: Long): T? = runCatching { result.get(ms, TimeUnit.MILLISECONDS) }.getOrNull()
+            val moving = wait(image.animated, WEB_WATCH_MS)
+            if (moving == true) working(cb)
+            val raw = if (moving == true) wait(image.file, SourceImageContract.ANIMATED_BUDGET_MS) else null
+            if (generation.get() != turn) return@Thread
+            if (raw != null) SourceImageServer.sendMedia(cb, raw, "网页", t0)
+            else SourceImageServer.fail(cb, when (moving) { true -> "网页动图没下完"; false -> "网页图片不是动图，或没下到"; null -> "网页图片还没有回音" })
+        }, "FP-WebAnimated").start()
+    }
+
     private class Request(
-        private val context: Context, private val view: View, private val cb: IBinder, private val io: Handler,
+        private val context: Context, private val view: View, private val playing: List<Drawable>, private val cb: IBinder, private val io: Handler,
         private val remote: MediaSourceFinder.Found.RemoteUrl?, private val turn: Int, private val t0: Long,
     ) {
         private val what = view.javaClass.name
@@ -131,11 +158,11 @@ internal object AnimatedSource {
             val recorder = FrameRecorder(view) { generation.get() == turn }.apply { start() }
             Thread({
                 try {
-                    val raw = remote?.let { MediaSourceFinder.downloadRemote(it, started + DOWNLOAD_MS, io) { r -> r.animated } }
-                        ?: CacheImageSearch(CacheImageSearch.roots(context), frames, started + SourceImageContract.ANIMATED_BUDGET_MS) {
-                            generation.get() != turn
-                        }.run()
-                        ?: recorder.finish()
+                    val cancelled = { generation.get() != turn }
+                    // 几乎纯色的画面和谁都像，不拿来认图
+                    val wanted = frames.mapNotNull { it.read() }.filter { !it.flat }
+                    val known = KnownFiles(context, view, playing, frames, wanted, cancelled)
+                    val raw = known.run() ?: online(known.links, frames, wanted, started + SourceImageContract.ANIMATED_BUDGET_MS, cancelled) ?: recorder.finish()
                     if (raw != null) SourceImageServer.sendMedia(cb, raw, what, t0)
                     else SourceImageServer.fail(cb, "在动，但没找到原文件，也没录到（${SystemClock.uptimeMillis() - t0}ms）")
                 } catch (t: Throwable) {
@@ -145,6 +172,16 @@ internal object AnimatedSource {
                     recorder.cancel()
                 }
             }, "FP-AnimatedSource").start()
+        }
+
+        /** 下载与翻缓存。网址一直在后台下，翻完缓存还没有就再等一等。 */
+        private fun online(
+            links: Collection<LinkedImages.Link>, frames: List<Frame>, wanted: List<FrameThumb>, deadline: Long, cancelled: () -> Boolean,
+        ): MediaSourceFinder.Found.Raw? = LinkedImages(links.filter { it.url != remote?.url }, frames, wanted, io, deadline, cancelled).use { linked ->
+            remote?.let { MediaSourceFinder.downloadRemote(it, SystemClock.uptimeMillis() + DOWNLOAD_MS, io) { r -> r.animated } }
+                ?: linked.await(DOWNLOAD_MS)
+                ?: (if (wanted.isEmpty()) null else CacheImageSearch(CacheImageSearch.roots(context), frames, wanted, deadline, cancelled).run())
+                ?: linked.await(LATE_MS)
         }
     }
 

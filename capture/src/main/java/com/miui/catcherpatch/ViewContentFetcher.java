@@ -50,7 +50,10 @@ public class ViewContentFetcher implements IViewContentFetcher {
     @Override
     public Bundle fetchWebViewBitmap(View view, int i) {
         android.util.Log.i("FP-CatcherShadow", "fetchWebViewBitmap " + (view == null ? null : view.getClass().getName()));
-        return stock == null ? null : stock.fetcher().fetchWebViewBitmap(view, i);
+        if (stock == null) return null;
+        Bundle page = stock.fetcher().fetchWebViewBitmap(view, i);
+        if (view != null && page != null) io.github.kotoriinsky.tsuzuri.capture.WebPress.pressed(view, page);
+        return page;
     }
 
     @Override

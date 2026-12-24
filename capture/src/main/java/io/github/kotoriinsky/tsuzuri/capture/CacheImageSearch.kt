@@ -1,13 +1,6 @@
 package io.github.kotoriinsky.tsuzuri.capture
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.RectF
 import android.os.Environment
 import android.os.SystemClock
 import android.system.Os
@@ -15,8 +8,6 @@ import android.system.OsConstants
 import android.util.Log
 import io.github.kotoriinsky.tsuzuri.capture.engine.AnimatedImageHead
 import io.github.kotoriinsky.tsuzuri.capture.engine.FrameThumb
-import io.github.kotoriinsky.tsuzuri.capture.engine.GifFrames
-import io.github.kotoriinsky.tsuzuri.capture.engine.WebpFrames
 import java.io.File
 import java.io.FileInputStream
 import java.util.PriorityQueue
@@ -35,6 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class CacheImageSearch(
     private val roots: List<File>,
     private val frames: List<AnimatedSource.Frame>,
+    wanted: List<FrameThumb>,
     private val deadline: Long,
     private val cancelled: () -> Boolean,
 ) {
@@ -51,6 +43,7 @@ internal class CacheImageSearch(
 
     private class Match(val bytes: ByteArray, val error: Float)
 
+    private val matcher = FrameMatcher(wanted, ::stopped)
     private val tasks = PriorityQueue<Task>()
     private val candidates = PriorityBlockingQueue<Candidate>()
     private var dirs = 0
@@ -62,9 +55,7 @@ internal class CacheImageSearch(
 
     fun run(): MediaSourceFinder.Found.Raw? {
         val t0 = SystemClock.uptimeMillis()
-        val wanted = frames.mapNotNull { it.read() }.filter { !it.flat }
-        if (wanted.isEmpty()) { Log.i(TAG, "缓存找图：画面读不出来或是纯色，认不了"); return null }
-        val matchers = List(MATCHERS) { Thread({ matchLoop(wanted) }, "FP-CacheMatch").apply { start() } }
+        val matchers = List(MATCHERS) { Thread(::matchLoop, "FP-CacheMatch").apply { start() } }
         roots.forEach { tasks += Task(0, Long.MAX_VALUE, it, 0, false, emptyList()) }
         while (!stopped()) step(tasks.poll() ?: break)
         val complete = tasks.isEmpty()
@@ -77,7 +68,7 @@ internal class CacheImageSearch(
         return match?.let { MediaSourceFinder.bytesToRaw(it.bytes, "本地缓存") }
     }
 
-    private fun stopped() = SystemClock.uptimeMillis() >= deadline || (best?.error ?: 1f) <= SURE || cancelled()
+    private fun stopped() = SystemClock.uptimeMillis() >= deadline || (best?.error ?: 1f) <= FrameMatcher.SURE || cancelled()
 
     private fun step(task: Task) {
         val dir = task.dir
@@ -114,65 +105,20 @@ internal class CacheImageSearch(
         candidates += Candidate(file, h.webp, shape.any { it.width == h.width && it.height == h.height }, queued++)
     }
 
-    private fun matchLoop(wanted: List<FrameThumb>) {
+    private fun matchLoop() {
         while (!stopped()) {
             val c = candidates.poll(20, TimeUnit.MILLISECONDS) ?: if (walked) return else continue
             try {
                 val bytes = c.file.readBytes()
-                val error = if (c.webp) webpError(bytes, wanted) else if (c.sameSize && !paletteFits(bytes, wanted)) continue else gifError(bytes, wanted)
-                if (error <= CLOSE) synchronized(this) { if (error < (best?.error ?: 1f)) best = Match(bytes, error) }
+                if (!c.webp && c.sameSize) if (matcher.paletteFits(bytes)) compared.incrementAndGet() else continue
+                val error = matcher.error(bytes, c.webp)
+                if (error <= FrameMatcher.CLOSE) synchronized(this) { if (error < (best?.error ?: 1f)) best = Match(bytes, error) }
             } catch (_: Exception) {
                 // 文件被应用删掉或写到一半：换下一个
             } catch (_: OutOfMemoryError) {
                 return
             }
         }
-    }
-
-    /** 应用没缩放过图时，先按调色板排除：表情常见尺寸就那几种，同尺寸的能有几百个，逐帧比对排不过来。 */
-    private fun paletteFits(bytes: ByteArray, wanted: List<FrameThumb>): Boolean {
-        val palette = GifFrames.colors(bytes)
-        return wanted.any { it.drawnFrom(palette) }.also { if (it) compared.incrementAndGet() }
-    }
-
-    /** 与任一参考画面最像的那一帧的误差；只有一帧的不是动图，不算。 */
-    private fun gifError(bytes: ByteArray, wanted: List<FrameThumb>): Float {
-        var least = 1f
-        var seen = 0
-        val count = GifFrames.forEach(bytes, MAX_FRAMES) { pixels, w, h ->
-            val thumb = FrameThumb.of(w, h) { x, y -> pixels[y * w + x] }
-            least = minOf(least, wanted.minOf { it.errorTo(thumb) })
-            seen++
-            !stopped() && (least > SURE || seen < 2)
-        }
-        return if (count >= 2) least else 1f
-    }
-
-    private fun webpError(bytes: ByteArray, wanted: List<FrameThumb>): Float {
-        val webp = WebpFrames.parse(bytes, MAX_FRAMES)?.takeIf { it.frames.size >= 2 } ?: return 1f
-        val scale = minOf(1f, 384f / maxOf(webp.width, webp.height))
-        val bmp = Bitmap.createBitmap((webp.width * scale).toInt().coerceAtLeast(1), (webp.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp).apply { scale(bmp.width.toFloat() / webp.width, bmp.height.toFloat() / webp.height) }
-        val filter = Paint(Paint.FILTER_BITMAP_FLAG)
-        val replace = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
-        val erase = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
-        val options = BitmapFactory.Options().apply { inSampleSize = Integer.highestOneBit((1f / scale).toInt().coerceAtLeast(1)) }
-        var least = 1f
-        try {
-            for (f in webp.frames) {
-                if (stopped() || least <= SURE) break
-                val part = BitmapFactory.decodeByteArray(f.file, 0, f.file.size, options) ?: return 1f
-                val area = RectF(f.x.toFloat(), f.y.toFloat(), (f.x + f.width).toFloat(), (f.y + f.height).toFloat())
-                canvas.drawBitmap(part, null, area, if (f.blend) filter else replace)
-                part.recycle()
-                val thumb = AnimatedSource.thumbOf(bmp)
-                least = minOf(least, wanted.minOf { it.errorTo(thumb) })
-                if (f.clear) canvas.drawRect(area, erase)
-            }
-        } finally {
-            bmp.recycle()
-        }
-        return least
     }
 
     companion object {
@@ -185,13 +131,8 @@ internal class CacheImageSearch(
         private const val TAG = StockFetcher.TAG
         private const val MATCHERS = 3
         private const val BATCH = 256
-        private const val MAX_FRAMES = 300
         private const val MIN_FILE = 1024L
         private const val MAX_FILE = 16L shl 20
-
-        /** 误差低于 [SURE] 立刻认定；低于 [CLOSE] 先留着，翻完没有更像的再用（应用显示的是缩小版时会差一点）。 */
-        private const val SURE = 0.06f
-        private const val CLOSE = 0.2f
 
         private val IMAGE_DIR = Regex("image|img|pic|gif|webp|emoji|emotion|sticker|fresco|glide|coil|photo|thumb|face", RegexOption.IGNORE_CASE)
 

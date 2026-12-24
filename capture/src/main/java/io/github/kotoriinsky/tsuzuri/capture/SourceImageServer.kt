@@ -688,6 +688,7 @@ object SourceImageServer {
         val hits = ArrayList<Hit>()
         val shown = ShownViews.collect().first
         for (n in shown.nodes) {
+            if (n.seeThrough) continue
             // 大图查看器里请求的是图片画出来的范围，比控件框小
             val s = max(iou(n.rect, target), iou(n.content, target))
             // 被上层盖住的不算：否则大图查看器里框选会取到底下列表页同位置的图
