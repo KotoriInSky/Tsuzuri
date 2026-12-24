@@ -31,7 +31,10 @@ internal class ShownViews private constructor(val nodes: List<Node>, private val
      * [rect] 是屏幕坐标的可见矩形；[index] 是先序号，[end] 是子树最后一个节点的先序号。
      * [content] 延迟计算图片实际画出来的范围（避免在整棵树遍历阶段就对所有节点做 matrix/drawn 重绘）。
      */
-    class Node(val view: View, val rect: Rect, val depth: Int, val index: Int) {
+    class Node(val view: View, val rect: Rect, val depth: Int, val index: Int, private val alpha: Float) {
+        /** 淡得能看见后面的内容，例如盖在整页上的水印。 */
+        val seeThrough get() = alpha < MIN_OPACITY
+
         var end = index
             internal set
         private var computedContent: Rect? = null
@@ -65,6 +68,9 @@ internal class ShownViews private constructor(val nodes: List<Node>, private val
         exposedArea(n) >= n.rect.width().toLong() * n.rect.height() * ratio
 
     companion object {
+        /** 连同各级父控件的透明度，比这更淡的控件，用户看到的主要是它后面的内容。 */
+        const val MIN_OPACITY = 0.5f
+
         /** 遍历一遍；[deadline]（uptimeMillis）到了就停，[truncated] 为 true。 */
         fun collect(deadline: Long = Long.MAX_VALUE): Pair<ShownViews, Boolean> {
             val nodes = ArrayList<Node>()
@@ -81,9 +87,9 @@ internal class ShownViews private constructor(val nodes: List<Node>, private val
                 if (!v.isShown || !v.getGlobalVisibleRect(visible)) return
                 // getGlobalVisibleRect 相对所在窗口；加上窗口在屏幕上的位置
                 visible.offset(origin[0], origin[1])
-                val node = Node(v, visible, depth, nodes.size)
-                nodes += node
                 val a = alpha * v.alpha * v.transitionAlpha
+                val node = Node(v, visible, depth, nodes.size, a)
+                nodes += node
                 if (a >= 0.99f && v.background?.opacity == PixelFormat.OPAQUE) occluders += Occluder(node.index, visible)
                 if (v is ViewGroup) for (i in 0 until v.childCount) visit(v.getChildAt(i), depth + 1, a)
                 node.end = nodes.size - 1

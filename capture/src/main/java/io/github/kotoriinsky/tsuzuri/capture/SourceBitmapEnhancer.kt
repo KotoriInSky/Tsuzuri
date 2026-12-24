@@ -39,9 +39,6 @@ object SourceBitmapEnhancer {
     private const val MIN_CUSTOM_VIEW_SIDE = 150
     private const val MIN_CUSTOM_BITMAP_SIDE = 96
 
-    /** 比这更淡的控件，用户看到的主要是它后面的内容。 */
-    private const val MIN_OPACITY = 0.5f
-
     /** 原厂 isPureColor 标记键名。 */
     private const val KEY_PURE_COLOR = "isPureColor"
     private const val KEY_VIEW_BITMAP = "viewBitmap"
@@ -56,10 +53,10 @@ object SourceBitmapEnhancer {
     @JvmStatic
     fun enhance(view: View?, bundle: Bundle?, catchMask: Int = CATCH_MASK_IMAGE): Bundle? {
         if (view == null) return bundle
-        if ((catchMask and CATCH_MASK_IMAGE) != 0) AnimatedSource.remember(view)
-        if (bundle == null) {
-            return tryCaptureCustomImageView(view, catchMask)
-        }
+        val result = bundle ?: tryCaptureCustomImageView(view, catchMask)
+        // 没有结果的控件，原厂会继续往下找，不是用户按的那个
+        if (result != null && (catchMask and CATCH_MASK_IMAGE) != 0) AnimatedSource.remember(view)
+        if (bundle == null) return result
         try {
             // 位图不一定在 viewBitmap 里：命中反射规则时（如小红书），字段名是规则路径本身，
             // 例如 `mDrawable/Object/mBitmapState/Object/mBitmap/Object`。取所有位图字段里最大的那张。
@@ -136,7 +133,7 @@ object SourceBitmapEnhancer {
             Log.i(TAG, "副屏不补抓：display=$displayId ${view.javaClass.name}")
             return null
         }
-        if (opacity(view) < MIN_OPACITY) {
+        if (opacity(view) < ShownViews.MIN_OPACITY) {
             Log.i(TAG, "看得透的控件不补抓：${view.javaClass.name} ${view.width}x${view.height}")
             return null
         }
