@@ -264,16 +264,21 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                 start()
             }
         }
+        /** 加载圆标当帧退场，不留淡出。 */
+        fun hideLoadingCards(session: Session, loadingCards: List<ViewGroup>) {
+            session.clearLoadingAnimators()
+            loadingCards.forEach {
+                it.visibility = View.GONE
+                it.alpha = 1f
+                it.scaleX = 1f
+                it.scaleY = 1f
+            }
+        }
         fun fadeOutLoadingCards(session: Session, loadingCards: List<ViewGroup>) {
             session.clearLoadingAnimators()
             if (loadingCards.isEmpty()) return
             if (!ValueAnimator.areAnimatorsEnabled()) {
-                loadingCards.forEach {
-                    it.visibility = View.GONE
-                    it.alpha = 1f
-                    it.scaleX = 1f
-                    it.scaleY = 1f
-                }
+                hideLoadingCards(session, loadingCards)
                 return
             }
             val refs = loadingCards.map { card ->
@@ -326,15 +331,16 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             }
             val loadingDiameter = look.iconSize + look.paddingVertical * 2
             var hadLoading = false
+            var visibleLoading = emptyList<ViewGroup>()
+            // 主胶囊接手原位撑开时，加载圆标等到它的首帧才退场。
+            var handedOver = false
             if (!loading) {
                 bridge.beginResults(owner)
-                val visibleLoading = bridge.smallCards(owner).filter {
+                visibleLoading = bridge.smallCards(owner).filter {
                     bridge.parts(it)?.title == null && it.visibility == View.VISIBLE
                 }
                 hadLoading = visibleLoading.isNotEmpty() && !session.hasResults
-                if (hadLoading) {
-                    fadeOutLoadingCards(session, visibleLoading)
-                } else {
+                if (!hadLoading) {
                     session.clearLoadingAnimators()
                     bridge.smallCards(owner).filter { bridge.parts(it)?.title == null }
                         .forEach { it.visibility = View.GONE }
@@ -366,6 +372,8 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                         // 主结果胶囊从加载圆标原位直接弹簧撑开，消除「加载消失 → 重新滑入」的割裂感
                         card.translationX = 0f
                         card.alpha = 0f
+                        handedOver = true
+                        val retiring = visibleLoading
                         val cardReference = WeakReference(card)
                         val vto = card.viewTreeObserver
                         val vtoRef = WeakReference(vto)
@@ -373,14 +381,24 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                         vto.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
                             override fun onPreDraw(): Boolean {
                                 vtoRef.get()?.let { if (it.isAlive) it.removeOnPreDrawListener(this) }
-                                val target = cardReference.get() ?: return true
-                                target.alpha = 1f
-                                if (!active || bridge.isFinishing(owner)) return true
+                                val target = cardReference.get()
+                                target?.alpha = 1f
+                                if (target == null || !active || bridge.isFinishing(owner)) {
+                                    hideLoadingCards(session, retiring)
+                                    return true
+                                }
                                 val morphTargets = collapseTargetsFor(target)
-                                if (morphTargets != null && CapsuleCollapseAnimator.expandFromCircle(morphTargets, startDiameter)) {
+                                val morphed = morphTargets != null &&
+                                    CapsuleCollapseAnimator.expandFromCircle(morphTargets, startDiameter)
+                                ctx.log(Log.INFO, "传送门加载圆标交接 morph=$morphed")
+                                if (morphed) {
+                                    // 首帧与圆标同位同尺寸同材质，直接换手。再淡出的话，半透明圆标会叠在
+                                    // 已撑开的胶囊上，磨砂、光边和描边在中间留下一道弧形分界线。
+                                    hideLoadingCards(session, retiring)
                                     // 跳过宽态首帧绘制，直接以正圆标起播弹簧展开
                                     return false
                                 }
+                                fadeOutLoadingCards(session, retiring)
                                 runCatching { bridge.enter(target, look.edge, 0L) }.onFailure {
                                     target.translationX = 0f
                                 }
@@ -404,6 +422,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                     }
                 }
             }
+            if (hadLoading && !handedOver) fadeOutLoadingCards(session, visibleLoading)
             bridge.update(owner)
             val rootReference = WeakReference(root)
             val primaryReference = WeakReference(if (loading) ready.first() else deckOf(owner).firstOrNull())
