@@ -6,13 +6,14 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * 乘车录制（docs/109 §5 停站检测的取证工具）：乘车中把加速度计、气压计、基站、定位
+ * 乘车录制（docs/109 §5 停站检测的取证工具）：乘车中把加速度计、陀螺仪、气压计、基站、定位
  * 与报站事件按时间戳写成一份纯文本，供离线分析停站形态与阈值。
  *
  * 每行一条记录，首字段是类型，第二字段是 `SystemClock.elapsedRealtime()` 毫秒：
  * ```
  * # tsuzuri-ride v1 wall=<epochMs> elapsed=<ms> tz=<id>
  * A,<t>,x,y,z                         加速度（m/s²）
+ * G,<t>,x,y,z                         角速度（rad/s）
  * P,<t>,hPa                           气压
  * L,<t>,lat,lon,acc,speed,provider    定位
  * C,<t>,TYPE:reg:id:pci:area:dbm|...  基站（reg=1 为当前驻留）
@@ -46,9 +47,13 @@ object RideRecord {
     /** 只保留最近几份。 */
     const val KEEP_FILES = 20
 
-    const val ACCEL_PERIOD_US = 100_000      // 10 Hz
+    /**
+     * 加速度计与陀螺仪同频 50 Hz：要从加速度里扣掉手转动手机的部分才看得出刹车，
+     * 采样再低，手的快速转动积分不准。
+     */
+    const val MOTION_PERIOD_US = 20_000
     const val PRESSURE_PERIOD_US = 1_000_000 // 1 Hz
-    /** 批量上报延迟：加速度计 FIFO 预留 3000 个事件（10 Hz ≈ 300 s），取一半留余量。 */
+    /** 批量上报延迟上限；录制期间持唤醒锁，FIFO 先满就先上报，不丢数据。 */
     const val BATCH_LATENCY_US = 120_000_000
     const val CELL_POLL_MS = 10_000L
 
@@ -71,6 +76,9 @@ object RideRecord {
 
     fun accel(t: Long, x: Float, y: Float, z: Float): String =
         "A,$t,${f3(x)},${f3(y)},${f3(z)}"
+
+    fun gyro(t: Long, x: Float, y: Float, z: Float): String =
+        "G,$t,${f4(x)},${f4(y)},${f4(z)}"
 
     fun pressure(t: Long, hpa: Float): String = "P,$t,${f3(hpa)}"
 
@@ -111,6 +119,7 @@ object RideRecord {
         return if (rides.size <= keep) emptyList() else rides.take(rides.size - keep)
     }
 
+    private fun f4(v: Float) = "%.4f".format(Locale.US, v)
     private fun f3(v: Float) = "%.3f".format(Locale.US, v)
     private fun f1(v: Float) = "%.1f".format(Locale.US, v)
 

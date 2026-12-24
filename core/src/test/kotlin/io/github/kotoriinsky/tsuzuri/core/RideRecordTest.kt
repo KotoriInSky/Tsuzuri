@@ -18,6 +18,7 @@ class RideRecordTest {
     @Test
     fun `各类记录行字段数固定`() {
         assertEquals("A,1000,0.120,-9.810,0.000", RideRecord.accel(1000, 0.12f, -9.81f, 0f))
+        assertEquals("G,1000,0.0123,-1.5000,0.0000", RideRecord.gyro(1000, 0.0123f, -1.5f, 0f))
         assertEquals("P,1000,1012.250", RideRecord.pressure(1000, 1012.25f))
         assertEquals(
             "L,1000,30.000000,120.000000,25.0,0.0,network",

@@ -38,7 +38,7 @@ import java.util.TimeZone
 /**
  * 乘车录制（system_server 侧，docs/109 §5 停站检测取证）。
  *
- * 放在 system_server 是因为这里同时拿得到：加速度计 / 气压计（硬件批量上报）、
+ * 放在 system_server 是因为这里同时拿得到：加速度计 / 陀螺仪 / 气压计（硬件批量上报）、
  * 基站信息（SystemUI 没有定位权限，读不到 CellInfo）、被动定位。
  * SystemUI 收到的原始报站与取舍结果经 [RideRecord.ACTION_MARK] 送过来。
  *
@@ -82,6 +82,7 @@ internal object RideRecorder {
                     write(RideRecord.accel(t, e.values[0], e.values[1], e.values[2]))
                     shadowAccel(t, e.values[0], e.values[1], e.values[2])
                 }
+                Sensor.TYPE_GYROSCOPE -> write(RideRecord.gyro(t, e.values[0], e.values[1], e.values[2]))
                 Sensor.TYPE_PRESSURE -> {
                     write(RideRecord.pressure(t, e.values[0]))
                     shadowPressure(t, e.values[0])
@@ -273,9 +274,13 @@ internal object RideRecorder {
 
             val sm = c.getSystemService(SensorManager::class.java)
             val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
             val baro = sm?.getDefaultSensor(Sensor.TYPE_PRESSURE)
             val okA = accel != null && sm.registerListener(
-                sensorListener, accel, RideRecord.ACCEL_PERIOD_US, RideRecord.BATCH_LATENCY_US, handler,
+                sensorListener, accel, RideRecord.MOTION_PERIOD_US, RideRecord.BATCH_LATENCY_US, handler,
+            )
+            val okG = gyro != null && sm.registerListener(
+                sensorListener, gyro, RideRecord.MOTION_PERIOD_US, RideRecord.BATCH_LATENCY_US, handler,
             )
             val okP = baro != null && sm.registerListener(
                 sensorListener, baro, RideRecord.PRESSURE_PERIOD_US, RideRecord.BATCH_LATENCY_US, handler,
@@ -290,7 +295,12 @@ internal object RideRecorder {
                 RideRecord.event(
                     now,
                     "start",
-                    mapOf("accel" to okA.toString(), "pressure" to okP.toString(), "wakelock" to (wakeLock != null).toString()),
+                    mapOf(
+                        "accel" to okA.toString(),
+                        "gyro" to okG.toString(),
+                        "pressure" to okP.toString(),
+                        "wakelock" to (wakeLock != null).toString(),
+                    ),
                 ),
             )
             pendingStations.clear()
@@ -300,7 +310,7 @@ internal object RideRecorder {
             write(RideRecord.event(now, "shadow", mapOf("engine" to (engine != null).toString(), "seqs" to (r?.sequences?.size ?: 0).toString())))
             handler?.post(cellPoll)
             handler?.postDelayed(tick, TICK_MS)
-            ctx?.log(Log.INFO, "$TAG: 开始乘车录制 file=${f.name} accel=$okA pressure=$okP")
+            ctx?.log(Log.INFO, "$TAG: 开始乘车录制 file=${f.name} accel=$okA gyro=$okG pressure=$okP")
         } catch (t: Throwable) {
             ctx?.log(Log.WARN, "$TAG: 开始录制失败", t)
             closeQuietly()
