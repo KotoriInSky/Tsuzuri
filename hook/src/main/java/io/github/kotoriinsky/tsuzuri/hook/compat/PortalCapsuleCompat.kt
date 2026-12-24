@@ -223,6 +223,18 @@ class PortalCapsuleCompat(loader: ClassLoader) {
     fun isFinishing(owner: Any) = finishingField.getBoolean(owner)
     fun update(owner: Any) { update.invoke(owner) }
     fun beginResults(owner: Any) { loadingField.setBoolean(owner, false) }
+
+    /**
+     * 去掉出结果前的加载圆标。
+     *
+     * 原厂的圆标只是一段固定 200ms 的滑入动画，不等识别；出结果写在它的结束回调里。
+     * 所以只藏圆标、立刻结束动画：`cancel()` 会同步触发结束回调，原厂流程原样往下走。
+     */
+    fun skipLoading(owner: Any) {
+        val card = node(owner, "loading_card") ?: return
+        card.visibility = View.GONE
+        card.animate().cancel()
+    }
     fun beginHide(owner: Any) { finishingField.setBoolean(owner, true) }
     fun finish(owner: Any, cancelTask: Boolean) {
         root(owner).visibility = View.INVISIBLE
