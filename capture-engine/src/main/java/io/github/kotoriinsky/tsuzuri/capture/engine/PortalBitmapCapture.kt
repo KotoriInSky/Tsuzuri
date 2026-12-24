@@ -17,6 +17,7 @@ object PortalBitmapCapture {
         val usesWholeBitmap: Boolean,
         val boundsAreExact: Boolean,
     )
+    private const val MIN_TILES = 4
     private val active = ThreadLocal<Boolean>()
 
     /** 最近一次 [capture] 返回 null 的原因（只在主线程读写），诊断日志用。 */
@@ -25,7 +26,14 @@ object PortalBitmapCapture {
         private set
 
     /** 一次画布记录的全部位图：[unsupported] 非空表示中途遇到无法确定遮挡的绘制，结果只能当线索用。 */
-    class Drawn(val samples: List<Result>, val unsupported: String?)
+    class Drawn(val samples: List<Result>, val unsupported: String?) {
+        /** 同一张图反复铺满控件：水印、底纹，不是内容图。循环画很多遍和用着色器平铺都算。 */
+        val tiled: Boolean get() = samples.any { s ->
+            val once = RectF(0f, 0f, s.bitmap.width.toFloat(), s.bitmap.height.toFloat()).also(s.bitmapToView::mapRect)
+            s.fromShader && s.visibleBounds.width() * s.visibleBounds.height() > once.width() * once.height() * 2 ||
+                samples.count { it.bitmap === s.bitmap } >= MIN_TILES
+        }
+    }
 
     /**
      * 把 [view] 画进记录画布，返回它画过的所有位图（先画的在前，坐标为 View 本地坐标）。

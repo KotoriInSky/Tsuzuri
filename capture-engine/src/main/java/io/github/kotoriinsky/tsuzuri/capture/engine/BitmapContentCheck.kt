@@ -14,6 +14,7 @@ object BitmapContentCheck {
     private const val GRID = 5
     private const val MIN_ALPHA = 16
     private const val MIN_CHANNEL_DIFF = 12
+    private const val FAINT_GRID = 48
 
     @JvmStatic
     fun isBlankOrSolid(bitmap: Bitmap): Boolean {
@@ -46,6 +47,17 @@ object BitmapContentCheck {
         }
         // 至少有不透明像素且中心网格存在色彩变化才算真实图片；纯黑/纯白/全透明视为无内容
         return !hasOpaque || !hasVariation
+    }
+
+    /** 整张图都淡到看得见后面的内容：预先调淡的水印。硬件位图读不了像素，当作不是。 */
+    @JvmStatic
+    fun isFaint(bitmap: Bitmap): Boolean {
+        if (bitmap.isRecycled || bitmap.config == Bitmap.Config.HARDWARE || !bitmap.hasAlpha()) return false
+        for (gy in 0 until FAINT_GRID) for (gx in 0 until FAINT_GRID) {
+            val px = bitmap.getPixel((gx * 2 + 1) * bitmap.width / (FAINT_GRID * 2), (gy * 2 + 1) * bitmap.height / (FAINT_GRID * 2))
+            if (Color.alpha(px) >= 128) return false
+        }
+        return true
     }
 
     private fun differs(a: Int, b: Int): Boolean =
