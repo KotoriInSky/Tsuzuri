@@ -15,6 +15,7 @@ object ImageUrlUpgrader {
     private val WEIBO_SIZE_SEGMENT = Regex("^/(?:orj360|orj480|mw690|mw1024|bmiddle|thumbnail|thumb150|thumb180|wap360|wap720|square)/")
     private val ZHIHU_SIZE_SUFFIX = Regex("_(?:720w|b|l|hd|qhd|xs|s|m)(?=\\.[A-Za-z0-9]+$)", RegexOption.IGNORE_CASE)
     private val DOUBAN_SIZE_SEGMENT = Regex("/view/(?:photo|richtext)/(?:m|s|sqxs|small|medium)/")
+    private val AFTER_GIF = Regex("(?<=\\.gif)[_@!~][^/]*$", RegexOption.IGNORE_CASE)
     private val TWIMG_NAME_PARAM = Regex("([?&])name=[^&]+", RegexOption.IGNORE_CASE)
 
     /** 返回按优先级排序的下载地址列表（去重）；无升级规则时仅返回 `[url]`。 */
@@ -82,6 +83,10 @@ object ImageUrlUpgrader {
             }
             return null
         }
+
+        // 6. 各家图床通用：x.gif_400x400q75.jpg_.webp / x.gif!thumb → x.gif。转码后的多半只剩一帧
+        val gif = AFTER_GIF.replace(path, "")
+        if (gif != path) return rebuild(scheme, uri.rawAuthority, gif, uri.rawQuery)
 
         return null
     }
