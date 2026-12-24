@@ -33,11 +33,14 @@ import io.github.kotoriinsky.tsuzuri.hook.HookContext
 import io.github.kotoriinsky.tsuzuri.hook.HookRegistry
 import io.github.kotoriinsky.tsuzuri.hook.InstallReport
 import io.github.kotoriinsky.tsuzuri.hook.compat.CapsuleCollapseAnimator
+import io.github.kotoriinsky.tsuzuri.hook.compat.CapsuleMaterialCompat
 import io.github.kotoriinsky.tsuzuri.hook.compat.PortalCapsuleCompat
 import java.lang.ref.WeakReference
+import java.util.Collections
 import java.util.WeakHashMap
+import kotlin.math.roundToInt
 
-/** 统一收起态外观、入退场、停靠与闲置期限；原生操作和展开内容保留。 */
+/** 统一收起态材质、入退场、停靠、手势与闲置期限；原生操作和展开内容保留。 */
 object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
 
     override val installId: String get() = "recognition_look:capsule"
@@ -62,7 +65,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         val showDividers: Int?, val baselineAligned: Boolean?,
     )
     private data class CardState(val nodes: List<NodeState>, val observer: WeakReference<ViewTreeObserver>,
-        val listener: ViewTreeObserver.OnPreDrawListener)
+        val listener: ViewTreeObserver.OnPreDrawListener, val card: WeakReference<ViewGroup>)
     private class Session(owner: Any, val bridge: PortalCapsuleCompat) {
         val owner = WeakReference(owner)
         val originalWindow = WindowManager.LayoutParams().apply { copyFrom(bridge.params(owner)) }
@@ -74,6 +77,12 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         var loadingPulse: ValueAnimator? = null
         var loadingFadeOut: ValueAnimator? = null
         var insets: PortalCapsuleCompat.InsetsHandle? = null
+
+        /** 窗口根视图能否提供模糊采样；null 表示还没附着、尚未判定。 */
+        var material: Boolean? = null
+
+        /** 已被用户滑走的卡，晚到的结果重排时不能再放回来。 */
+        val dismissed: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
 
         fun clearLoadingAnimators() {
             loadingPop?.let { it.removeAllListeners(); it.cancel() }
@@ -101,11 +110,19 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             }
             return requireNotNull(appearance)
         }
+        /** 胶囊可用的最大宽度；窗口还要在此之外给阴影与横滑留边。 */
+        fun contentWidth(root: View, look: PortalCapsuleCompat.Appearance) =
+            // 原生传送门窗口较窄；允许主标题使用小爱模板的完整文本宽度。
+            minOf(look.maxTextWidth + look.paddingHorizontal * 2 + look.iconSize + look.iconGap,
+                root.resources.displayMetrics.widthPixels - look.edge * 2)
         fun anchor(owner: Any, look: PortalCapsuleCompat.Appearance) {
             val root = bridge.root(owner)
+            val metrics = root.resources.displayMetrics
+            val room = (CapsuleMaterialCompat.SHADOW_ROOM_DP * metrics.density).roundToInt()
             root.getChildAt(0)?.let { outer ->
                 scaffolds.getOrPut(outer) { snapshot(outer) }
-                outer.setPaddingRelative(0, 0, 0, 0)
+                // 窗口贴到屏幕右缘并向下多留一段：胶囊位置不变，阴影与横滑不会被窗口边缘切断。
+                outer.setPaddingRelative(0, 0, look.edge, room)
                 val outerParams = outer.layoutParams as? RelativeLayout.LayoutParams
                 if (outerParams != null) outer.layoutParams = RelativeLayout.LayoutParams(outerParams).apply {
                     width = ViewGroup.LayoutParams.MATCH_PARENT
@@ -125,18 +142,26 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             }
             val params = bridge.params(owner)
             params.gravity = Gravity.BOTTOM or Gravity.END
-            params.x = look.edge
-            // 原生传送门窗口较窄；允许主标题使用小爱模板的完整文本宽度。
-            params.width = minOf(look.maxTextWidth + look.paddingHorizontal * 2 + look.iconSize + look.iconGap,
-                root.resources.displayMetrics.widthPixels - look.edge * 2)
+            params.x = 0
+            params.width = minOf(contentWidth(root, look) + look.edge + room, metrics.widthPixels)
             // 选中与复制使用同一固定槽位，避免复制后为小爱让位导致纵向跳动。
-            params.y = look.bottom + look.radius * 2 + look.gap
+            params.y = look.bottom + look.radius * 2 + look.gap - room
             // 避免 WRAP_CONTENT 改高时 Surface 先绘制旧位置、下一帧才完成重排。
-            params.height = (root.resources.displayMetrics.heightPixels - params.y - look.radius * 2)
+            params.height = (metrics.heightPixels - params.y - look.radius * 2)
                 .coerceAtLeast(look.radius * 2)
         }
+        /** 从下往上的卡片序列，不含已滑走的卡和整组滑空的列表。 */
+        fun deckOf(owner: Any): List<View> {
+            val dismissed = sessions[owner]?.dismissed.orEmpty()
+            if (dismissed.isEmpty()) return bridge.deck(owner)
+            return bridge.deck(owner).filterNot { view ->
+                view in dismissed || (view is LinearLayout && view.orientation == LinearLayout.VERTICAL &&
+                    view.childCount > 0 && (0 until view.childCount).all { view.getChildAt(it) in dismissed })
+            }
+        }
         fun arrange(owner: Any, look: PortalCapsuleCompat.Appearance) {
-            val deck = bridge.deck(owner)
+            val deck = deckOf(owner)
+            val dismissed = sessions[owner]?.dismissed.orEmpty()
             // ABOVE 必须引用有效 ID；动态附加卡的原始 ID 可能是 NO_ID。
             deck.forEach { view ->
                 scaffolds.getOrPut(view) { snapshot(view) }
@@ -161,13 +186,17 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                 if (view is LinearLayout && view.orientation == LinearLayout.VERTICAL) {
                     view.gravity = Gravity.END
                     view.showDividers = LinearLayout.SHOW_DIVIDER_NONE
+                    var first = true
                     for (i in 0 until view.childCount) {
                         val child = view.getChildAt(i)
+                        if (child in dismissed) continue
+                        val isFirst = first
+                        first = false
                         scaffolds.getOrPut(child) { snapshot(child) }
                         val childParams = child.layoutParams as? LinearLayout.LayoutParams ?: continue
                         child.layoutParams = LinearLayout.LayoutParams(childParams).apply {
                             gravity = Gravity.END
-                            topMargin = if (i == 0) 0 else look.gap
+                            topMargin = if (isFirst) 0 else look.gap
                         }
                     }
                 }
@@ -284,12 +313,17 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             if (bridge.isFinishing(owner)) return true
             val look = style(owner)
             val root = bridge.root(owner)
-            val ready = bridge.smallCards(owner).filter { card ->
+            val session = sessions.getOrPut(owner) { Session(owner, bridge) }
+            val matching = bridge.smallCards(owner).filter { card ->
                 val parts = bridge.parts(card)!!
                 if (loading) parts.title == null else bridge.primaryText(card, parts) != null
             }
-            if (ready.isEmpty()) return false
-            val session = sessions.getOrPut(owner) { Session(owner, bridge) }
+            if (matching.isEmpty()) return false
+            val ready = matching.filter { it !in session.dismissed }
+            if (ready.isEmpty()) return true
+            if (session.material == null && root.isAttachedToWindow) {
+                session.material = CapsuleMaterialCompat.applyHost(root)
+            }
             val loadingDiameter = look.iconSize + look.paddingVertical * 2
             var hadLoading = false
             if (!loading) {
@@ -311,14 +345,15 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             root.alpha = 1f
             root.translationX = 0f
             root.translationY = 0f
-            val textWidth = (bridge.params(owner).width - look.paddingHorizontal * 2 - look.iconSize - look.iconGap).coerceAtLeast(look.iconSize)
-            val primaryCard = if (loading) null else bridge.deck(owner).firstOrNull()
+            val textWidth = (contentWidth(root, look) - look.paddingHorizontal * 2 - look.iconSize - look.iconGap).coerceAtLeast(look.iconSize)
+            val primaryCard = if (loading) null else deckOf(owner).firstOrNull()
             ready.forEachIndexed { index, card ->
                 val cardParts = bridge.parts(card)!!
                 if (!styled.containsKey(card)) {
-                    decorate(card, cardParts, look, textWidth, isLoading = loading)
+                    val material = decorate(card, cardParts, look, textWidth, session.material == true, isLoading = loading)
+                    bridge.matchPressScale(card)
                     selectText(card, bridge)
-                    ctx.log(Log.INFO, "传送门胶囊样式 styled=1 kind=${card.javaClass.simpleName}")
+                    ctx.log(Log.INFO, "传送门胶囊样式 styled=1 kind=${card.javaClass.simpleName} material=$material")
                 }
                 if (loading) {
                     startLoadingVisuals(session, card, cardParts.icon, loadingDiameter)
@@ -371,7 +406,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             }
             bridge.update(owner)
             val rootReference = WeakReference(root)
-            val primaryReference = WeakReference(if (loading) ready.first() else bridge.deck(owner).firstOrNull())
+            val primaryReference = WeakReference(if (loading) ready.first() else deckOf(owner).firstOrNull())
             val observer = root.viewTreeObserver
             val observerReference = WeakReference(observer)
             observer.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -394,6 +429,58 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             }
             return true
         }
+        /** 滑走一张：最后一张走完整退场，否则其余卡平滑补位。 */
+        fun dismiss(owner: Any, card: ViewGroup) {
+            val session = sessions[owner] ?: return
+            if (!active || session.destroyed || bridge.isFinishing(owner)) return
+            session.dismissed += card
+            card.visibility = View.GONE
+            val rest = bridge.smallCards(owner).filter {
+                it.visibility == View.VISIBLE && bridge.parts(it)?.title != null
+            }
+            ctx.log(Log.INFO, "传送门胶囊滑动关闭 rest=${rest.size}")
+            if (rest.isEmpty()) {
+                bridge.hideMethod.invoke(owner, true)
+                return
+            }
+            fun top(view: View) = IntArray(2).also(view::getLocationOnScreen)[1]
+            val before = rest.map { WeakReference(it) to top(it) }
+            arrange(owner, style(owner))
+            val root = bridge.root(owner)
+            val observer = root.viewTreeObserver
+            observer.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    (if (observer.isAlive) observer else root.viewTreeObserver).removeOnPreDrawListener(this)
+                    before.forEach { (reference, old) ->
+                        val target = reference.get() ?: return@forEach
+                        val offset = old - top(target)
+                        if (offset == 0) return@forEach
+                        target.translationY += offset
+                        target.animate().translationY(0f).setDuration(200L).setInterpolator(easing).start()
+                    }
+                    return true
+                }
+            })
+            root.requestLayout()
+        }
+        PortalCapsuleSwipe.attach(object : PortalCapsuleSwipe.Host {
+            override fun cards(owner: Any): List<ViewGroup> {
+                if (!active || sessions[owner]?.hasResults != true || bridge.isFinishing(owner)) return emptyList()
+                return bridge.smallCards(owner).filter { bridge.parts(it)?.title != null }
+            }
+            override fun edge(owner: Any) = style(owner).edge
+            override fun onDragStart(owner: Any, card: ViewGroup) {
+                PortalCapsuleTimeout.dropPendingExpand(owner)
+                // 入场弹簧还没停就起手时，先停掉它，否则会和手指抢位移。
+                bridge.cancelAnimation(card)
+                bridge.matchPressScale(card)
+            }
+            override fun onDismissed(owner: Any, card: ViewGroup) {
+                runCatching { dismiss(owner, card) }.onFailure {
+                    ctx.log(Log.WARN, "传送门胶囊滑动关闭降级：${it.javaClass.simpleName}")
+                }
+            }
+        })
         bridge.bindingMethods.forEach { (method, device) ->
             track(ctx.module.hook(method).intercept { chain ->
                 val card = chain.thisObject as? ViewGroup
@@ -473,6 +560,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             val session = sessions[owner]
             val event = chain.args[0] as MotionEvent
             if (active && session != null) {
+                val swiping = event.actionMasked != MotionEvent.ACTION_OUTSIDE && PortalCapsuleSwipe.onTouch(owner, event)
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> PortalCapsuleTimer.setTouching(owner, true)
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -480,8 +568,9 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                         if (session.hasResults) arm(session, ctx)
                     }
                     // 固定停靠，避免原生按旧顶部坐标拖动把底部锚点反向移动。
-                    MotionEvent.ACTION_MOVE -> return@intercept false
+                    MotionEvent.ACTION_MOVE -> return@intercept swiping || PortalCapsuleTimeout.isPendingExpand(owner)
                 }
+                if (swiping) return@intercept true
             }
             chain.proceed()
         })
@@ -499,7 +588,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             }
             chain.proceed()
         })
-        return InstallReport(installedHooks, notes = listOf("收起组件含动态附加卡，统一单行/动画/右下停靠/复制直达停留时长"))
+        return InstallReport(installedHooks, notes = listOf("收起组件含动态附加卡，统一材质/单行/动画/手势/右下停靠/复制直达停留时长"))
     }
 
     private fun timeout(): Long {
@@ -541,18 +630,25 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         parts: PortalCapsuleCompat.Parts,
         look: PortalCapsuleCompat.Appearance,
         textWidth: Int,
+        hostReady: Boolean,
         isLoading: Boolean = false,
-    ) {
+    ): Boolean {
         val nodes = listOfNotNull(card, parts.icon, parts.textGroup, parts.title, parts.description).distinct().map(::snapshot)
-        val background = look.background.constantState?.newDrawable(card.resources)?.mutate() ?: look.background.mutate()
+        val material = hostReady && CapsuleMaterialCompat.applyPill(card)
+        // 磨砂态必须没有背景图，否则会把模糊盖住；不支持时退回小爱同款的纯色底。
+        val background = if (material) null
+            else look.background.constantState?.newDrawable(card.resources)?.mutate() ?: look.background.mutate()
+        CapsuleMaterialCompat.applyShadow(card)
         val reference = WeakReference(card)
         val listener = ViewTreeObserver.OnPreDrawListener {
             reference.get()?.let { if (active && it.background !== background) it.background = background }
             true
         }
-        styled[card] = CardState(nodes, WeakReference(card.viewTreeObserver), listener)
+        styled[card] = CardState(nodes, WeakReference(card.viewTreeObserver), listener, reference)
         card.background = background
-        card.outlineProvider = ViewOutlineProvider.BACKGROUND
+        card.outlineProvider = if (material) CapsuleMaterialCompat.outline(look.radius) else ViewOutlineProvider.BACKGROUND
+        // 原生卡自带 5dp 高度，叠在统一阴影上会比小爱胶囊更重；离场或卸载时由快照还原。
+        card.elevation = 0f
         card.clipToOutline = true
         if (isLoading) {
             // 加载卡对齐为与退让圆标同尺寸的贴边正圆标，后续原地弹簧撑开成完整胶囊
@@ -577,7 +673,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
                 }
             }
             card.viewTreeObserver.addOnPreDrawListener(listener)
-            return
+            return material
         }
         CapsuleCollapseAnimator.applyEdgeHint(card, 0f)
         (card as? LinearLayout)?.let { row ->
@@ -612,6 +708,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
         text(parts.title)
         text(parts.description)
         card.viewTreeObserver.addOnPreDrawListener(listener)
+        return material
     }
 
     private fun selectText(card: ViewGroup, bridge: PortalCapsuleCompat) {
@@ -624,6 +721,7 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
 
     override fun uninstall() {
         active = false
+        PortalCapsuleSwipe.detach()
         val previousSessions = sessions.values.toList()
         previousSessions.forEach {
             it.destroyed = true
@@ -639,6 +737,12 @@ object PortalCapsuleStyle : Feature(Catalog.require(Catalog.RECOGNITION_LOOK)) {
             previousSessions.forEach { it.clearLoadingAnimators() }
             previous.forEach { state ->
             state.observer.get()?.let { if (it.isAlive) it.removeOnPreDrawListener(state.listener) }
+            state.card.get()?.let(CapsuleMaterialCompat::clearPill)
+            }
+            previousSessions.forEach { session ->
+                if (session.material == true) session.owner.get()?.let { owner ->
+                    runCatching { CapsuleMaterialCompat.clearHost(session.bridge.root(owner)) }
+                }
             }
             runCatching { CapsuleCollapseAnimator.restoreAllImmediate() }
             // 卡片与容器可能重叠，先恢复卡片，再还原更早记录的布局规则。

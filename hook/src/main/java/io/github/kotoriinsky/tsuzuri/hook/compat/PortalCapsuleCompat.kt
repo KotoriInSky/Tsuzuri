@@ -241,6 +241,34 @@ class PortalCapsuleCompat(loader: ClassLoader) {
     }
     fun cancelAnimation(card: View) { clean.invoke(null, card) }
 
+    /** 按压反馈单独降级解析：缺失时保留原生按压，不影响样式。 */
+    private class Press(loader: ClassLoader) {
+        private val style = Class.forName("miuix.animation.ITouchStyle", false, loader)
+        private val type = Class.forName("miuix.animation.ITouchStyle\$TouchType", false, loader)
+        private val config = Class.forName("miuix.animation.base.AnimConfig", false, loader)
+        private val configs = java.lang.reflect.Array.newInstance(config, 0)
+        private val down = java.lang.reflect.Array.newInstance(type, 1).also { array ->
+            java.lang.reflect.Array.set(array, 0, requireNotNull(type.enumConstants).first { (it as Enum<*>).name == "DOWN" })
+        }
+        val touch: Method = Class.forName("miuix.animation.IFolme", false, loader).getMethod("touch")
+        private val setScale = style.getMethod("setScale", Float::class.javaPrimitiveType, down.javaClass)
+        private val touchDown = style.getMethod("touchDown", configs.javaClass)
+        private val touchUp = style.getMethod("touchUp", configs.javaClass)
+        fun scale(target: Any) { setScale.invoke(target, 0.9f, down) }
+        fun press(target: Any, pressed: Boolean) { (if (pressed) touchDown else touchUp).invoke(target, configs) }
+    }
+    private val press = runCatching { Press(loader) }.getOrNull()
+
+    /** 按下缩到 0.9，与小爱胶囊一致；原生默认只缩 10dp，长胶囊几乎看不出来。 */
+    fun matchPressScale(card: View) {
+        runCatching { press?.let { it.scale(it.touch.invoke(use.invoke(null, card))!!) } }
+    }
+
+    /** 图标态的按下由模块接管，不经过卡片，按压反馈要手动补上。 */
+    fun setPressed(card: View, pressed: Boolean) {
+        runCatching { press?.let { it.press(it.touch.invoke(use.invoke(null, card))!!, pressed) } }
+    }
+
     class InsetsHandle(val observer: WeakReference<ViewTreeObserver>, val listener: Any)
     /** 固定窗口只接受卡片区域的输入，空白处仍交给下层应用。 */
     fun restrictTouches(owner: Any): InsetsHandle {
