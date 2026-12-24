@@ -13,6 +13,7 @@ import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.github.kotoriinsky.tsuzuri.capture.engine.SourceImageContract
+import io.github.kotoriinsky.tsuzuri.core.ReplyBox
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -227,17 +228,16 @@ internal object SourceImageClient {
      */
     fun fetchAnimated(context: Context, pkg: String, rect: Rect, onWorking: () -> Unit): Animated {
         class Reply(val pipe: ParcelFileDescriptor?, val detail: String)
-        val replies = java.util.concurrent.LinkedBlockingQueue<Reply>()
-        val working = Reply(null, "")
         // 不再等了（卡片已关）之后才到的结果要把管道关掉，否则对方会一直卡在写出上
-        val over = java.util.concurrent.atomic.AtomicBoolean()
+        val replies = ReplyBox<Reply> { runCatching { it.pipe?.close() } }
+        val working = Reply(null, "")
         val callback = object : Binder() {
             override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
                 try {
                     when (code) {
                         SourceImageContract.TX_WORKING -> {
                             data.enforceInterface(SourceImageContract.DESCRIPTOR)
-                            replies += working
+                            replies.put(working)
                         }
                         SourceImageContract.TX_MEDIA -> {
                             data.enforceInterface(SourceImageContract.DESCRIPTOR)
@@ -246,20 +246,19 @@ internal object SourceImageClient {
                             val animated = data.readInt() != 0
                             val how = data.readString()
                             val pipe = data.readFileDescriptor()
-                            if (animated) replies += Reply(pipe, "$size $mime $how")
-                            else { pipe?.close(); replies += Reply(null, "只有静态原图 $how") }
-                            if (over.get()) pipe?.close()
+                            if (animated) replies.put(Reply(pipe, "$size $mime $how"))
+                            else { pipe?.close(); replies.put(Reply(null, "只有静态原图 $how")) }
                         }
                         SourceImageContract.TX_FAIL -> {
                             data.enforceInterface(SourceImageContract.DESCRIPTOR)
-                            replies += Reply(null, data.readString().orEmpty())
+                            replies.put(Reply(null, data.readString().orEmpty()))
                         }
                         // 旧版抓取包不认识这个模式，会当成普通取图回一张位图
-                        SourceImageContract.TX_RESULT, SourceImageContract.TX_LIVE -> replies += Reply(null, "抓取包版本较旧")
+                        SourceImageContract.TX_RESULT, SourceImageContract.TX_LIVE -> replies.put(Reply(null, "抓取包版本较旧"))
                         else -> return super.onTransact(code, data, reply, flags)
                     }
                 } catch (t: Throwable) {
-                    replies += Reply(null, "应答解析失败：$t")
+                    replies.put(Reply(null, "应答解析失败：$t"))
                 }
                 return true
             }
@@ -269,18 +268,15 @@ internal object SourceImageClient {
             putInt(SourceImageContract.EXTRA_MODE, SourceImageContract.MODE_ANIMATED)
             putIntArray(SourceImageContract.EXTRA_RECT, intArrayOf(rect.left, rect.top, rect.right, rect.bottom))
         }))
-        val answer = try {
-            var got = replies.poll(ANIMATED_FIRST_MS, TimeUnit.MILLISECONDS)
+        val answer = replies.use {
+            var got = it.poll(ANIMATED_FIRST_MS)
                 ?: return Animated(null, "${ANIMATED_FIRST_MS}ms 内没有应答（$pkg 里可能没有接收端）")
             if (got === working) {
                 onWorking()
-                got = replies.poll(SourceImageContract.ANIMATED_BUDGET_MS + 500, TimeUnit.MILLISECONDS)
+                got = it.poll(SourceImageContract.ANIMATED_BUDGET_MS + 500)
                     ?: return Animated(null, "应用确认在动，但没有给出结果")
             }
             got
-        } finally {
-            over.set(true)
-            replies.forEach { runCatching { it.pipe?.close() } }
         }
         val pipe = answer.pipe ?: return Animated(null, answer.detail)
         val guard = Runnable { runCatching { pipe.close() } }
