@@ -69,6 +69,15 @@ class RideEngine(
     fun onTrain(t: Long): Boolean = rode && pressureSeen && !pressureDetector.platformMode &&
         t - lastMoveAt < if (pressureDetector.moving) ON_TRAIN_RUN_MS else ON_TRAIN_STOP_MS
 
+    /** 有气压数据，能分辨是不是坐车走的。 */
+    val sensing: Boolean get() = pressureSeen
+
+    /** 坐过车。没坐过车又走远了，就是路过。 */
+    val boarded: Boolean get() = rode
+
+    /** 列车像是正在开，还没判准。 */
+    val running: Boolean get() = pressureSeen && pressureDetector.running
+
     /** 可以提示出站亮码：换乘站分不清出站还是换乘，还没认出是哪一站也不提示。 */
     val exiting: Boolean get() = alighted && tracker.display().atStation && !tracker.atInterchange()
 
