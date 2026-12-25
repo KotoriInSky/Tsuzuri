@@ -49,6 +49,8 @@ object TransitIsland {
     const val ACTION_DOMESTIC_CITY_HINT = "io.github.kotoriinsky.tsuzuri.DOMESTIC_CITY_HINT"
     /** SystemUI 挂出/撤掉国内地铁岛时，通知 system_server 建立或清理单站离站锚点围栏的广播。 */
     const val ACTION_DOMESTIC_ANCHOR = "io.github.kotoriinsky.tsuzuri.DOMESTIC_METRO_ANCHOR"
+    /** system_server 告诉 SystemUI：人已经离开收过岛的站，可以再为它弹岛。 */
+    const val ACTION_METRO_AWAY = "io.github.kotoriinsky.tsuzuri.METRO_AWAY"
     /** 国内地铁单站离站围栏半径（米）：列车驶离本站或步行离开站区超过此距离自动收起岛。 */
     const val DOMESTIC_EXIT_RADIUS_M = 300.0
     /** 模块向 system_server 只读提供已更新海外地铁 JSON 的 ContentProvider Authority。 */
@@ -79,6 +81,13 @@ object TransitIsland {
     const val EXTRA_METRO_NATIVE_PKG = "native_pkg"
     /** 是否处于乘车中态（true 时胶囊左侧固定「乘坐中」、右侧显示当前站点，且静默更新不弹大卡）。 */
     const val EXTRA_METRO_RIDING = "riding"
+    /** 离站事件：只是到过站边又走远了，是不是坐车走的由 SystemUI 用传感器判断。 */
+    const val EXTRA_METRO_LEFT = "left"
+    /** 离站事件：人到过这一站，收岛后别再为它反复弹。 */
+    const val EXTRA_METRO_HUSH = "hush"
+    /** 撤锚点时带上刚收起的站，以及是不是坐过车才收的。 */
+    const val EXTRA_METRO_QUIET_STATION = "quiet_station"
+    const val EXTRA_METRO_QUIET_AFTER_RIDE = "quiet_after_ride"
     /** 报站来源：负一屏转发的小爱建议记为 [METRO_SOURCE_AICR]（Geek 围栏，SystemUI 端按最小间隔压着）。 */
     const val EXTRA_METRO_SOURCE = "source"
     const val METRO_SOURCE_AICR = "aicr"
